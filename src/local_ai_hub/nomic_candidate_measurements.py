@@ -267,6 +267,8 @@ def aggregate_candidate_measurements(packets: list[dict[str, Any]], *, languages
               and _positive_number(budget["latency_budget_ms"]) and _positive_int(budget["memory_budget_bytes"]),
               "explicit_budgets_missing")
         _need(len(rows) >= 20, "less_than_20_independent_requests")
+        _need(len({row["input_sha256"] for _, row in rows}) == len(rows),
+              "less_than_20_distinct_inputs")
         warm = [r["total_ms"] for _, r in rows if r["load_state"] == "warm"]
         cold = [r["total_ms"] for _, r in rows if r["load_state"] == "cold"]
         startup = _p95(list({s["owner_identity_sha256"]: s["cold_load_ms"] for s, _ in rows}.values()))

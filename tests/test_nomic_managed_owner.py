@@ -955,7 +955,8 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
             with o.measured_candidate_session(time.monotonic() + 10) as measured:
                 for i, (query, language) in enumerate(
                         (q, lang) for q in (True, False) for lang in ("cs", "en") for _ in range(20)):
-                    texts = ["Příliš\r\n žluťoučký"] if query else ["synthetic", "text"]
+                    texts = ([f"Příliš\r\n žluťoučký {language} {i}"] if query
+                             else [f"synthetic {language} {i}", f"text {i}"])
                     plan = self.request_plan(o, i, texts, query, language)
                     plans.append(plan)
                     result = measured.embed(texts, query=query, language=language, plan=plan,
@@ -1014,6 +1015,21 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
             self.assertEqual(group["warm_requests"], 20)
             self.assertEqual(group["cold_requests"], 0)
             self.assertNotIn("qualification_receipt_id", group["host_measurement_draft"])
+        duplicate = json.loads(json.dumps(binding))
+        query_rows = [i for i, row in enumerate(duplicate["planned_requests"])
+                      if row["role"] == "query" and row["language"] == "cs"]
+        first, second = query_rows[:2]
+        duplicate["planned_requests"][second]["input_sha256"] = duplicate["planned_requests"][first]["input_sha256"]
+        duplicate["observation"]["requests"][second]["input_sha256"] = duplicate["planned_requests"][first]["input_sha256"]
+        plan = duplicate["planned_requests"][second]
+        duplicate["observation"]["requests"][second]["owner_result_identity_sha256"] = adapter.canonical_digest({
+            "owner_identity_sha256": adapter.canonical_digest(adapter.owner_identity(duplicate["owner_receipt"])),
+            "plan": plan, "dimension": 256, "normalized": True, "query": True,
+        })
+        duplicate["expected_observation_sha256"] = adapter.canonical_digest(duplicate["observation"])
+        with self.assertRaisesRegex(adapter.MeasurementHold, "less_than_20_distinct_inputs"):
+            adapter.aggregate_candidate_measurements([duplicate], languages=["cs", "en"],
+                                                      budgets=budgets, now=now.isoformat())
         with self.assertRaises(adapter.MeasurementHold):
             adapter.collect_candidate_session(**{**binding, "terminal": None}, now=now.isoformat())
 

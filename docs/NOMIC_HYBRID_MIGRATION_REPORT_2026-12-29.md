@@ -105,3 +105,10 @@ databases read-only. CPU coverage uses `rag-nomic-q5-d256-cpu-<fingerprint>.sqli
 it never reuses or overwrites the retained BGE database. Coverage is not a
 fresh-source scan, retrieval-quality qualification, route activation or live
 cutover receipt. Those gates remain separate.
+
+**Measurement integrity update (2026-12-31):** the candidate measurement
+aggregator requires at least 20 requests for each purpose/language group and
+distinct input digests inside each group. New request IDs alone cannot turn a
+repeated query or document into independent evidence. This verifies request
+independence only; it does not supply held-out retrieval rankings or authorize
+qualification or activation.
