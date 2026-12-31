@@ -48,9 +48,11 @@ def test_synthetic_teacher_to_review_manifest_train_and_receipt(tmp_path):
     options = ["compact", "standard"]
     for index in range(100):
         label = options[index % 2]
+        request = f"Synthetic fixture case {index}"
         sample = {
             "task_types": ["context_budget"], "role": "context_budget",
-                "input": {"features": {"current_tokens": (500 + index * 10) if label == "compact" else (6000 + index * 100)}},
+                "input": {"request": request,
+                          "features": {"current_tokens": (500 + index * 10) if label == "compact" else (6000 + index * 100)}},
             "allowed_options": options, "contract_version": "laya-decision-v1",
             "model_version": "synthetic-baseline", "group_id": f"synthetic-project-{index}",
             "provenance": {"source": "synthetic-fixture", "source_id": f"case-{index}"},
@@ -61,9 +63,10 @@ def test_synthetic_teacher_to_review_manifest_train_and_receipt(tmp_path):
         claimed = store.claim_teacher_job(queued["queue_id"], "fixture-teacher")
         proposal = {
             "schema_version": 1, "example_id": record["record_id"], "task": "decision",
-            "input": {"request": f"Synthetic fixture case {index}", "options": options,
+            "input": {"request": request, "options": options,
                       "contract_version": "laya-decision-v1"},
-            "raw_output": {"selected": label}, "ideal_output": {"selected": label},
+            "raw_output": None,
+            "ideal_output": {"selected": label, "abstain": False},
             "label": {"selected": label, "abstain": False},
             "reason": "Fixture-only legal label; not production evidence.", "confidence": 0.75,
             "teacher": {"model": "synthetic-teacher", "revision": "fixture-v1"}, "evidence": [],
@@ -98,3 +101,25 @@ def test_synthetic_teacher_to_review_manifest_train_and_receipt(tmp_path):
     assert receipt["state"] == "complete"
     assert receipt["qualification"] == "training_only_not_qualified"
     assert store.summary()["by_stage"]["approved"] == 100
+
+
+def test_running_job_is_rejected_before_resource_admission(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    orchestrator = TrainingOrchestrator(store)
+    admitted = []
+    job_id = "already-running"
+    orchestrator.enqueue(job_id, {"trainer": "worker", "role": "fixture"}, "d" * 64)
+
+    def worker(_job):
+        with pytest.raises(ValueError, match="already running"):
+            orchestrator.run(
+                job_id,
+                admit=lambda _recipe: admitted.append("nested") or True,
+            )
+        return {"nested_run_rejected": True}
+
+    orchestrator.register("worker", worker)
+    result = orchestrator.run(job_id, admit=lambda _recipe: admitted.append("outer") or True)
+
+    assert result["nested_run_rejected"] is True
+    assert admitted == ["outer"]

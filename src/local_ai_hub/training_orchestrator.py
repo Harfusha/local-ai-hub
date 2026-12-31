@@ -45,14 +45,16 @@ class TrainingOrchestrator:
         if current["state"] == "complete":
             return {"job_id": job_id, "state": "complete", "revision": current["revision"],
                     **current["checkpoint"], "reused": True}
+        if current["state"] == "running":
+            raise ValueError("job is already running; inspect its receipt before retrying")
+        if current["state"] not in {"queued", "paused", "failed"}:
+            raise ValueError(f"job cannot run from state {current['state']}")
         trainer_id = current["recipe"].get("trainer")
         trainer = self._trainers.get(trainer_id) if isinstance(trainer_id, str) else None
         if trainer is None:
             raise ValueError(f"no trainer adapter registered for {trainer_id!r}")
         if admit is not None and admit(current["recipe"]) is not True:
             raise ValueError("training resource admission denied")
-        if current["state"] == "running":
-            raise ValueError("job is already running; inspect its receipt before retrying")
         revision = current["revision"]
         if current["state"] == "failed":
             revision = self.store.save_job(job_id, current["recipe"], current["manifest_sha256"],
