@@ -244,6 +244,30 @@ def test_cpu_qualified_route_never_borrows_cuda_owner_or_reservation(monkeypatch
     assert len(calls) == 1 and calls[0][1]["expected_device"] == "cpu"
 
 
+def test_nomic_grouping_preserves_interleaved_languages_across_batches():
+    store = object.__new__(RAGIndexMixin)
+    seeds = [(f"row {index}", {**_route(), "language": "en" if index % 2 else "cs"})
+             for index in range(130)]
+    batches, fits, returned = [], [], []
+
+    def fits_once(part):
+        fits.append(part)
+        return True
+
+    def prepare(texts, splitter, language, **kwargs):
+        batches.append((language, len(texts)))
+        groups = [splitter([text], fits_once, require_fit=True) for text in texts]
+        returned.extend(groups)
+        return {**_route(), "language": language, "success": True, "cleanup_confirmed": True, "chunks": groups}
+
+    store.services = SimpleNamespace(prepare_nomic_document_chunks=prepare)
+    result = store._prepare_nomic_chunk_groups(seeds)
+    assert batches == [("cs", 64), ("cs", 1), ("en", 64), ("en", 1)]
+    assert len(fits) == 130
+    returned[0].clear()
+    assert result == {"success": True, "chunks": [[text] for text, _ in seeds]}
+
+
 def test_cpu_document_splitter_preserves_exact_round_trip_and_token_gate():
     from local_ai_hub.nomic_candidate_execution import _certified_nomic_document_chunks
     from local_ai_hub.nomic_managed_owner import NomicOwnerError
@@ -292,6 +316,33 @@ def test_provider_rejects_all_zero_vectors_even_with_qualification(monkeypatch):
     assert result["error_code"] == "nomic_provider_receipt_mismatch"
 
 
+@pytest.mark.parametrize("damage", ["swapped", "wrong_seed", "missing", "extra", "modified", "unchecked"])
+def test_nomic_grouping_binds_parts_to_exact_split_calls(damage):
+    route = _route()
+    route["language"] = "en"
+    store = object.__new__(RAGIndexMixin)
+
+    def prepare(texts, splitter, **kwargs):
+        if damage == "wrong_seed":
+            texts.reverse()
+        groups = [splitter([text], lambda _: True, require_fit=damage != "unchecked") for text in texts]
+        if damage == "swapped":
+            groups.reverse()
+        elif damage == "missing":
+            groups.pop()
+        elif damage == "extra":
+            splitter(["extra"], lambda _: True, require_fit=True)
+        elif damage == "modified":
+            groups[0][0] = "replacement"
+        return {**route, "success": True, "cleanup_confirmed": True, "chunks": groups}
+
+    store.services = SimpleNamespace(prepare_nomic_document_chunks=prepare)
+    result = store._prepare_nomic_chunk_groups([("left", route), ("right", route)])
+    assert result["success"] is False
+    assert result["error_code"] == "embedding_chunk_contract_unconfirmed"
+    assert "chunks" not in result
+
+
 def test_nomic_index_grouping_does_not_cold_prepare_sentence_transformer(tmp_path):
     from contextlib import closing
     from local_ai_hub.rag import RAGStore
@@ -322,7 +373,9 @@ def test_nomic_index_grouping_does_not_cold_prepare_sentence_transformer(tmp_pat
             fit_calls.append(list(texts))
             assert texts in (["alpha beta"], ["alpha gamma"])
             return {
-                "success": True, "chunks": [text.split() for text in texts], "cleanup_confirmed": True,
+                "success": True, "cleanup_confirmed": True,
+                "chunks": [_kwargs["splitter"]([text], lambda part: len(part) <= 6, require_fit=True)
+                           for text in texts],
                 **{key: route[key] for key in ("runtime_fingerprint", "embedding_space_id", "qualification_id",
                                                 "paired_qualification_id", "host_fingerprint")},
             }
@@ -361,8 +414,8 @@ def test_nomic_index_grouping_does_not_cold_prepare_sentence_transformer(tmp_pat
             "SELECT chunk_no, text FROM chunks WHERE workspace=? ORDER BY chunk_no",
             ("nomic-cold-prepare",),
         ).fetchall()
-    assert rows == [(0, "alpha"), (1, "beta")]
-    assert embed_calls == [["alpha", "beta"]]
+    assert rows == [(0, "alpha "), (1, "beta")]
+    assert embed_calls == [["alpha ", "beta"]]
 
     # The source seed changes, but fitting still exposes the same first
     # child at the same final ordinal in the same qualified vector space.
@@ -374,13 +427,13 @@ def test_nomic_index_grouping_does_not_cold_prepare_sentence_transformer(tmp_pat
     assert updated["reused_chunks"] == 1
     assert prepare_calls == []
     assert fit_calls == [["alpha beta"], ["alpha gamma"]]
-    assert embed_calls == [["alpha", "beta"], ["gamma"]]
+    assert embed_calls == [["alpha ", "beta"], ["gamma"]]
     with closing(store._connect()) as con:
         rows = con.execute(
             "SELECT chunk_no, text FROM chunks WHERE workspace=? ORDER BY chunk_no",
             ("nomic-cold-prepare",),
         ).fetchall()
-    assert rows == [(0, "alpha"), (1, "gamma")]
+    assert rows == [(0, "alpha "), (1, "gamma")]
 
 
 def test_service_embedding_path_fails_closed_for_nomic_auto_backend():

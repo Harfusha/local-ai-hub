@@ -72,6 +72,11 @@ including for document splits. A cancelled request, expired qualification,
 changed runtime or mismatched CPU lease withholds the result. Unconfirmed
 cleanup keeps the owner reserved until recovery can verify release.
 
+For project and standalone indexing, Hub records the ordered nonblank
+parts produced by each required-fit splitter call. It rejects missing,
+reordered or modified groups before embedding or reusing their vectors.
+This check reuses the owner session and requires no extra tokenizer calls.
+
 Admission requires the local desktop operator, a matching durable request ID,
 an exclusive resource-release token, idle scheduler and inference status, no
 active background CPU lease, and no active delegate. The operation has a 600

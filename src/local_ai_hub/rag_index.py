@@ -245,8 +245,17 @@ class RAGIndexMixin(RAGState):
                 if any(row[2] != route for row in batch):
                     return {"success": False, "error_code": "embedding_route_identity_changed",
                             "request_not_sent": True, "terminal": True, "retryable": False}
+                # Keep an independent record of each exact split. Owner cleanup
+                # and route identity alone cannot detect swapped or edited groups.
+                observed = []
+
+                def record_split(chunks, fits, *, require_fit):
+                    parts = self._split_chunks_by_fit(chunks, fits, require_fit=require_fit)
+                    observed.append((tuple(chunks), require_fit, [p for p in parts if p.strip()]))
+                    return parts
+
                 response = prepare([row[1] for row in batch], language=language,
-                    splitter=self._split_chunks_by_fit, priority=0 if callable(should_yield) else 2,
+                    splitter=record_split, priority=0 if callable(should_yield) else 2,
                     cancel_event=cancel)
                 uncertain = unconfirmed_embedding_result(response)
                 if uncertain is not None:
@@ -259,12 +268,15 @@ class RAGIndexMixin(RAGState):
                         or any(response.get(key) != route.get(key) for key in
                                ("runtime_fingerprint", "embedding_space_id", "qualification_id"))
                         or type(groups) is not list or len(groups) != len(batch)
+                        or len(observed) != len(batch)
                         or any(type(parts) is not list or not parts or any(
                                type(part) is not str or not part.strip() for part in parts) for parts in groups)
+                        or any(inputs != (row[1],) or required is not True or parts != expected
+                               for row, parts, (inputs, required, expected) in zip(batch, groups, observed))
                         or cancel.is_set()):
                     return {"success": False, "error_code": "embedding_chunk_contract_unconfirmed",
                             "terminal": True, "retryable": False}
-                for row, parts in zip(batch, groups):
+                for row, (_, _, parts) in zip(batch, observed):
                     result[row[0]] = parts
         return {"success": True, "chunks": result}
 
