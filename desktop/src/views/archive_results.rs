@@ -84,7 +84,7 @@ fn receipt_outcome(kind: ArchiveKind, receipt: &Value) -> ArchiveOutcome {
                 .is_some_and(|status| status != 200))
         || (receipt["success"] == true
             && ((kind == ArchiveKind::Import && destination_mismatch(receipt))
-                || (kind == ArchiveKind::Export && export_receipt_conflict(receipt))
+                || (kind != ArchiveKind::Import && export_receipt_conflict(receipt))
                 || (kind != ArchiveKind::Import && receipt_path(kind, receipt).is_none())
                 || (kind == ArchiveKind::Diagnostics
                     && !receipt_bytes(kind, receipt).is_some_and(|bytes| bytes > 0))))
@@ -665,6 +665,12 @@ mod auto_open_receipt_tests {
             json!({"success": true, "file": "C:/exports/support.zip"}),
             json!({"success": true, "file": "C:/exports/support.zip", "bytes": 128,
                 "desktop_transfer": {"operation": "bundle_export"}}),
+            json!({"success": true, "file": "C:/exports/support.zip", "bytes": 128,
+                "desktop_transfer": {"operation": "diagnostics_export", "file": "C:/exports/other.zip", "bytes": 128}}),
+            json!({"success": true, "file": "C:/exports/support.zip", "bytes": 128,
+                "desktop_transfer": {"operation": "diagnostics_export", "bytes": 64}}),
+            json!({"success": true, "file": "C:/exports/support.zip", "bytes": 128,
+                "desktop_transfer": {"operation": "diagnostics_export", "bytes": 0}}),
         ] {
             assert!(!should_open(view, true, true, true, &invalid));
         }

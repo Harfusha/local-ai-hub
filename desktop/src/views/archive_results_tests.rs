@@ -651,6 +651,9 @@ fn malformed_diagnostic_results_are_handled_without_falling_through_to_raw_data(
         json!({"success":true,"archive_password":"malformed-receipt-secret"}),
         json!({"success":true,"file":"/support.zip","bytes":0,"archive_password":"malformed-receipt-secret"}),
         json!({"success":true,"file":"/support.zip","bytes":128,"outcome_unknown":true,"archive_password":"malformed-receipt-secret"}),
+        json!({"success":true,"file":"/support.zip","bytes":128,"desktop_transfer":{"file":"/other.zip","bytes":128},"archive_password":"malformed-receipt-secret"}),
+        json!({"success":true,"file":"/support.zip","bytes":128,"desktop_transfer":{"bytes":64},"archive_password":"malformed-receipt-secret"}),
+        json!({"success":true,"file":"/support.zip","bytes":128,"desktop_transfer":{"bytes":0},"archive_password":"malformed-receipt-secret"}),
         json!({"success":false,"archive_password":{"nested":"malformed-receipt-secret"}}),
         json!([{"archive_password":"malformed-receipt-secret"}]),
     ] {
