@@ -1082,7 +1082,17 @@ fn prompt_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Loc
 fn pass_rate(value: &Value) -> String {
     measured(value).filter(|rate| *rate <= 1.0).map_or_else(
         || "Not reported".into(),
-        |rate| format!("{:.1}%", rate * 100.0),
+        |rate| {
+            let rounded = format!("{:.1}%", rate * 100.0);
+            // Do not turn a nonterminal measured rate into a displayed endpoint.
+            if rate > 0.0 && rounded == "0.0%" {
+                "<0.1%".into()
+            } else if rate < 1.0 && rounded == "100.0%" {
+                ">99.9%".into()
+            } else {
+                rounded
+            }
+        },
     )
 }
 

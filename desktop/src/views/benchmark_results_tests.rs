@@ -413,6 +413,28 @@ fn drift_baseline_does_not_fabricate_previous_evidence_and_deltas_are_percentage
 }
 
 #[test]
+fn drift_pass_rates_do_not_round_partial_outcomes_to_endpoints() {
+    for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+        for (rate, expected) in [
+            (0.0, "0.0%"),
+            (1e-12, "<0.1%"),
+            (0.0004, "<0.1%"),
+            (0.0006, "0.1%"),
+            (0.5, "50.0%"),
+            (0.9994, "99.9%"),
+            (0.9996, ">99.9%"),
+            (1.0 - 1e-12, ">99.9%"),
+            (1.0, "100.0%"),
+        ] {
+            assert_eq!(pass_rate_locale(&json!(rate), locale), expected, "reported rate {rate}");
+        }
+        for invalid in [Value::Null, json!(-0.1), json!(1.1), json!(true), json!("0.5")] {
+            assert_eq!(pass_rate_locale(&invalid, locale), translations::text(locale, "Not reported"));
+        }
+    }
+}
+
+#[test]
 fn links_use_only_real_request_or_trace_identifiers_and_unknown_stays_visible() {
     assert_eq!(
         trace_destination(&json!({"job_id":"job-1","case_id":"case-1"})),
