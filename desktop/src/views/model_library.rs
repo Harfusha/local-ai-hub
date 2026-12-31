@@ -220,6 +220,14 @@ fn model_residency_state(snapshot: &Value) -> &'static str {
     state
 }
 
+fn model_installation_label(item: &Value) -> &'static str {
+    match item["installed"].as_bool() {
+        Some(true) => "Installed",
+        Some(false) => "Not installed",
+        None => "Installation unverified",
+    }
+}
+
 fn model_size_label(locale: crate::settings::Locale, bytes: &Value) -> String {
     match bytes
         .as_f64()
@@ -760,7 +768,14 @@ impl Desktop {
                 let available_width = available.width().min(
                     (ui.clip_rect().right() - available.left() - 4.0).max(0.0),
                 );
-                if available_width < 300.0 {
+                let installation_label =
+                    (!resident).then(|| translations::text(self.locale, model_installation_label(item)));
+                let installation_width = installation_label.map_or(0.0, |label| {
+                    ui.painter().layout_no_wrap(
+                        label.to_owned(), egui::FontId::proportional(12.0), theme::muted(ui),
+                    ).size().x + 22.0
+                });
+                if available_width < 300.0 + installation_width {
                     ui.vertical(|ui| {
                         self.model_library_name_button(
                             ui,
@@ -771,6 +786,9 @@ impl Desktop {
                             page_names,
                             focus_name,
                         );
+                        if let Some(label) = installation_label {
+                            theme::badge(ui, label, theme::muted(ui));
+                        }
                         self.model_library_benchmark_action(
                             ui,
                             name,
@@ -801,6 +819,8 @@ impl Desktop {
                     let row_gap = ui.spacing().item_spacing.x;
                     let name_width = (available_width
                         - benchmark_width
+                        - installation_width
+                        - if installation_label.is_some() { row_gap } else { 0.0 }
                         - 3.0 * row_gap)
                         .max(0.0);
                     let row_height = ui.spacing().interact_size.y;
@@ -817,6 +837,10 @@ impl Desktop {
                                 page_names,
                                 focus_name,
                             );
+                            if let Some(label) = installation_label {
+                                ui.add_space(row_gap);
+                                theme::badge(ui, label, theme::muted(ui));
+                            }
                             ui.add_space(row_gap);
                             ui.allocate_ui_with_layout(
                                 egui::vec2(benchmark_width, row_height),

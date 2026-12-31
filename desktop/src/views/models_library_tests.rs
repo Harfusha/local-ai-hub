@@ -641,6 +641,33 @@ fn model_management_is_visible_and_opens_ollama_management() {
 }
 
 #[test]
+fn model_inventory_distinguishes_reported_installation_from_residency() {
+    for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+        let expected = match locale {
+            crate::settings::Locale::English => ["Installed", "Not installed", "Installation unverified"],
+            crate::settings::Locale::Czech => ["Nainstalováno", "Nenainstalováno", "Instalace neověřena"],
+        };
+        for width in [390.0, 1200.0] {
+            let mut app = app("Model inventory", json!({"object":"list", "data":[
+                {"id":"exact/installed:1b","installed":true,"size_bytes":1048576_u64},
+                {"id":"exact/missing:2b","installed":false},
+                {"id":"external/unknown:3b","installed":null,"backend":"llama.cpp"},
+                {"id":"legacy/unknown:4b"},
+            ]}));
+            app.locale = locale;
+            let output = frame(&mut app, &context(), width, vec![]);
+            let rendered = labels(&output);
+            for label in expected {
+                assert!(rendered.contains(&label), "Missing {label}: {rendered:?}");
+            }
+            assert_eq!(rendered.iter().filter(|label| **label == expected[2]).count(), 2);
+            assert!(!rendered.contains(&translations::text(locale, "In memory")));
+            assert!(app.operations.is_empty());
+        }
+    }
+}
+
+#[test]
 fn installed_model_facts_remain_visible_with_four_or_more_results() {
     let names = ["qwen:7b", "llama:8b", "mistral:7b", "phi:3b"];
     for locale in [
@@ -883,7 +910,7 @@ fn wide_model_inventory_keeps_nine_complete_rows_visible() {
         "smoke/long-shared-model-name-for-layout-review:revision-q6_K",
     ]
     .into_iter()
-    .map(|name| json!({"id":name}))
+    .map(|name| json!({"id":name,"installed":true}))
     .collect::<Vec<_>>();
     let mut app = app("Model inventory", json!({"object":"list", "data":rows}));
     let ctx = context();
