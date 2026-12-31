@@ -1,0 +1,105 @@
+import hashlib
+import json
+
+import pytest
+
+from local_ai_hub.model_pipeline import ModelPipelineStore
+from local_ai_hub.training_teacher_worker import TeacherQueueWorker
+from tools.model_training.evaluate_teacher_holdout import evaluate_teacher_holdout
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def setup(tmp_path):
+    database = tmp_path / "pipeline.sqlite3"
+    store = ModelPipelineStore(database)
+    worker = TeacherQueueWorker(store, "fixture-worker", lambda *_: {
+        "ideal_output": {"selected": "a", "abstain": False},
+        "label": {"selected": "a", "abstain": False}, "reason": "Synthetic fixture",
+        "confidence": .8, "evidence": []}, model_id="fixture", model_revision="r1", admit=lambda _: True)
+    for index in range(12):
+        record = store.record({"task_types": ["decision"], "role": "fixture",
+            "input": {"request": f"synthetic request {index}"}, "allowed_options": ["a", "b"],
+            "contract_version": "v1", "group_id": f"group-{index}",
+            "provenance": {"source": "synthetic-fixture"}}, capture_authorized=True)
+        rid = record["record_id"]
+        queued = store.enqueue_teacher(rid, "decision", capture_authorized=True)
+        assert worker.run_one(queued["queue_id"])["status"] == "verified"
+        store.transition(rid, "approved", {"reviewer": "fixture", "reason": "synthetic review",
+                                          "label": "a"})
+    manifest = store.build_manifest(task_type="decision")
+    gold = [{"record_id": row["record_id"], "group_id": row["group_id"],
+             "input_sha256": digest(row["sample"]["input"]), "independent_of_teacher": True,
+             "reviewer": "synthetic-independent-fixture", "reviewed_at": "2026-01-01T00:00:00Z",
+             "label": {"selected": "b", "abstain": False}}
+            for row in manifest["examples"] if row["split"] == "test"]
+    return database, manifest, gold
+
+
+def test_independent_gold_measures_teacher_error_and_rejects_mismatches(tmp_path):
+    database, manifest, gold = setup(tmp_path)
+    result = evaluate_teacher_holdout(database, manifest, gold, teacher_model="fixture", teacher_revision="r1")
+    assert result["counts"]["answered"] == len(gold)
+    assert result["accuracy_all"] == 0
+    assert result["answer_coverage"] == 1
+    assert result["activation_eligible"] is False
+    with pytest.raises(ValueError, match="identity"):
+        evaluate_teacher_holdout(database, manifest, gold, teacher_model="fixture", teacher_revision="wrong")
+    gold[0]["independent_of_teacher"] = False
+    with pytest.raises(ValueError, match="attestation"):
+        evaluate_teacher_holdout(database, manifest, gold, teacher_model="fixture", teacher_revision="r1")
+
+
+def test_holdout_requires_complete_gold_and_intact_manifest(tmp_path):
+    database, manifest, gold = setup(tmp_path)
+    with pytest.raises(ValueError, match="entire test"):
+        evaluate_teacher_holdout(database, manifest, [], teacher_model="fixture", teacher_revision="r1")
+    manifest["examples"][0]["group_id"] = "changed"
+    with pytest.raises(ValueError, match="sealed"):
+        evaluate_teacher_holdout(database, manifest, gold, teacher_model="fixture", teacher_revision="r1")
+
+
+@pytest.mark.parametrize("task", ["embedding", "preprocessing"])
+def test_other_roles_use_bound_inputs_and_independent_labels(tmp_path, task):
+    database = tmp_path / "pipeline.sqlite3"
+    store = ModelPipelineStore(database)
+
+    def generate(_task, prompt):
+        inputs = prompt["input"]
+        if task == "embedding":
+            label = {"positive_ids": [inputs["candidate_ids"][0]], "negative_ids": [inputs["candidate_ids"][1]]}
+            evidence = []
+        else:
+            label = {"name": "Alpha"}
+            source = inputs["source"]
+            evidence = [{"start": 0, "end": 5, "quote": "Alpha"}]
+        return {"ideal_output": label, "label": label, "reason": "Synthetic fixture",
+                "confidence": .9, "evidence": evidence}
+
+    worker = TeacherQueueWorker(store, "fixture-worker", generate, model_id="fixture",
+                                model_revision="r1", admit=lambda _: True)
+    labels = {}
+    for index in range(10):
+        inputs = ({"query": f"query {index}", "candidate_ids": ["p", "n"],
+                   "candidate_texts": ["positive", "negative"]} if task == "embedding"
+                  else {"source": f"Alpha {index}"})
+        record = store.record({"task_types": [task], "input": inputs, "contract_version": "v1",
+            "group_id": f"group-{index}", "provenance": {"source": "synthetic-fixture"}},
+            capture_authorized=True)
+        rid = record["record_id"]
+        queue = store.enqueue_teacher(rid, task, capture_authorized=True)
+        assert worker.run_one(queue["queue_id"])["status"] == "verified"
+        store.transition(rid, "approved", {"reviewer": "fixture", "reason": "synthetic", "label": "fixture"})
+        labels[rid] = ({"positive_ids": ["p"], "negative_ids": ["n"]} if task == "embedding" else {"name": "Alpha"})
+    manifest = store.build_manifest(task_type=task)
+    gold = [{"record_id": row["record_id"], "group_id": row["group_id"],
+             "input_sha256": digest(row["sample"]["input"]), "independent_of_teacher": True,
+             "reviewer": "fixture", "reviewed_at": "2026-01-01T00:00:00Z", "label": labels[row["record_id"]]}
+            for row in manifest["examples"] if row["split"] == "test"]
+    result = evaluate_teacher_holdout(database, manifest, gold, teacher_model="fixture", teacher_revision="r1")
+    assert result["accuracy_all"] == 1
+    assert result["confidence_bins"][0]["accuracy"] == 1
+

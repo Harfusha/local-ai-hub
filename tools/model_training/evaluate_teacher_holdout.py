@@ -1,0 +1,201 @@
+"""Evaluate stored teacher proposals against independently reviewed local gold."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from contextlib import closing
+from datetime import datetime
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import sys
+from typing import Any
+
+from local_ai_hub.training_teacher import TEACHER_VALIDATOR_VERSION, validate_teacher_proposal
+from local_ai_hub.training_teacher_worker import TeacherQueueWorker
+
+
+def _digest(value: Any) -> str:
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _label(task: str, label: Any, inputs: dict) -> Any:
+    if type(label) is not dict:
+        raise ValueError("gold label must be an object")
+    if task == "decision":
+        if (set(label) != {"selected", "abstain"} or type(label["abstain"]) is not bool
+                or (label["abstain"] and label["selected"] is not None)
+                or (not label["abstain"] and label["selected"] not in inputs["options"])):
+            raise ValueError("invalid decision gold")
+        return label
+    if task == "embedding":
+        if set(label) != {"positive_ids", "negative_ids"}:
+            raise ValueError("invalid embedding gold")
+        positive, negative = label["positive_ids"], label["negative_ids"]
+        allowed = set(inputs["candidate_ids"])
+        if (type(positive) is not list or type(negative) is not list or not positive or not negative
+                or any(type(x) is not str for x in positive + negative)
+                or len(set(positive + negative)) != len(positive + negative)
+                or not set(positive + negative) <= allowed):
+            raise ValueError("invalid embedding gold")
+        return {"positive_ids": sorted(positive), "negative_ids": sorted(negative)}
+    if task == "preprocessing" and label:
+        _digest(label)
+        return label
+    raise ValueError("unsupported task or empty preprocessing gold")
+
+
+def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *,
+                             teacher_model: str, teacher_revision: str) -> dict:
+    """Read one snapshot. Gold independence is an operator attestation, not authenticated."""
+    if not teacher_model.strip() or not teacher_revision.strip():
+        raise ValueError("exact teacher identity required")
+    body = {key: value for key, value in manifest.items() if key != "sha256"}
+    if manifest.get("sha256") != _digest(body) or manifest.get("schema_version") != 1:
+        raise ValueError("invalid sealed holdout manifest")
+    task = manifest.get("task_type")
+    if task not in {"decision", "embedding", "preprocessing"}:
+        raise ValueError("unsupported teacher task")
+    examples = manifest.get("examples")
+    if type(examples) is not list or not 1 <= len(examples) <= 100_000:
+        raise ValueError("bounded manifest examples required")
+    test, other_groups, seen_records = {}, set(), set()
+    for row in examples:
+        if (type(row) is not dict or type(row.get("record_id")) is not str
+                or type(row.get("group_id")) is not str or row.get("split") not in {"train", "dev", "test"}):
+            raise ValueError("invalid manifest row")
+        if row["record_id"] in seen_records:
+            raise ValueError("duplicate manifest record")
+        seen_records.add(row["record_id"])
+        if row["split"] == "test":
+            if row["record_id"] in test:
+                raise ValueError("duplicate holdout record")
+            test[row["record_id"]] = row
+        else:
+            other_groups.add(row["group_id"])
+    if not test or any(row["group_id"] in other_groups for row in test.values()):
+        raise ValueError("empty or overlapping holdout")
+    if type(gold) is not list or len(gold) != len(test):
+        raise ValueError("independent gold must cover the entire test split")
+    judgments = {}
+    for row in gold:
+        if (type(row) is not dict or row.get("independent_of_teacher") is not True
+                or type(row.get("reviewer")) is not str or not row["reviewer"].strip()
+                or type(row.get("reviewed_at")) is not str):
+            raise ValueError("independent reviewer attestation required")
+        try:
+            reviewed = datetime.fromisoformat(row["reviewed_at"].replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("invalid review timestamp") from exc
+        if reviewed.tzinfo is None:
+            raise ValueError("review timestamp needs a timezone")
+        rid = row.get("record_id")
+        if rid not in test or rid in judgments:
+            raise ValueError("unknown or duplicate gold record")
+        judgments[rid] = row
+    if not database.is_absolute() or not database.is_file() or database.is_symlink():
+        raise ValueError("existing absolute non-symlink database required")
+    counts = Counter(total=len(test), verified=0, abstained=0, pending=0, correct=0,
+                     answered=0, correct_answered=0, positive_tp=0, positive_fp=0, positive_fn=0)
+    languages = {language: Counter(total=0, answered=0, correct=0) for language in ("cs", "en", "other", "unknown")}
+    confidence_bins = {index: [] for index in range(10)}
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as con:
+        con.row_factory = sqlite3.Row
+        con.execute("BEGIN")
+        for rid, item in test.items():
+            saved = con.execute("SELECT group_id,sample_json FROM examples WHERE record_id=?", (rid,)).fetchone()
+            if saved is None or saved["group_id"] != item["group_id"]:
+                raise ValueError("holdout record identity changed")
+            sample = json.loads(saved["sample_json"])
+            if (_digest(sample["input"]) != _digest(item["sample"]["input"])
+                    or sample["contract_version"] != item["sample"]["contract_version"]
+                    or sample.get("allowed_options") != item["sample"].get("allowed_options")):
+                raise ValueError("holdout input changed")
+            judgment = judgments[rid]
+            if judgment.get("group_id") != item["group_id"] or judgment.get("input_sha256") != _digest(sample["input"]):
+                raise ValueError("gold input identity mismatch")
+            inputs = TeacherQueueWorker._captured_input(task, sample)
+            expected = _label(task, judgment["label"], inputs)
+            language = judgment.get("language", "unknown")
+            if language not in languages:
+                raise ValueError("unsupported gold language")
+            languages[language]["total"] += 1
+            queued = con.execute("SELECT status,proposal_json FROM teacher_queue WHERE record_id=? AND task=?",
+                                 (rid, task)).fetchone()
+            if queued is None or queued["status"] in {"queued", "running", "paused", "cancelled"}:
+                counts["pending"] += 1
+                continue
+            proposal = json.loads(queued["proposal_json"]) if queued["proposal_json"] else None
+            if (not isinstance(proposal, dict) or proposal.get("teacher") !=
+                    {"model": teacher_model, "revision": teacher_revision} or proposal.get("example_id") != rid
+                    or proposal.get("task") != task):
+                raise ValueError("teacher identity mismatch")
+            if queued["status"] == "abstained":
+                counts["abstained"] += 1
+                continue
+            if queued["status"] != "verified":
+                raise ValueError("unknown teacher status")
+            if _digest(proposal.get("input")) != _digest(inputs):
+                raise ValueError("teacher input identity mismatch")
+            validation = validate_teacher_proposal(proposal, source_text=inputs.get("source") if task == "preprocessing" else None)
+            if not validation.verified:
+                raise ValueError("stored verified proposal fails current validator")
+            predicted = _label(task, proposal["label"], inputs)
+            counts["verified"] += 1
+            abstain = task == "decision" and predicted["abstain"]
+            if abstain:
+                counts["abstained"] += 1
+            else:
+                counts["answered"] += 1
+            correct = _digest(expected) == _digest(predicted)
+            counts["correct"] += int(correct)
+            counts["correct_answered"] += int(correct and not abstain)
+            languages[language]["answered"] += int(not abstain)
+            languages[language]["correct"] += int(correct)
+            confidence = proposal["confidence"]
+            confidence_bins[min(9, int(confidence * 10))].append((confidence, correct))
+            if task == "embedding":
+                truth, guess = set(expected["positive_ids"]), set(predicted["positive_ids"])
+                counts["positive_tp"] += len(truth & guess)
+                counts["positive_fp"] += len(guess - truth)
+                counts["positive_fn"] += len(truth - guess)
+    return {"schema": "teacher-holdout-evaluation-v1", "task": task,
+            "teacher": {"model": teacher_model, "revision": teacher_revision},
+            "manifest_sha256": manifest["sha256"], "gold_sha256": _digest(gold),
+            "validator_version": TEACHER_VALIDATOR_VERSION,
+            "gold_trust": "operator-attested-independent", "counts": dict(counts),
+            "accuracy_all": counts["correct"] / counts["total"],
+            "by_language": {key: dict(value) for key, value in languages.items() if value["total"]},
+            "confidence_bins": [{"lower": index / 10, "count": len(values),
+                "mean_confidence": sum(v[0] for v in values) / len(values),
+                "accuracy": sum(v[1] for v in values) / len(values)}
+                for index, values in confidence_bins.items() if values],
+            "answer_coverage": counts["answered"] / counts["total"],
+            "accuracy_answered": counts["correct_answered"] / counts["answered"] if counts["answered"] else None,
+            "activation_eligible": False}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("database", "manifest", "gold"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--teacher-model", required=True)
+    parser.add_argument("--teacher-revision", required=True)
+    parser.add_argument("--confirm-local-evaluation", action="store_true", required=True)
+    args = parser.parse_args(argv)
+    try:
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        gold = json.loads(args.gold.read_text(encoding="utf-8"))
+        result = evaluate_teacher_holdout(args.database, manifest, gold, teacher_model=args.teacher_model,
+                                          teacher_revision=args.teacher_revision)
+        print(json.dumps(result, sort_keys=True, allow_nan=False))
+        return 0
+    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
