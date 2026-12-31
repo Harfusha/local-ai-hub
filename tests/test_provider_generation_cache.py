@@ -150,6 +150,69 @@ def test_codex_locked_cache_never_invokes_destructive_refresh(tmp_path, monkeypa
     assert (cache / "capability-generation.json").read_bytes() == original
 
 
+@pytest.mark.parametrize("locked_relative", [
+    "skills/local-ai-orchestrator", "skills/local-ai-orchestrator/SKILL.md",
+    "capability-generation.json",
+])
+def test_codex_locked_descendant_never_invokes_destructive_refresh(tmp_path, monkeypatch, locked_relative):
+    source, home, config_path, cache = codex_fixture(tmp_path, monkeypatch)
+    before = {path.relative_to(home): path.read_bytes()
+              for path in home.rglob("*") if path.is_file()}
+    commands = []
+    probed = []
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        if command[1:4] == ["plugin", "marketplace", "list"]:
+            return subprocess.CompletedProcess(command, 0, json.dumps({"marketplaces": [
+                {"name": "local-ai-hub", "root": str(tmp_path / "hub")}
+            ]}), "")
+        # A destructive side effect is represented by a failure sentinel, not
+        # a real Codex command or deletion of any fixture cache bytes.
+        return subprocess.CompletedProcess(command, 1, "", "simulated partial-refresh failure")
+
+    def sharing_error(path):
+        probed.append(path)
+        return "Windows error 32" if path == cache / locked_relative else None
+
+    monkeypatch.setattr(setup, "run", run)
+    monkeypatch.setattr(setup, "_codex_cache_delete_access_error", sharing_error)
+    ok, detail = setup.refresh_codex_hub_plugin_cache(config_path, tmp_path / "hub")
+    assert not ok and locked_relative in detail and "Windows error 32" in detail
+    assert commands and len(commands) == 1
+    assert cache in probed and cache / locked_relative in probed
+    assert {path.relative_to(home): path.read_bytes()
+            for path in home.rglob("*") if path.is_file()} == before
+
+
+def test_codex_unlocked_descendants_all_probed_before_refresh(tmp_path, monkeypatch):
+    source, home, config_path, cache = codex_fixture(tmp_path, monkeypatch)
+    expected = {cache, *cache.rglob("*")}
+    probed = []
+    commands = []
+
+    def sharing_error(path):
+        probed.append(path)
+        return None
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        if command[1:4] == ["plugin", "marketplace", "list"]:
+            return subprocess.CompletedProcess(command, 0, json.dumps({"marketplaces": [
+                {"name": "local-ai-hub", "root": str(tmp_path / "hub")}
+            ]}), "")
+        assert set(probed) == expected
+        assert len(probed) == len(expected)
+        shutil.copytree(source, cache, dirs_exist_ok=True)
+        return subprocess.CompletedProcess(command, 0, '{"version":"8.2.0"}', "")
+
+    monkeypatch.setattr(setup, "run", run)
+    monkeypatch.setattr(setup, "_codex_cache_delete_access_error", sharing_error)
+    ok, detail = setup.refresh_codex_hub_plugin_cache(config_path, tmp_path / "hub")
+    assert ok and len(commands) == 2
+    assert verify.check_codex_plugin_cache(home, "8.2.0", source_plugin=source)[0] == "PLUGIN_CACHE_CURRENT"
+
+
 def test_codex_same_version_refresh_verifies_result_and_preserves_settings(tmp_path, monkeypatch):
     source, home, config_path, cache = codex_fixture(tmp_path, monkeypatch)
     original_settings = config_path.read_bytes()

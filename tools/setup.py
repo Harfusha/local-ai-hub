@@ -4004,7 +4004,7 @@ def codex_hub_plugin_enabled(path: Path) -> bool:
 
 
 def _codex_cache_unowned_content_error(path: Path, source: Path) -> str | None:
-    """Refuse CLI replacement when the cache contains unverified user content."""
+    """Refuse CLI replacement if the bounded cache contains unowned or locked entries."""
     import stat
     from tools.verify_agent_handshake import verified_plugin_generation
 
@@ -4040,7 +4040,7 @@ def _codex_cache_unowned_content_error(path: Path, source: Path) -> str | None:
                 elif not stat.S_ISREG(info.st_mode):
                     return f"unsupported cache entry: {relative}"
                 elif relative in owned or relative == "capability-generation.json":
-                    continue
+                    pass
                 elif relative in {"README.md", "config.toml"}:
                     counterpart = source / relative
                     if (info.st_size > 1024 * 1024 or not counterpart.is_file()
@@ -4056,13 +4056,20 @@ def _codex_cache_unowned_content_error(path: Path, source: Path) -> str | None:
                         return f"unowned cache file: {relative}"
                 else:
                     return f"unowned cache file: {relative}"
+                # A deletable version directory does not establish that its
+                # files or nested directories permit deletion. Probe each
+                # verified ordinary entry before calling Codex. This remains a
+                # preflight, not a reservation against a later sharing change.
+                access_error = _codex_cache_delete_access_error(item)
+                if access_error is not None:
+                    return f"locked cache entry: {relative} ({access_error})"
     except (OSError, ValueError, TypeError) as exc:
         return f"cache inventory unavailable: {type(exc).__name__}"
     return None
 
 
 def _codex_cache_delete_access_error(path: Path) -> str | None:
-    """Check Windows directory sharing without deleting or changing the cache."""
+    """Check Windows file or directory sharing without deleting or changing the cache."""
     if os.name != "nt":
         return None
     import ctypes
@@ -4077,7 +4084,7 @@ def _codex_cache_delete_access_error(path: Path) -> str | None:
         close = kernel.CloseHandle
         close.argtypes = (wintypes.HANDLE,)
         close.restype = wintypes.BOOL
-        # DELETE access, share read/write/delete, OPEN_EXISTING, directory handle.
+        # DELETE access, share read/write/delete, OPEN_EXISTING, file/directory handle.
         handle = create(str(path), 0x00010000, 0x00000007, None, 3, 0x02000000, None)
         if handle == ctypes.c_void_p(-1).value:
             return f"Windows error {ctypes.get_last_error()}"
