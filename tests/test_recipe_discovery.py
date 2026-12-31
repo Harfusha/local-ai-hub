@@ -318,6 +318,13 @@ def test_unknown_and_explicitly_unsupported_capabilities_are_distinguished():
     assert unknown["hardware"]["unreported_required_capabilities"] == ["cuda"]
     assert unknown["rejected_candidates"][0]["reasons"] == ["missing_capability:cuda"]
 
+    explicitly_unknown = build_recipe_discovery_plan(
+        hardware={"capabilities": {"cuda": None}, "available_resources": {"ram_gib": 16}},
+        candidates=[candidate], role="fast_code",
+    )
+    assert explicitly_unknown["hardware"]["capability_status"] == {"cuda": "unknown"}
+    assert explicitly_unknown["hardware"]["unreported_required_capabilities"] == ["cuda"]
+
     unsupported = build_recipe_discovery_plan(
         hardware={"capabilities": {"cuda": False}, "available_resources": {"ram_gib": 16}},
         candidates=[candidate], role="fast_code",

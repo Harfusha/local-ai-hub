@@ -404,7 +404,9 @@ def build_recipe_discovery_plan(
                 name for candidate in candidates
                 for name in _requirements(candidate.get("requires"))
                 if name not in features
-                and not (isinstance(hardware.get("capabilities"), Mapping) and name in hardware["capabilities"])
+                and (not isinstance(hardware.get("capabilities"), Mapping)
+                     or name not in hardware["capabilities"]
+                     or hardware["capabilities"][name] is None)
             }),
             "available_resources": dict(resources) if isinstance(resources, Mapping) else {},
             "hardware_identity_used": False,
