@@ -98,7 +98,9 @@ def test_synthetic_pipeline_export_to_cpu_qat_and_dev():
             "events": [{"stage": "candidate", "teacher_verified": True, "validator_version": "fixture-v1",
                 "teacher": {"model": "fixture-teacher", "revision": "fixture-r1"}, "confidence": .9,
                 "evidence": [{"start": 0, "end": len(source), "quote": source}],
-                "ideal_output": '{"name":"card"}'}, {"stage": "approved", "reviewer": "fixture"}]})
+                "ideal_output": '{"name":"card"}', "label": {"name": "card"}},
+                {"stage": "approved", "reviewer": "fixture", "reason": "Synthetic source checked.",
+                 "label": '{"name":"card"}'}]})
     rows = export_preprocessing_sft_rows({"task_type": "preprocessing", "examples": examples})
     model = Tiny()
     session = GemmaQATSession(model, rank=2, alpha=4)

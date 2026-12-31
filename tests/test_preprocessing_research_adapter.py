@@ -74,11 +74,10 @@ def test_research_dispatch_binds_export_and_requires_admission(tmp_path):
     assert len(calls) == 1
 
 
-def test_gemma_research_contract_remains_unqualified(tmp_path):
+def test_gemma_cannot_use_qwen_qlora_research(tmp_path):
     run_path, approved, store = fixture(tmp_path, target="gemma4_e2b_qat_q4")
-    contract = preprocessing_research_contract(run_path, approved, target="gemma4_e2b_qat_q4", model_store=store)
-    assert contract["qualification"] == "not_performed"
-    assert contract["split_counts"] == {"train": 1, "dev": 1, "test": 1}
+    with pytest.raises(ValueError, match="Gemma QAT"):
+        preprocessing_research_contract(run_path, approved, target="gemma4_e2b_qat_q4", model_store=store)
     with pytest.raises(ValueError, match="target"):
         preprocessing_research_contract(run_path, approved, target="qwen35_4b_q4_dflash2", model_store=store)
 

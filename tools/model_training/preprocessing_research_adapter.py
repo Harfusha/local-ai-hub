@@ -1,6 +1,7 @@
 """Run approved preprocessing SFT as an unqualified local research adapter."""
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import json
 import re
@@ -37,8 +38,8 @@ def _inside(path: Path, root: Path) -> Path:
 def preprocessing_research_contract(run_manifest_path, approved_manifest_path, *, target,
                                     model_store=MODEL_STORE) -> dict[str, Any]:
     """Verify exact exported splits without loading a model or starting training."""
-    if target not in TARGETS:
-        raise ValueError("unsupported preprocessing target")
+    if target != "qwen35_4b_q4_dflash2":
+        raise ValueError("this research adapter supports Qwen QLoRA only; use the Gemma QAT adapter")
     run_path = Path(run_manifest_path).resolve(strict=True)
     approved_path = Path(approved_manifest_path).resolve(strict=True)
     run_sha, approved_sha = _sha(run_path), _sha(approved_path)
@@ -127,7 +128,7 @@ def register_preprocessing_research(orchestrator, *, target, run_manifest_path, 
                                                  target=target, model_store=model_store)
         if current != contract or job.get("recipe") != recipe or job.get("manifest_sha256") != contract["run_manifest_sha256"]:
             raise ValueError("preprocessing research job identity changed")
-        if admit(recipe) is not True:
+        if admit(deepcopy(recipe)) is not True:
             raise RuntimeError("preprocessing research resource admission denied")
         if resume is not None:
             metadata = Path(resume["path"]) / "checkpoint.json"
@@ -141,8 +142,8 @@ def register_preprocessing_research(orchestrator, *, target, run_manifest_path, 
             worker = train_from_manifest
         resume_args = {"resume_from": resume["path"]} if resume is not None else {}
         receipt = worker(contract["run_manifest_path"], allow_model_download=False,
-                         gpu_admission_check=lambda: admit(recipe) is True,
-                         input_pins=contract["input_pins"], **resume_args)
+                         gpu_admission_check=lambda: admit(deepcopy(recipe)) is True,
+                         input_pins=deepcopy(contract["input_pins"]), **resume_args)
         if (not isinstance(receipt, Mapping) or receipt.get("task_type") != "preprocessing_sft"
                 or receipt.get("run_manifest_sha256") != contract["run_manifest_sha256"]
                 or receipt.get("train_sha256") != contract["input_pins"]["train"]
@@ -160,4 +161,4 @@ def register_preprocessing_research(orchestrator, *, target, run_manifest_path, 
                 "qualification": "not_performed", "activation": "not_performed"}
 
     orchestrator.register(recipe["trainer"], run)
-    return recipe
+    return deepcopy(recipe)

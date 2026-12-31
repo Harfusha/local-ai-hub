@@ -1,9 +1,10 @@
 # Preprocessing research training
 
-The shared research adapter connects approved preprocessing exports to the
-existing CUDA QLoRA worker. It supports the selected Qwen and Gemma targets.
-It produces a local LoRA adapter only. Deployment quantization, DFlash2
-compatibility, hardware qualification and activation remain separate steps.
+The Qwen research adapter connects approved preprocessing exports to the
+CUDA QLoRA worker. Gemma uses the dedicated Q4_0-aware QAT worker through
+`register_gemma_qat`. Both produce local research adapters. Deployment
+quantization, DFlash2 compatibility, hardware qualification and activation
+remain separate steps.
 
 ## Preparation
 
@@ -39,6 +40,16 @@ CPU tests use synthetic files and a fake worker. They do not prove CUDA
 training, deployment conversion or quality. A research receipt never grants
 activation. Real runs require authorized local data and an actual resource
 lease.
+
+## Gemma QAT dispatch
+
+Use `register_gemma_qat` with the pinned local base snapshot, approved
+manifest and its file hash, explicit QAT settings, data class and current
+resource admission callback. Enqueue the returned recipe with the approved
+manifest hash. The dedicated worker verifies admission during training and
+validation. Its receipt binds the QAT adapter files. Resume requires the
+latest checkpoint and its exact metadata hash. Qwen QLoRA cannot serve as
+a substitute for this QAT path.
 
 ## Paired holdout
 
