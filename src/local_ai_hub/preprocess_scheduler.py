@@ -17,6 +17,25 @@ from .preprocess_card_store import (
 _GPU_WORKER_PHASES = ("rag", "files", "file_card_enrichment", "modules", "project", "hot_queries")
 
 
+# A project can be removed and re-registered at the same path while a
+# separate RAG database is being probed. Recheck the selected checkpoint
+# on every outcome, including a failed probe's backoff.
+_COMPLETED_RAG_GUARD = (
+    "root=? AND registered_at=? AND workspace=? AND generation=? "
+    "AND inventory_completed_generation=? AND inventory_request_generation=? "
+    "AND updated_at=? AND next_check_at=? AND paused=0 AND retry_after<=? "
+    "AND status='complete' AND phase='complete'"
+)
+
+
+def _completed_rag_snapshot(project: sqlite3.Row, now: float) -> tuple[Any, ...]:
+    return (
+        project["root"], project["registered_at"], project["workspace"], project["generation"],
+        project["inventory_completed_generation"], project["inventory_request_generation"],
+        project["updated_at"], project["next_check_at"], now,
+    )
+
+
 class _DeferredUpdates(TypedDict):
     status: str
     last_error: str
@@ -492,7 +511,8 @@ class PreprocessSchedulerMixin(PreprocessState):
         if project is None:
             with self._db_lock, services_module.closing(self._connect()) as con:
                 project = self._first_available_completed(con.execute(
-                    """SELECT root,workspace,generation,next_check_at
+                    """SELECT root,registered_at,workspace,generation,next_check_at,updated_at,
+                              inventory_completed_generation,inventory_request_generation
                        FROM projects
                        WHERE paused=0 AND retry_after<=? AND next_check_at<=?
                          AND status='complete' AND phase='complete'
@@ -503,21 +523,15 @@ class PreprocessSchedulerMixin(PreprocessState):
             return None
 
         try:
-            requeued = self._reconcile_completed_rag_candidate(project, now)
-            return requeued if requeued is not None else (project if periodic_inventory else None)
+            return self._reconcile_completed_rag_candidate(project, now, periodic_inventory=periodic_inventory)
         except Exception as exc:
             interval = max(30, int(self.cfg.get("auto_recheck_seconds", 1800)))
             retry_at = now + min(300, interval)
             try:
                 with self._db_lock, services_module.closing(self._connect()) as con:
                     con.execute(
-                        """UPDATE projects SET next_check_at=?,updated_at=?
-                           WHERE root=? AND generation=? AND status='complete' AND phase='complete'
-                             AND paused=0 AND next_check_at=?""",
-                        (
-                            retry_at, services_module.time.time(), str(project["root"]),
-                            int(project["generation"]), float(project["next_check_at"]),
-                        ),
+                        "UPDATE projects SET next_check_at=?,updated_at=? WHERE " + _COMPLETED_RAG_GUARD,
+                        (retry_at, services_module.time.time(), *_completed_rag_snapshot(project, now)),
                     )
                     con.commit()
             except Exception as defer_exc:
@@ -532,13 +546,12 @@ class PreprocessSchedulerMixin(PreprocessState):
             return None
 
     def _reconcile_completed_rag_candidate(
-        self, project: sqlite3.Row, now: float,
+        self, project: sqlite3.Row, now: float, *, periodic_inventory: bool = False,
     ) -> sqlite3.Row | None:
         from . import preprocess as services_module
         root = str(project["root"])
         workspace = str(project["workspace"])
-        generation = int(project["generation"])
-        checked_at = float(project["next_check_at"])
+        snapshot = _completed_rag_snapshot(project, now)
         semantic_rows: list[services_module.sqlite3.Row] = []
         rag_allowed = self._project_phase_allowed(root, "rag")
         if rag_allowed:
@@ -594,10 +607,9 @@ class PreprocessSchedulerMixin(PreprocessState):
         with self._db_lock, services_module.closing(self._connect()) as con:
             if missing_paths:
                 cur = con.execute(
-                    """UPDATE projects SET status='queued',phase='rag',next_check_at=0,updated_at=?
-                       WHERE root=? AND generation=? AND status='complete' AND phase='complete'
-                         AND paused=0 AND retry_after<=? AND next_check_at=?""",
-                    (updated_at, root, generation, now, checked_at),
+                    "UPDATE projects SET status='queued',phase='rag',next_check_at=0,updated_at=? "
+                    "WHERE " + _COMPLETED_RAG_GUARD,
+                    (updated_at, *snapshot),
                 )
                 if cur.rowcount != 1:
                     return None
@@ -606,20 +618,19 @@ class PreprocessSchedulerMixin(PreprocessState):
                        WHERE root=? AND path=? AND content_hash=? AND needs_hash=0""",
                     [(updated_at, root, path, hashes[path]) for path in missing_paths],
                 )
-                con.commit()
-                requeued: sqlite3.Row | None = con.execute(
-                    "SELECT * FROM projects WHERE root=?", (root,),
-                ).fetchone()
-                return requeued
-
-            con.execute(
-                """UPDATE projects SET next_check_at=?,updated_at=?
-                   WHERE root=? AND generation=? AND status='complete' AND phase='complete'
-                     AND paused=0 AND retry_after<=? AND next_check_at=?""",
-                (now + interval, updated_at, root, generation, now, checked_at),
-            )
+            else:
+                cur = con.execute(
+                    "UPDATE projects SET next_check_at=?,updated_at=? WHERE " + _COMPLETED_RAG_GUARD,
+                    (now + interval, updated_at, *snapshot),
+                )
+                if cur.rowcount != 1:
+                    return None
+            # Return only a row read inside this successful write transaction.
+            selected: sqlite3.Row | None = None
+            if missing_paths or periodic_inventory:
+                selected = con.execute("SELECT * FROM projects WHERE root=?", (root,)).fetchone()
             con.commit()
-        return None
+            return selected
 
     @staticmethod
     def _completed_rag_path_has_content(root: str, relative_path: str) -> bool:

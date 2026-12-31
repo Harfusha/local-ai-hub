@@ -308,6 +308,7 @@ def test_completed_maintenance_skips_unavailable_and_owned_heads(scheduler, tmp_
         add(connect, root, "complete", updated_at=0, last_requested_at=0, status="complete")
     with closing(connect()) as con, con:
         con.execute("ALTER TABLE projects ADD COLUMN workspace TEXT")
+        con.execute("ALTER TABLE projects ADD COLUMN registered_at REAL DEFAULT 10")
         con.execute("ALTER TABLE projects ADD COLUMN generation INTEGER DEFAULT 1")
         con.execute("ALTER TABLE file_refs ADD COLUMN rag_hash TEXT")
         for index, root in enumerate(roots):
@@ -328,6 +329,65 @@ def test_completed_maintenance_skips_unavailable_and_owned_heads(scheduler, tmp_
         rows = con.execute("SELECT root,phase,next_check_at FROM projects ORDER BY rowid").fetchall()
         assert [(row["phase"], row["next_check_at"]) for row in rows[:-1]] == [("complete", i) for i in range(4)]
         assert rows[-1]["phase"] == {"rag": "rag", "synthesis": "project"}.get(lane, "complete")
+
+
+@pytest.mark.parametrize("outcome", ["repair", "healthy", "failure"])
+@pytest.mark.parametrize("changed", [
+    "registered_at", "workspace", "inventory_completed_generation", "inventory_request_generation",
+    "generation", "retry_after", None,
+])
+def test_completed_rag_rechecks_snapshot_before_publication(scheduler, tmp_path, outcome, changed):
+    from types import SimpleNamespace
+
+    instance, connect = scheduler
+    now = instance._test_now[0]
+    root = str(tmp_path)
+    instance._watcher_active = False
+    instance.deterministic = None
+    instance._project_phase_allowed = lambda *_: True
+    add(connect, root, "complete", updated_at=100, last_requested_at=0, status="complete")
+    with closing(connect()) as con, con:
+        con.execute("ALTER TABLE projects ADD COLUMN workspace TEXT DEFAULT 'ws'")
+        con.execute("ALTER TABLE projects ADD COLUMN registered_at REAL DEFAULT 10")
+        con.execute("ALTER TABLE projects ADD COLUMN generation INTEGER DEFAULT 1")
+        con.execute("ALTER TABLE file_refs ADD COLUMN rag_hash TEXT")
+        con.execute("INSERT INTO file_refs(root,path,content_hash,rag_hash) VALUES(?,'a.py','h','h')", (root,))
+
+    probes = []
+
+    def indexed_paths(*, workspace, paths):
+        probes.append((workspace, paths))
+        with closing(connect()) as con, con:
+            if changed == "workspace":
+                con.execute("UPDATE projects SET workspace='other'")
+            elif changed == "retry_after":
+                con.execute("UPDATE projects SET retry_after=?", (now + 600,))
+            elif changed:
+                con.execute({
+                    "registered_at": "UPDATE projects SET registered_at=registered_at+1",
+                    "generation": "UPDATE projects SET generation=generation+1",
+                    "inventory_completed_generation": "UPDATE projects SET inventory_completed_generation=1",
+                    "inventory_request_generation": "UPDATE projects SET inventory_request_generation=1",
+                }[changed])
+        if outcome == "failure":
+            raise RuntimeError("interrupted probe")
+        return set(paths) if outcome == "healthy" else set()
+
+    instance.rag = SimpleNamespace(indexed_paths=indexed_paths, indexed_chunk_paths=lambda **kw: set(kw["paths"]))
+    result = instance._next_cpu_project(rebalance=False)
+    assert probes == [("ws", ["a.py"])]
+    with closing(connect()) as con:
+        row = con.execute("SELECT status,phase,next_check_at,updated_at FROM projects").fetchone()
+        rag_hash = con.execute("SELECT rag_hash FROM file_refs").fetchone()[0]
+    if changed:
+        assert tuple(row) == ("complete", "complete", 0, 100)
+        assert result is None and rag_hash == "h"
+    elif outcome == "repair":
+        assert result["phase"] == "rag" and row["status"] == "queued" and rag_hash is None
+    else:
+        assert row["next_check_at"] == now + (300 if outcome == "failure" else 1800)
+        assert rag_hash == "h"
+        assert (result is None) == (outcome == "failure")
 
 
 def test_active_files_precede_optional_phases(scheduler):

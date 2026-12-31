@@ -122,6 +122,10 @@ reserving that capacity. Periodic inventory, RAG integrity checks and card
 updates skip unavailable checkouts, projects with a running step and projects
 with an unconfirmed write. Skipped projects retain their due times.
 
+If registration, workspace or inventory changes during a RAG integrity
+check, the scheduler discards the old result. A stale check cannot queue
+repairs, clear file hashes or postpone the new registration's next check.
+
 During normal background admission the CPU worker honors a selected optional
 Serena or diagnostics step even when another checkout has hashing work.
 Neither phase can run on the GPU worker. Foreground CPU indexing admission

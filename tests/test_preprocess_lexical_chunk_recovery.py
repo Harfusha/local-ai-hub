@@ -36,16 +36,15 @@ def test_lexical_zero_chunk_records_require_empty_source(tmp_path, phase):
                 "VALUES(?,?,'hash',0,0,0,'hash',1,'',0)",
                 [(resolved, "empty.md"), (resolved, "nonempty.md")],
             )
-            con.execute("UPDATE projects SET status='complete',phase='complete',paused=0,next_check_at=0 WHERE root=?", (resolved,))
-            generation = con.execute("SELECT generation FROM projects WHERE root=?", (resolved,)).fetchone()[0]
+            con.execute("UPDATE projects SET workspace='workspace',status='complete',phase='complete',"
+                        "paused=0,next_check_at=0 WHERE root=?", (resolved,))
+            project = con.execute("SELECT * FROM projects WHERE root=?", (resolved,)).fetchone()
             con.commit()
         prep._project_phase_allowed = lambda *args: True
         if phase == "sync_audit":
             prep._audit_rag_sync_batch(resolved, "workspace")
         else:
-            prep._reconcile_completed_rag_candidate(
-                {"root": resolved, "workspace": "workspace", "generation": generation, "next_check_at": 0}, time.time(),
-            )
+            prep._reconcile_completed_rag_candidate(project, time.time())
         with closing(prep._connect()) as con:
             refs = dict(con.execute("SELECT path,rag_hash FROM file_refs WHERE root=?", (resolved,)))
         assert refs == {"empty.md": "hash", "nonempty.md": None}
