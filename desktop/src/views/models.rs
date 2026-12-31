@@ -1216,6 +1216,13 @@ impl Desktop {
                     ui.label(translations::text(self.locale, "Not reported"));
                     return;
                 }
+                let count = |path: &str| training.pointer(path).and_then(Value::as_u64)
+                    .map_or_else(|| translations::text(self.locale, "Not reported").to_owned(), |n| n.to_string());
+                ui.label(format!("{}: {} · {}: {} · {}: {} · {}: {}",
+                    translations::text(self.locale, "Examples"), count("/examples/total"),
+                    translations::text(self.locale, "Approved groups"), count("/approved_group_count"),
+                    translations::text(self.locale, "Teacher queue"), count("/teacher_queue/total"),
+                    translations::text(self.locale, "Training jobs"), count("/training_jobs/open")));
                 if let Some(roles) = training["model_lifecycle"].as_object() {
                     for (role, lifecycle) in roles {
                         let status = |key: &str| lifecycle[key].as_str().unwrap_or("not_assessed");
