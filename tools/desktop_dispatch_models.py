@@ -104,6 +104,10 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
         if args.get("confirmed") is not True:
             raise ValueError("Explicit confirmation required")
         action = args.get("action")
+        if action == "teacher_queue":
+            from tools.desktop_dispatch_teacher_queue import dispatch_teacher_queue
+
+            return dispatch_teacher_queue(control, args)
         if action == "evaluate_cpu_preprocessing_recipes":
             from tools.desktop_dispatch_recipe_preprocessing import dispatch_recipe_preprocessing
 
