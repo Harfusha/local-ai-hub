@@ -161,6 +161,42 @@ def _estimate_local_gpu(candidate: Mapping[str, Any], raw_path: str, model_root:
     }
 
 
+def _operator_comparison(candidate: Mapping) -> dict | None:
+    """Describe existing operator routes without granting execution or installation."""
+    profile = candidate.get("source_profile_id")
+    if profile != candidate.get("id"):
+        return None
+    routes = {
+        "gemma-cpu-short-4k": ("evaluate_cpu_preprocessing_recipes", []),
+        "nomic-notebook-cpu-batch8-t4": ("evaluate_cpu_embedding_recipes", ["--embedding"]),
+        "qwen-cuda-short-q4-dflash2-n7": ("evaluate_cuda_preprocessing_recipes", ["--cuda"]),
+        "qwen-cuda-long-q4-dflash2-n7": ("evaluate_cuda_preprocessing_recipes", ["--cuda"]),
+    }
+    if profile not in routes:
+        return None
+    action, flags = routes[profile]
+    fields = ["comparison_id", "hardware_sha256", "memory_limit_mib", "arms",
+              "stage_receipt_b64", "stage_receipt_sha256"]
+    fields += ["dataset_json", "quality_floor"] if "--embedding" in flags else ["cases", "output_schema"]
+    if "--cuda" in flags:
+        fields += ["gpu_identity", "gpu_limit_mib"]
+    return {
+        "action": action,
+        "baseline_recipe": dict(candidate.get("recipe", {})),
+        "candidate_options": [{"id": option["id"], "parameters": dict(option["parameters"])}
+                              for option in candidate.get("experiment_options", [])
+                              if isinstance(option, Mapping) and type(option.get("id")) is str
+                              and isinstance(option.get("parameters"), Mapping)],
+        "request_fields": fields,
+        "cli_template": ["python", "tools/recipe_preprocessing_execute.py", *flags,
+                         "--request", "<reviewed-absolute-request-file>",
+                         "--sha256", "<reviewed-request-sha256>", "--confirm"],
+        "prerequisites": ["verify_runtime_syntax_and_candidate_options", "stage_pinned_pack_with_approval",
+                          "verify_hardware_and_available_capacity", "obtain_explicit_operator_confirmation"],
+        "execution_authorized": False, "installation_authorized": False,
+    }
+
+
 def _resource_assessment(estimate: Mapping, available: Mapping) -> dict:
     """Compare advisory peak estimates to reported free memory without claiming fit."""
     comparisons = {}
@@ -422,7 +458,11 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
         })
     by_id = {candidate["id"]: candidate for candidate in candidates}
     for row in [*alternatives, *capability_evidence_gaps]:
-        row["comparison_evidence"] = _comparison_evidence(by_id[row["candidate_id"]])
+        candidate = by_id[row["candidate_id"]]
+        row["comparison_evidence"] = _comparison_evidence(candidate)
+        operator = _operator_comparison(candidate)
+        if operator is not None:
+            row["operator_comparison"] = operator
     if local_model_paths is not None:
         if (not isinstance(local_model_paths, Mapping) or len(local_model_paths) > 16
                 or any(type(k) is not str or type(v) is not str for k, v in local_model_paths.items())):

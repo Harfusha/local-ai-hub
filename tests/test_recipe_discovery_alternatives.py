@@ -29,6 +29,31 @@ def test_gpu_estimates_rank_over_budget_after_feasible_without_claiming_placemen
     assert next(r for r in result if r["candidate_id"] == "small")["resource_assessment"]["status"] == "within_reported_estimate"
 
 
+@pytest.mark.parametrize("role,profile,action,flag,fields", [
+    ("preprocessing", "gemma-cpu-short-4k", "evaluate_cpu_preprocessing_recipes", None, {"cases", "output_schema"}),
+    ("embedding", "nomic-notebook-cpu-batch8-t4", "evaluate_cpu_embedding_recipes", "--embedding",
+     {"dataset_json", "quality_floor"}),
+    ("preprocessing", "qwen-cuda-short-q4-dflash2-n7", "evaluate_cuda_preprocessing_recipes", "--cuda",
+     {"cases", "output_schema", "gpu_identity", "gpu_limit_mib"}),
+    ("preprocessing", "qwen-cuda-long-q4-dflash2-n7", "evaluate_cuda_preprocessing_recipes", "--cuda",
+     {"cases", "output_schema", "gpu_identity", "gpu_limit_mib"}),
+])
+def test_stock_alternatives_identify_existing_operator_comparison(role, profile, action, flag, fields):
+    candidate = next(c for c in selected_stock_recipe_candidates(role) if c["id"] == profile)
+    plan = {"baseline": None, "rejected_candidates": [
+        {"candidate_id": profile, "reasons": ["candidate_not_qualified"]}]}
+    row = plan_discovery_alternatives(plan, [candidate])["alternatives"][0]
+    guidance = row["operator_comparison"]
+    assert guidance["action"] == action
+    assert fields <= set(guidance["request_fields"])
+    assert guidance["baseline_recipe"] == candidate["recipe"]
+    assert guidance["cli_template"][:2] == ["python", "tools/recipe_preprocessing_execute.py"]
+    assert (flag in guidance["cli_template"]) if flag else not any(
+        x in guidance["cli_template"] for x in ("--cuda", "--embedding"))
+    assert guidance["execution_authorized"] is False
+    assert guidance["installation_authorized"] is False
+
+
 def test_local_estimation_uses_configured_central_root(monkeypatch, tmp_path):
     import local_ai_hub.recipe_discovery_alternatives as module
 
