@@ -1,5 +1,27 @@
 # Local Model Fine-Tuning
 
+## Saved teacher holdout
+
+Run `python -m local_ai_hub.teacher_holdout LOCAL_BUNDLE.json` with the
+installed package. The command prints aggregate metrics only. Keep the bundle
+local and outside Git. No model is run or qualified.
+
+The JSON object contains `teacher` (model and revision), `training_groups`
+(all groups used for training or teacher tuning), and `rows`. Each row contains
+a schema-valid `reference` proposal, a saved `prediction`, optional
+`source_text`, and `review`. Review must contain `group_id`, `reviewer_id`,
+`split: "holdout"`, `status: "human_approved"`, and `reference_sha256`.
+Use `reference_sha256(reference)` from the module when recording the review.
+The reference and prediction must bind the same example, task and input.
+Preprocessing requires the authoritative source text for grounding.
+
+Review and group provenance are caller attestations. Independently verify them
+before using results. Overlap, changed references and mismatched teacher
+identities reject the run. Invalid predictions count as failures. Exact
+accuracy is per example and strict for structured labels. The report retains
+fingerprints and counts without source text. It never grants qualification.
+
+
 ## Teacher queue selection
 
 `POST /api/model-training/teacher/run` accepts
