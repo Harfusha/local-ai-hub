@@ -300,11 +300,12 @@ def validate_dataset_pair(
     }
 
 
-def load_run_manifest(path: Path | str) -> dict[str, Any]:
+def load_run_manifest(path: Path | str, *, manifest_bytes: bytes | None = None) -> dict[str, Any]:
     """Load and validate one explicit model-training run manifest."""
     manifest_path = Path(path).resolve()
     try:
-        config = json.loads(manifest_path.read_text(encoding="utf-8"))
+        raw = manifest_path.read_bytes() if manifest_bytes is None else manifest_bytes
+        config = json.loads(raw.decode("utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot read run manifest: {exc}") from exc
     if not isinstance(config, dict):

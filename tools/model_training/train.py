@@ -112,11 +112,10 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
                         epoch_callback: Callable[[Path, int], None] | None = None) -> dict[str, Any]:
     if gpu_admission_check is not None and gpu_admission_check() is not True:
         raise RuntimeError("training GPU admission denied")
-    if input_pins is not None and _file_sha256(Path(manifest_path)) != input_pins["manifest"]:
+    manifest_bytes = Path(manifest_path).read_bytes()
+    if input_pins is not None and hashlib.sha256(manifest_bytes).hexdigest() != input_pins["manifest"]:
         raise ValueError("training manifest changed")
-    config = load_run_manifest(manifest_path)
-    if input_pins is not None and _file_sha256(Path(manifest_path)) != input_pins["manifest"]:
-        raise ValueError("training manifest changed")
+    config = load_run_manifest(manifest_path, manifest_bytes=manifest_bytes)
     if config.get("backend") == "laya":
         if resume_from is not None:
             raise ValueError("epoch resume is not supported by this backend")
@@ -293,7 +292,7 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
     if epoch_checkpoints:
         from .epoch_checkpoint import load_lora_adapter, restore_epoch_checkpoint, save_epoch_checkpoint
         checkpoint_identity = {
-            "manifest_sha256": input_pins["manifest"] if input_pins else _file_sha256(Path(config["_manifest_path"])),
+            "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
             "train_sha256": input_pins["train"] if input_pins else _file_sha256(Path(config["train_file"])),
             "evaluation_sha256": input_pins["evaluation"] if input_pins else _file_sha256(Path(config["evaluation_file"])),
             "base_snapshot_sha256": base_digest, "optimizer": optimizer_type,
@@ -401,7 +400,7 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
         "resolved_model_revision": getattr(model.config, "_commit_hash", None),
         "model_architectures": list(getattr(model.config, "architectures", []) or []),
         "adapter_path": str(output_dir.resolve()),
-        "run_manifest_sha256": input_pins["manifest"] if input_pins else _file_sha256(Path(config["_manifest_path"])),
+        "run_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
         "train_file": str(Path(config["train_file"]).resolve()),
         "train_sha256": input_pins["train"] if input_pins else _file_sha256(Path(config["train_file"])),
         "evaluation_sha256": input_pins["evaluation"] if input_pins else _file_sha256(Path(config["evaluation_file"])),

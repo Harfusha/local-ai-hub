@@ -60,6 +60,53 @@ def job(tmp_path):
     return store, manifest, approved, splits
 
 
+def test_trainer_validates_the_same_manifest_bytes_it_parses(tmp_path, monkeypatch):
+    from pathlib import Path
+    from tools.model_training import train
+
+    manifest = tmp_path / "run.json"
+    raw = b'{"fixture": true}'
+    manifest.write_bytes(raw)
+    reads = []
+    original_read = Path.read_bytes
+
+    def read_once(path):
+        reads.append(path)
+        return original_read(path) if len(reads) == 1 else b'{}'
+
+    def validate_snapshot(path, *, manifest_bytes):
+        assert path == manifest
+        assert manifest_bytes == raw
+        raise ValueError("snapshot validated")
+
+    monkeypatch.setattr(Path, "read_bytes", read_once)
+    monkeypatch.setattr(train, "load_run_manifest", validate_snapshot)
+    with pytest.raises(ValueError, match="snapshot validated"):
+        train.train_from_manifest(manifest, input_pins={"manifest": hashlib.sha256(raw).hexdigest()})
+    assert reads == [manifest]
+
+
+def test_qwen_contract_uses_one_snapshot_per_manifest(job, monkeypatch):
+    from pathlib import Path
+    from tools.model_training.shared_training_service import validate_qwen_shared_job
+
+    store, manifest, approved, _ = job
+    original_read = Path.read_bytes
+    reads = {}
+
+    def read_once(path):
+        if path in (manifest, approved):
+            reads[path] = reads.get(path, 0) + 1
+            if reads[path] > 1:
+                return b'{}'
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_once)
+    pins = validate_qwen_shared_job(manifest, approved, model_store=store)
+    assert reads == {manifest: 1, approved: 1}
+    assert pins["manifest"] == hashlib.sha256(original_read(manifest)).hexdigest()
+
+
 def test_shared_preprocessing_rejects_reclassified_synthetic_data(job, tmp_path):
     store, manifest, approved, _ = job
     config = json.loads(manifest.read_text())

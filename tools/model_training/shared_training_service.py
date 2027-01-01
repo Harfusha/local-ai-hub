@@ -10,9 +10,9 @@ from typing import Callable
 from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.training_orchestrator import TrainingOrchestrator
 
-from .artifact_identity import sha256_file
+from .artifact_identity import read_pinned_json, sha256_file
 from .epoch_checkpoint import base_snapshot_digest
-from .export_nomic_q5 import MODEL_STORE, _pinned, _within
+from .export_nomic_q5 import MODEL_STORE, _within
 from .manifest import load_run_manifest, validate_dataset_pair
 from .orchestrator_adapters import register_classical_decision_trainer, register_nomic_contrastive_trainer
 from .pipeline_export import export_preprocessing_sft_rows, validate_preprocessing_data_class
@@ -25,15 +25,15 @@ GEMMA_TRAINER = "preprocessing_gemma_qat"
 def _preprocessing_inputs(manifest_path: Path, approved_path: Path, target: str) -> tuple[dict, str]:
     manifest_path = manifest_path.resolve(strict=True)
     approved_path = approved_path.resolve(strict=True)
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_bytes = manifest_path.read_bytes()
+    manifest = json.loads(manifest_bytes.decode("utf-8"))
     if not isinstance(manifest, dict) or manifest.get("task_type") != "preprocessing_sft":
         raise ValueError("expected preprocessing SFT manifest")
     meta = manifest.get("preprocessing_target")
     expected = {"qwen": ("qwen3.5-4b", "Q4_K_M"), "gemma": ("gemma4-e2b", "QAT-Q4_0")}[target]
     if not isinstance(meta, dict) or (meta.get("model_family"), meta.get("deployment_quantization")) != expected:
         raise ValueError("preprocessing target mismatch")
-    _pinned(approved_path, manifest.get("approved_manifest_sha256", ""))
-    approved = json.loads(approved_path.read_text(encoding="utf-8"))
+    approved = read_pinned_json(approved_path, manifest.get("approved_manifest_sha256", ""))
     training = manifest.get("training")
     if not isinstance(training, dict):
         raise ValueError("preprocessing training settings required")
@@ -48,13 +48,13 @@ def _preprocessing_inputs(manifest_path: Path, approved_path: Path, target: str)
                     raise ValueError(f"{key} leaks across preprocessing splits")
                 owners[value] = split
     return {"manifest": manifest, "rows": rows, "manifest_path": manifest_path,
-            "approved_path": approved_path}, sha256_file(manifest_path)
+            "approved_path": approved_path, "manifest_bytes": manifest_bytes}, hashlib.sha256(manifest_bytes).hexdigest()
 
 
 def validate_qwen_shared_job(manifest_path: Path, approved_path: Path, *, model_store: Path = MODEL_STORE) -> dict:
     bound, digest = _preprocessing_inputs(manifest_path, approved_path, "qwen")
     manifest, meta = bound["manifest"], bound["manifest"]["preprocessing_target"]
-    config = load_run_manifest(bound["manifest_path"])
+    config = load_run_manifest(bound["manifest_path"], manifest_bytes=bound["manifest_bytes"])
     training = manifest.get("training", {})
     revision = meta.get("base_model_revision")
     if (manifest.get("backend", "transformers_lora") != "transformers_lora"
