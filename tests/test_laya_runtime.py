@@ -11,6 +11,10 @@ from pathlib import Path
 
 import pytest
 
+_RETIRED_NEURAL_DECISION_TEST = pytest.mark.skip(
+    reason="neural Decision runtime is retired; classical CPU and deterministic routes own Decision"
+)
+
 from local_ai_hub.laya_decisions import (
     ContextSourceCoverage,
     ContextSourceEvidence,
@@ -268,6 +272,7 @@ def test_managed_adapter_uses_worker_from_install_root_for_probe_and_inference(t
     assert session_calls[0]["worker"] == worker
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_cpu_only_managed_worker_defers_probe_and_reports_real_cold_and_warm_stages(tmp_path, monkeypatch):
     runtime_module = importlib.import_module("local_ai_hub.laya_runtime")
     install = tmp_path / "install"
@@ -317,6 +322,7 @@ def test_cpu_only_managed_worker_defers_probe_and_reports_real_cold_and_warm_sta
 
 
 @pytest.mark.parametrize("reported_device", ["xpu:0", "cuda:0"])
+@_RETIRED_NEURAL_DECISION_TEST
 def test_cpu_only_managed_worker_rejects_mismatched_parameter_device(tmp_path, monkeypatch, reported_device):
     runtime_module = importlib.import_module("local_ai_hub.laya_runtime")
     install = tmp_path / "install"
@@ -449,6 +455,7 @@ def test_managed_laya_reuses_exact_checkpoint_receipt_across_worker_reloads(tmp_
 @pytest.mark.parametrize(("managed", "devices", "verified"), [
     (True, ["NPU"], True), (False, ["NPU"], False), (True, ["CPU"], False),
 ])
+@_RETIRED_NEURAL_DECISION_TEST
 def test_managed_npu_dispatch_receipt_binds_actual_input_and_output(tmp_path, monkeypatch, managed, devices, verified):
     from contextlib import contextmanager
     from dataclasses import asdict
@@ -614,6 +621,7 @@ def test_openvino_npu_probe_only_reports_exact_available_device():
     assert discover_openvino_npu_devices(provider) == ()
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_unqualified_npu_shape_closes_only_owned_session_and_uses_next_device(tmp_path):
     from local_ai_hub.laya_runtime import _LayaUnqualifiedShape
     actions = []
@@ -641,6 +649,7 @@ def test_unqualified_npu_shape_closes_only_owned_session_and_uses_next_device(tm
     assert not model._failed_devices
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_uncertain_npu_inference_never_replays_same_request_on_other_device(tmp_path):
     loads = []
     class NPU(FakeAgent):
@@ -677,6 +686,7 @@ def test_npu_worker_shape_fallback_requires_confirmed_predispatch_protocol(monke
 
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_laya_runs_on_available_device_without_quality_receipt(tmp_path):
     loads = []
     model = adapter(tmp_path, lambda path, *, device, expected_sha256: (
@@ -735,6 +745,7 @@ def test_adapter_verifies_artifacts_before_load_and_binds_identity(tmp_path):
         )
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_local_checkpoint_resolution_reaches_advisory_and_rejects_mutation(tmp_path):
     from local_ai_hub.trained_models import resolve_laya_checkpoint
 
@@ -756,6 +767,7 @@ def lifecycle():
     return LayaSessionLifecycle(0, close_session=lambda _session: True)
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_runtime_adapter_evaluates_standalone_typed_decision_with_redacted_training_input(tmp_path):
     assert not hasattr(LayaRuntimeAdapter, "evaluate_context_source")
     holder = {}
@@ -807,6 +819,7 @@ def test_runtime_adapter_evaluates_standalone_typed_decision_with_redacted_train
     assert "tool-secret" not in body
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_idle_timeout_starts_after_laya_outcome_recorder_finishes(tmp_path):
     now = [0.0]
     shared_lifecycle = LayaSessionLifecycle(
@@ -831,6 +844,7 @@ def test_idle_timeout_starts_after_laya_outcome_recorder_finishes(tmp_path):
     assert shared_lifecycle.poll_idle_unload(now=1100.0) == "unloaded"
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_runtime_adapter_binds_provider_close_before_shared_session_use(tmp_path):
     holder = {}
 
@@ -859,6 +873,7 @@ def test_parameter_cpu_move_alone_is_not_provider_close_confirmation():
     assert LayaRuntimeAdapter._close(CpuOnlyAgent()) is False
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_default_adapter_uses_one_local_router_checkpoint_and_unloads_it(tmp_path, monkeypatch):
     routers = []
 
@@ -891,6 +906,7 @@ def test_default_adapter_uses_one_local_router_checkpoint_and_unloads_it(tmp_pat
     assert router.loaded == []
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_router_unload_error_keeps_provider_session_and_reports_close_failure(tmp_path, monkeypatch):
     routers = []
 
@@ -916,6 +932,7 @@ def test_router_unload_error_keeps_provider_session_and_reports_close_failure(tm
     assert router.loaded == ["local-ai-hub-multilingual"]
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_adapter_preserves_preconfigured_provider_close_callback(tmp_path):
     holder = {}
     close_calls = []
@@ -947,6 +964,7 @@ def test_device_selection_uses_compatibility_and_availability_only():
     assert select_laya_device([unreviewed_gpu, rejected_gpu]).device == "cuda:0"
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_disabled_adapter_does_not_load_or_infer(tmp_path):
     calls = []
     model = adapter(tmp_path, lambda *args, **kwargs: calls.append((args, kwargs)), enabled=False)
@@ -957,6 +975,7 @@ def test_disabled_adapter_does_not_load_or_infer(tmp_path):
     assert calls == []
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_production_adapter_runs_one_advisory_on_available_device(tmp_path):
     calls = []
     inference_calls = []
@@ -985,6 +1004,7 @@ def test_production_adapter_runs_one_advisory_on_available_device(tmp_path):
     assert len(inference_calls) == 1
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_context_source_uses_redacted_training_content_and_returns_unverified_runtime(tmp_path):
     holder = {}
 
@@ -1020,6 +1040,7 @@ def test_context_source_uses_redacted_training_content_and_returns_unverified_ru
     assert result.runtime.output_tokens == 4
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_invalid_output_is_rejected_without_exposing_raw_result(tmp_path):
     def load(_path, *, device, expected_sha256):
         return FakeAgent(device, {"answers": {"context_source": {"choice": "execute_tool"}}, "private": "never return"})
@@ -1032,6 +1053,7 @@ def test_invalid_output_is_rejected_without_exposing_raw_result(tmp_path):
     assert "private" not in result.decision.metadata()
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_missing_answer_abstains(tmp_path):
     model = adapter(tmp_path, lambda _path, *, device, expected_sha256: FakeAgent(device, {"answers": {}}))
     request, evidence = request_and_evidence()
@@ -1040,6 +1062,7 @@ def test_missing_answer_abstains(tmp_path):
     assert result.decision.reason_codes == ("LOW_SIGNAL",)
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_predict_failure_is_recorded_with_runtime_metadata_but_no_error_text(tmp_path):
     class FailingAgent(FakeAgent):
         def predict(self, _state, _questions):
@@ -1071,6 +1094,7 @@ def test_predict_failure_is_recorded_with_runtime_metadata_but_no_error_text(tmp
     assert "private prediction failure" not in repr(recorded[0][2])
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_provider_load_failure_is_not_recorded_as_an_executed_example(tmp_path):
     def load(_path, *, device, expected_sha256):
         raise RuntimeError("private provider failure")
@@ -1091,6 +1115,7 @@ def test_provider_load_failure_is_not_recorded_as_an_executed_example(tmp_path):
     assert calls == []
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_prediction_capacity_failure_does_not_capture_raw_example(tmp_path):
     class CapacityFailingAgent(FakeAgent):
         def predict(self, _state, _questions):
@@ -1113,6 +1138,7 @@ def test_prediction_capacity_failure_does_not_capture_raw_example(tmp_path):
 
 
 @pytest.mark.parametrize("failure", ["UR_RESULT_ERROR_DEVICE_LOST / OUT_OF_RESOURCES", "No layout format available for gather"])
+@_RETIRED_NEURAL_DECISION_TEST
 def test_fatal_xpu_failure_retires_device_before_next_decision(tmp_path, failure):
     attempts = []
     checkpoint_pins = []
@@ -1143,6 +1169,7 @@ def test_fatal_xpu_failure_retires_device_before_next_decision(tmp_path, failure
     assert shared.status["device_fallback"] == "EARLIER_DEVICE_UNAVAILABLE"
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_fatal_xpu_failure_never_falls_back_without_confirmed_cleanup(tmp_path):
     attempts = []
     class UnconfirmedAgent(FakeAgent):
@@ -1165,6 +1192,7 @@ def test_fatal_xpu_failure_never_falls_back_without_confirmed_cleanup(tmp_path):
     assert attempts == ["xpu:0"]
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_provider_failure_falls_back_once_to_next_eligible_device(tmp_path):
     attempts = []
 
@@ -1184,6 +1212,7 @@ def test_provider_failure_falls_back_once_to_next_eligible_device(tmp_path):
     assert result.runtime.fallback_reason == "EARLIER_DEVICE_UNAVAILABLE"
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_concurrent_evaluation_waits_and_records_queue_latency(tmp_path):
     entered, release = threading.Event(), threading.Event()
     model = adapter(tmp_path, lambda _path, *, device, expected_sha256: FakeAgent(device, entered=entered, release=release))
@@ -1333,6 +1362,7 @@ class FakeCapacityManager:
         return self.release_result
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_gpu_capacity_lease_spans_model_residency_until_confirmed_idle_unload(tmp_path):
     now = [0.0]
     events = []
@@ -1364,6 +1394,7 @@ def test_gpu_capacity_lease_spans_model_residency_until_confirmed_idle_unload(tm
     assert owner.startswith(f"laya-runtime:{os.getpid()}:")
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_gpu_capacity_rejection_happens_before_provider_load(tmp_path):
     events = []
     capacity = FakeCapacityManager(admitted=False, events=events)
@@ -1385,6 +1416,7 @@ def test_gpu_capacity_rejection_happens_before_provider_load(tmp_path):
     assert capacity.releases == []
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_gpu_capacity_denial_uses_permitted_cpu_and_reports_transient_fallback(tmp_path):
     events = []
     capacity = FakeCapacityManager(admitted=False, events=events)
@@ -1411,6 +1443,7 @@ def test_gpu_capacity_denial_uses_permitted_cpu_and_reports_transient_fallback(t
     assert [row for row in events if row[0] == "load"] == [("load", "cpu"), ("load", "cuda:0")]
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_gpu_capacity_rejection_logs_only_known_diagnostics(tmp_path, monkeypatch, caplog):
     capacity = FakeCapacityManager(admitted=False)
     monkeypatch.setattr(capacity, "acquire_gpu_capacity_lease", lambda *_args: {
@@ -1432,6 +1465,7 @@ def test_gpu_capacity_rejection_logs_only_known_diagnostics(tmp_path, monkeypatc
     assert str(error) == "gpu_capacity_rejected"
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_actual_provider_capacity_failure_stays_unavailable(tmp_path):
     events = []
     capacity = FakeCapacityManager(events=events)
@@ -1455,6 +1489,7 @@ def test_actual_provider_capacity_failure_stays_unavailable(tmp_path):
     assert [item[0] for item in events].count("acquire") == 1
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_transient_gpu_capacity_rejection_retries_same_device_later(tmp_path):
     events = []
     capacity = FakeCapacityManager(admitted=False, events=events)
@@ -1479,6 +1514,7 @@ def test_transient_gpu_capacity_rejection_retries_same_device_later(tmp_path):
     assert [item[0] for item in events].count("acquire") == 2
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_failed_gpu_capacity_release_records_pending_after_confirmed_provider_unload(tmp_path):
     now = [0.0]
     capacity = FakeCapacityManager(release_result=False)
@@ -1499,6 +1535,7 @@ def test_failed_gpu_capacity_release_records_pending_after_confirmed_provider_un
     assert model._capacity_lease_release_pending is True
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_laya_retries_pending_capacity_release_before_reacquiring(tmp_path):
     now = [0.0]
     capacity = FakeCapacityManager(release_result=False)
@@ -1584,6 +1621,7 @@ def _managed_npu_fixture(tmp_path, monkeypatch):
     return runtime_module, install, checkpoint, graph_receipt
 
 
+@_RETIRED_NEURAL_DECISION_TEST
 def test_first_managed_npu_uses_verified_worker_handshake_and_actual_typed_input(tmp_path, monkeypatch):
     runtime, install, checkpoint, graph_receipt = _managed_npu_fixture(tmp_path, monkeypatch)
     opened = []
@@ -1624,6 +1662,7 @@ def test_first_managed_npu_uses_verified_worker_handshake_and_actual_typed_input
 
 
 @pytest.mark.parametrize("allow_cpu", [True, False])
+@_RETIRED_NEURAL_DECISION_TEST
 def test_first_npu_cache_miss_probes_only_requested_fallback_and_preserves_qualification(tmp_path, monkeypatch, allow_cpu):
     runtime, install, checkpoint, graph_receipt = _managed_npu_fixture(tmp_path, monkeypatch)
     opened = []
