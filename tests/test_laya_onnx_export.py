@@ -16,59 +16,20 @@ def modules(monkeypatch):
     return export_laya_onnx, laya_openvino_worker
 
 
-def test_full_export_uses_decision_model_and_verifies_identity(tmp_path, monkeypatch, modules):
-    exporter, _ = modules
-    checkpoint = tmp_path / "checkpoint"
-    for name in exporter.SOURCE_FILES:
-        path = checkpoint / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("{}" if name.endswith(".json") else "exact trained bytes", encoding="utf-8")
-    graph = tmp_path / "decisions.onnx"
-    full_model = SimpleNamespace(eval=lambda: full_model)
-    inputs = object()
-    verified = []
+def test_neural_laya_decision_training_export_and_runtime_are_retired(tmp_path, modules):
+    exporter, worker = modules
+    from model_training import laya_backend
 
-    def fake_export(model, args, output, **kwargs):
-        assert model is full_model and args is inputs
-        assert kwargs["input_names"] == list(exporter.DECISION_INPUTS)
-        assert kwargs["output_names"] == ["logits", "act_logits"]
-        assert kwargs["dynamic_axes"]["marker_mask"] == {0: "batch", 1: "markers"}
-        Path(output).write_bytes(b"complete decision graph")
-
-    def fake_agent(path, *, device, compile, expected_sha256):
-        assert Path(path) == checkpoint and device == "cpu" and compile is False
-        assert set(expected_sha256) == set(exporter.SOURCE_FILES)
-        return SimpleNamespace(model=full_model)
-
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(no_grad=contextlib.nullcontext,
-                        onnx=SimpleNamespace(export=fake_export)))
-    monkeypatch.setitem(sys.modules, "laya.agent", SimpleNamespace(Agent=fake_agent))
-    for dependency in ("onnx", "onnxscript", "onnxruntime"):
-        monkeypatch.setitem(sys.modules, dependency, SimpleNamespace())
-    monkeypatch.setattr(exporter, "_decision_example", lambda *_: inputs)
-    monkeypatch.setattr(exporter, "_verify_full_graph", lambda model, path, _, max_len: verified.append((model, path, max_len)))
-    assert exporter.export_laya_decisions_to_onnx(checkpoint, graph) == graph
-    assert verified == [(full_model, graph, 1024)]
-    assert exporter.verify_decision_manifest(checkpoint, graph)
-
-    graph.write_bytes(b"different graph")
-    with pytest.raises(ValueError, match="verified graph"):
-        exporter.verify_decision_manifest(checkpoint, graph)
-    graph.write_bytes(b"complete decision graph")
-    (checkpoint / "tokenizer/tokenizer_config.json").write_text('{"changed":true}', encoding="utf-8")
-    with pytest.raises(ValueError, match="different checkpoint"):
-        exporter.verify_decision_manifest(checkpoint, graph)
-
-
-def test_parallel_layout_refused_before_export(tmp_path, monkeypatch, modules):
-    exporter, _ = modules
-    checkpoint = tmp_path / "checkpoint"
-    checkpoint.mkdir()
-    (checkpoint / "rl_agent_config.json").write_text(json.dumps({"option_layout": "parallel"}), encoding="utf-8")
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace())
-    monkeypatch.setitem(sys.modules, "laya.agent", SimpleNamespace(Agent=lambda *_: pytest.fail("must not load")))
-    with pytest.raises(ValueError, match="sequential"):
-        exporter.export_laya_decisions_to_onnx(checkpoint, tmp_path / "decision.onnx")
+    with pytest.raises(RuntimeError, match="trainer retired"):
+        laya_backend.train_laya_from_config({})
+    with pytest.raises(RuntimeError, match="trainer retired"):
+        laya_backend.run_laya_matrix({})
+    with pytest.raises(RuntimeError, match="export retired"):
+        exporter.export_laya_decisions_to_onnx(tmp_path / "missing-checkpoint", tmp_path / "decision.onnx")
+    # verified=True used to bypass identity verification; it must not bypass retirement.
+    with pytest.raises(RuntimeError, match="runtime retired"):
+        worker.load_agent(tmp_path / "missing-checkpoint", tmp_path / "missing.onnx", "CPU", verified=True)
+    assert not (tmp_path / "decision.onnx").exists()
 
 
 def test_explicit_openvino_device_and_named_outputs(modules):

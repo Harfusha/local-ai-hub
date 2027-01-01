@@ -77,12 +77,8 @@ def _verify_full_graph(model, graph: Path, torch, max_len: int) -> None:
 
 
 def export_laya_decisions_to_onnx(checkpoint_dir: str | Path, output_path: str | Path) -> Path:
-    """Export encoder and decision heads, preserving the original checkpoint/calibration.
-
-    The five-input/two-output contract follows the Laya 0.4.31 full exporter.
-    Trace two rows and verify varying marker widths; width one needs a masked second slot.
-    https://github.com/NandhaKishorM/laya/blob/v0.4.31/scripts/export_onnx.py
-    """
+    """Reject retired neural Decision export; encoder export remains available."""
+    raise RuntimeError("neural Laya Decision export retired; use shared classical Decision artifacts")
     import torch
     from laya.agent import Agent
 

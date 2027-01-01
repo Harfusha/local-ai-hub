@@ -301,7 +301,8 @@ def _decoder_without_ort(checkpoint: Path):
 def load_agent(checkpoint: Path, graph: Path, device: str, *, static: bool = False,
                verified: bool = False, qualified_shapes=None, cache_root: Path | None = None,
                graph_sha256: str | None = None, require_cache: bool = False):
-    """Use Laya's exact original tokenizer, temperatures and decoder on the chosen accelerator."""
+    """Reject retired neural Decision runtime, even for pre-verified graphs."""
+    raise RuntimeError("neural Laya Decision runtime retired; use classical CPU Decision artifacts")
     if not re.fullmatch(r"(?:CPU|NPU|GPU(?:\.\d+)?)", device):
         raise ValueError("An explicit OpenVINO CPU, GPU or NPU device is required")
     if device == "NPU" and (not static or not qualified_shapes):

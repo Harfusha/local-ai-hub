@@ -567,6 +567,7 @@ def _runtime_record(device: str) -> dict[str, Any]:
 
 
 def train_laya_from_config(config: dict[str, Any], *, allow_model_download: bool = False) -> dict[str, Any]:
+    raise RuntimeError("neural Laya Decision trainer retired; use shared classical Decision trainer")
     dataset_summary = validate_laya_dataset_pair(config["train_file"], config["evaluation_file"])
     training = dict(config.get("training", {}))
     device = training.pop("device", "cuda")
@@ -798,6 +799,7 @@ def benchmark_laya_from_config(
 
 
 def run_laya_matrix(matrix: dict[str, Any], *, allow_model_download: bool = False) -> list[dict[str, Any]]:
+    raise RuntimeError("neural Laya Decision trainer retired; use shared classical Decision trainer")
     dataset = validate_laya_dataset_pair(matrix["train_file"], matrix["evaluation_file"])
     output_root = Path(matrix["output_root"])
     run_dir = output_root / matrix["name"]
