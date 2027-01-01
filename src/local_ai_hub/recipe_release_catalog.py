@@ -65,9 +65,18 @@ def build_recipe_release_catalog(bundles: list[dict], trusted_keys: tuple[str, .
         if role not in ("embedding", "preprocessing", "vision"):
             raise ValueError("recipe_release_role_invalid")
         matches = [c for c in selected_stock_recipe_candidates(role) if c["id"] == record["candidate_id"]]
-        fields = ("model_identity", "runtime_identity", "capability_predicates", "recipe")
+        fields = ("model_identity", "runtime_identity", "capability_predicates")
         if (len(matches) != 1 or any(record.get(field) != matches[0].get(field) for field in fields)
                 or not valid_portable_requirements(record["qualification_review"].get("portable_requirements"))):
+            raise ValueError("recipe_release_stock_identity_mismatch")
+        if role == "preprocessing":
+            from .recipe_preprocessing_publication import _project
+
+            # Validate the same catalog variants and evidence shape used by
+            # installation. Device compatibility is checked on the target host.
+            if _project(record, matches[0], None) is None:
+                raise ValueError("recipe_release_preprocessing_evidence_invalid")
+        elif record.get("recipe") != matches[0].get("recipe"):
             raise ValueError("recipe_release_stock_identity_mismatch")
         version = record["version"]
         if version in validated:

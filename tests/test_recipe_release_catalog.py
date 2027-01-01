@@ -14,12 +14,26 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
 
 
-def signed_stock(state):
+def signed_stock(state, *, variant=False):
     state.mkdir()
     candidate = next(c for c in selected_stock_recipe_candidates("preprocessing")
                      if c["id"] == "gemma-cpu-short-4k")
+    recipe = dict(candidate["recipe"])
+    if variant:
+        from local_ai_hub.recipe_stock_command import catalog_recipe_variant
+        for option in candidate["experiment_options"]:
+            proposed = {**recipe, **option["parameters"]}
+            try:
+                if catalog_recipe_variant(candidate, proposed):
+                    recipe = proposed
+                    break
+            except ValueError:
+                continue
+        assert recipe != candidate["recipe"]
+    receipts = [c * 64 for c in "ace"]
     review = {"schema": "hub-recipe-qualification-review/1", "status": "promotion_ready",
-              "activation_authorized": False, "candidate_receipt_sha256": ["a" * 64],
+              "activation_authorized": False, "candidate_receipt_sha256": receipts,
+              "workload_sha256": "d" * 64,
               "candidate_experiment_id": "b" * 64,
               "portable_requirements": {"os": "windows", "architecture": "amd64",
                   "isa_features": ["avx2"], "minimum_logical_cores": 4,
@@ -27,8 +41,10 @@ def signed_stock(state):
     review["review_sha256"] = hashlib.sha256(canonical(review)).hexdigest()
     body = {"schema_version": 1, "candidate_id": candidate["id"], "role": "preprocessing",
             "qualification_status": "qualified", "qualification_review": review,
-            "benchmark_evidence": [{"receipt_sha256": "a" * 64, "experiment_id": "b" * 64}],
-            **{key: candidate[key] for key in ("model_identity", "runtime_identity", "capability_predicates", "recipe")}}
+            "benchmark_evidence": [{"receipt_sha256": receipt, "experiment_id": "b" * 64,
+                                    "quality_score": 1.0, "duration_ms": 100} for receipt in receipts],
+            "recipe": recipe,
+            **{key: candidate[key] for key in ("model_identity", "runtime_identity", "capability_predicates")}}
     version = hashlib.sha256(canonical(body)).hexdigest()
     record = {**body, "version": version}
     sign_recipe_record(state, record)
@@ -70,3 +86,29 @@ def test_release_rejects_untrusted_or_changed_bundle_before_writing(tmp_path):
     with pytest.raises(ValueError):
         build_recipe_release_catalog([changed], (key,), output)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("variant", [False, True])
+def test_released_preprocessing_recipe_selects_install_plan(tmp_path, monkeypatch, variant):
+    from importlib import resources
+    from local_ai_hub.recipe_stock_installation import plan_qualified_stock_installation
+    from local_ai_hub.selected_pack_installer import portable_capability_for_profile
+
+    bundle = signed_stock(tmp_path / "source", variant=variant)
+    package = tmp_path / "package"
+    package.mkdir()
+    build_recipe_release_catalog([bundle], (bundle["signature"]["public_key"],), package / "data")
+    monkeypatch.setattr(resources, "files", lambda _: package)
+    hardware = {"capabilities": {"cpu": True, "avx2": True},
+                "static_capabilities": {"os": "windows", "architecture": "amd64",
+                    "cpu_isa_flags": ["avx2"], "logical_cpu_threads": 8,
+                    "installed_physical_ram_bytes": 16 * 1024**3},
+                "sample_provenance": {"cpu_isa": {"available": True}}}
+    plan = plan_qualified_stock_installation(
+        tmp_path / "fresh-state", "preprocessing", hardware=hardware,
+        hardware_ceiling={"ram_mib": 16384},
+        actual_capabilities=[{**portable_capability_for_profile("gemma-cpu-short-4k"), "driver_major": None}],
+    )
+    assert plan["qualified_version"] == bundle["record"]["version"]
+    assert plan["recipe"] == bundle["record"]["recipe"]
+    assert plan["activation_authorized"] is False

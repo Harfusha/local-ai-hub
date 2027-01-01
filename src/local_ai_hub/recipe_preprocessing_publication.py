@@ -18,7 +18,7 @@ from .recipe_stock_command import catalog_recipe_variant
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 
 
-def _project(record: dict, base: dict, hardware: dict) -> dict | None:
+def _project(record: dict, base: dict, hardware: dict | None) -> dict | None:
     review, rows = record.get("qualification_review"), record.get("benchmark_evidence")
     if (not isinstance(review, dict) or review.get("schema") != "hub-recipe-qualification-review/1"
             or review.get("status") != "promotion_ready" or review.get("activation_authorized") is not False
@@ -51,7 +51,7 @@ def _project(record: dict, base: dict, hardware: dict) -> dict | None:
                  "qualification_status": "qualified", "qualification_evidence": record["version"],
                  "qualified_portable_requirements": review["portable_requirements"],
                  "activation_authorized": False}
-    if _qualified_portable_failures(projected, hardware):
+    if hardware is not None and _qualified_portable_failures(projected, hardware):
         return None
     version = record["version"]
     projected["qualified_measurement"] = {
