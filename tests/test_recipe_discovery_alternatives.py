@@ -245,6 +245,34 @@ def test_real_catalog_can_propose_cpu_qualification():
     assert [row["candidate_id"] for row in result["alternatives"]] == ["nomic-notebook-cpu-batch8-t4"]
 
 
+def test_unknown_capability_candidate_receives_resource_estimate(monkeypatch):
+    from local_ai_hub import recipe_discovery_alternatives as module
+
+    candidate = {
+        "id": "gpu", "model_id": "model", "backend_id": "llama_cpp:rev:cuda",
+        "qualification_status": "candidate", "recipe": {"gpu_layers": 99},
+        "artifact_provenance": [{"size_bytes": 100}],
+    }
+    plan = {"baseline": None, "rejected_candidates": [
+        {"candidate_id": "gpu", "reasons": ["candidate_not_qualified", "missing_capability:cuda"]},
+    ]}
+    monkeypatch.setattr(module, "_estimate_local_gpu", lambda *args: {
+        "status": "gguf_full_offload_scenario", "estimated_vram_bytes": 200,
+        "identity_verified": False, "placement_verified": False,
+    })
+    unknown = plan_discovery_alternatives(plan, [candidate])["capability_evidence_gaps"][0]
+    assert unknown["resource_estimate"] == {
+        "artifact_bytes": 100, "ram_bytes": None, "vram_bytes": None, "status": "artifact_size_only",
+    }
+    gap = plan_discovery_alternatives(
+        plan, [candidate], local_model_paths={"gpu": "local.gguf"},
+    )["capability_evidence_gaps"][0]
+    assert gap["resource_estimate"]["vram_bytes"] == 200
+    assert gap["resource_estimate"]["ram_bytes"] is None
+    assert gap["resource_estimate"]["local_gpu_metadata"]["placement_verified"] is False
+    assert gap["runnable"] is False
+
+
 def test_gpu_header_scenario_is_unverified_and_rejects_partial_or_extra_artifacts(tmp_path, monkeypatch):
     import time
     from local_ai_hub import backend_execution_identity

@@ -59,6 +59,16 @@ def _estimate_local_gguf(candidate: Mapping[str, Any], raw_path: str, model_root
         return unavailable
 
 
+def _declared_artifact_bytes(candidate: Mapping[str, Any]) -> int | None:
+    artifacts = candidate.get("artifact_provenance")
+    if not isinstance(artifacts, (list, tuple)) or not artifacts:
+        return None
+    sizes = [item.get("size_bytes") for item in artifacts if isinstance(item, Mapping)]
+    if len(sizes) != len(artifacts) or any(type(size) is not int or size <= 0 for size in sizes):
+        return None
+    return sum(sizes)
+
+
 def _estimate_local_cpu(candidate: Mapping[str, Any], raw_path: str, model_root: Path, deadline: float) -> dict:
     if not str(candidate.get("backend_id", "")).endswith(":cpu"):
         return {"status": "unavailable", "identity_verified": False}
@@ -158,6 +168,10 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                     "backend_id": backend,
                     "status": "unknown",
                     "confidence": "unknown",
+                    "resource_estimate": {
+                        "artifact_bytes": _declared_artifact_bytes(candidate),
+                        "ram_bytes": None, "vram_bytes": None, "status": "artifact_size_only",
+                    },
                     "candidate_declaration": {
                         "recipe": dict(candidate.get("recipe", {}))
                         if isinstance(candidate.get("recipe", {}), Mapping) else {},
@@ -305,7 +319,7 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             raise ValueError("recipe_local_model_paths_invalid")
         deadline = time.monotonic() + 2.0
         by_id = {candidate["id"]: candidate for candidate in candidates}
-        for row in alternatives:
+        for row in [*alternatives, *capability_evidence_gaps]:
             path = local_model_paths.get(row["candidate_id"])
             if path is not None:
                 metadata = _estimate_local_cpu(
