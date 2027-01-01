@@ -118,6 +118,14 @@ def test_rejects_legacy_path_group_exports_as_independent_sources():
         build_grouped_splits(exports)
 
 
+def test_rejects_checkout_local_train_only_group_as_independent():
+    exports = _exports()
+    exports[0][0]["group_id_scheme"] = "checkout-path-train-only-v1"
+    exports[0][1][0]["group_id_scheme"] = "checkout-path-train-only-v1"
+    with pytest.raises(ValueError, match="only frozen human-reviewed"):
+        build_grouped_splits(exports)
+
+
 def test_frozen_export_loader_verifies_bytes_and_row_count(tmp_path):
     data = json.dumps(_row("repo-a", 0), sort_keys=True, separators=(",", ":")).encode() + b"\n"
     export = tmp_path / "retrieval-reviewed-test.jsonl"

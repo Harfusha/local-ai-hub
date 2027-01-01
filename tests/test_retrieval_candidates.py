@@ -14,6 +14,7 @@ from local_ai_hub.retrieval_candidates import (
     RetrievalCandidateStore,
     observation_identity,
     retrieval_project_group_id,
+    _retrieval_training_group_identity,
 )
 from tools.model_training.embedding_training_dataset import validate_train
 
@@ -125,6 +126,16 @@ def test_registered_clones_share_opaque_group_but_keep_root_scoped_candidate_ids
     blocked = unauthorized._capture_reviewed(root_a, {}, {})
     assert blocked == {"status": "disabled", "record_ids": []}
     assert len(pipeline.samples) == 2
+
+
+def test_non_git_retrieval_identity_is_train_only(tmp_path):
+    root = tmp_path / "local-only"
+    root.mkdir()
+    group_id, scheme = _retrieval_training_group_identity(root)
+    assert len(group_id) == 64
+    assert scheme == "checkout-path-train-only-v1"
+    with pytest.raises(ValueError, match="explicitly enrolled Git project"):
+        retrieval_project_group_id(root)
 
 
 def test_retrieval_group_requires_matching_enrolled_git_identity(tmp_path):
