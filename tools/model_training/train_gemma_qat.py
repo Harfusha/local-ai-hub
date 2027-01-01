@@ -15,6 +15,21 @@ from .pipeline_export import export_preprocessing_sft_rows, validate_preprocessi
 from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
 
 
+def validate_qat_settings(*, base_revision, rank, alpha, epochs, learning_rate, accumulation,
+                          max_length, seed, data_class) -> None:
+    import re
+
+    if (type(base_revision) is not str or not re.fullmatch(r"[0-9a-f]{40}", base_revision)
+            or type(rank) is not int or not 1 <= rank <= 256
+            or type(epochs) is not int or not 1 <= epochs <= 20 or type(accumulation) is not int
+            or not 1 <= accumulation <= 128 or type(max_length) is not int or not 16 <= max_length <= 32768
+            or type(seed) is not int or not 0 <= seed < 2**32
+            or type(alpha) not in (int, float) or not math.isfinite(alpha) or not 0 < alpha <= 1024
+            or type(learning_rate) not in (int, float) or not math.isfinite(learning_rate)
+            or not 0 < learning_rate <= 1 or data_class not in ("synthetic-fixture", "operator-reviewed-local")):
+        raise ValueError("invalid QAT training settings")
+
+
 def train_gemma_qat(*, base: Path, base_sha256: str, base_revision: str, approved: Path,
                     approved_sha256: str, output: Path, rank: int, alpha: float, epochs: int,
                     learning_rate: float, accumulation: int, max_length: int, seed: int,
@@ -22,16 +37,9 @@ def train_gemma_qat(*, base: Path, base_sha256: str, base_revision: str, approve
                     model_store: Path = MODEL_STORE,
                     epoch_callback: Callable[[Path, int], None] | None = None) -> dict:
     """Caller owns GPU admission. This function never downloads or activates."""
-    import re
-
-    if (not re.fullmatch(r"[0-9a-f]{40}", base_revision) or type(rank) is not int or not 1 <= rank <= 256
-            or type(epochs) is not int or not 1 <= epochs <= 20 or type(accumulation) is not int
-            or not 1 <= accumulation <= 128 or type(max_length) is not int or not 16 <= max_length <= 32768
-            or type(seed) is not int or not 0 <= seed < 2**32 or isinstance(alpha, bool)
-            or not math.isfinite(alpha) or not 0 < alpha <= 1024 or isinstance(learning_rate, bool)
-            or not math.isfinite(learning_rate) or not 0 < learning_rate <= 1
-            or data_class not in ("synthetic-fixture", "operator-reviewed-local")):
-        raise ValueError("invalid QAT training settings")
+    validate_qat_settings(base_revision=base_revision, rank=rank, alpha=alpha, epochs=epochs,
+                          learning_rate=learning_rate, accumulation=accumulation, max_length=max_length,
+                          seed=seed, data_class=data_class)
     base, output = _within(base, model_store), _within(output, model_store)
     if output.is_relative_to(base):
         raise ValueError("output must be separate from base")

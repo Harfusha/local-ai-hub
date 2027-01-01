@@ -83,6 +83,35 @@ def validate_qwen_shared_job(manifest_path: Path, approved_path: Path, *, model_
     return pins
 
 
+def validate_gemma_shared_job(manifest_path: Path, approved_path: Path, *, model_store: Path = MODEL_STORE) -> dict:
+    """Validate the exact offline Gemma recipe before queueing. Never load a model."""
+    from .train_gemma_qat import validate_qat_settings
+
+    bound, digest = _preprocessing_inputs(manifest_path, approved_path, "gemma")
+    manifest = bound["manifest"]
+    target, training = manifest["preprocessing_target"], manifest.get("training")
+    if (target.get("base_model") != "google/gemma-4-E2B-it" or not isinstance(training, dict)
+            or not isinstance(manifest.get("base_model"), str)
+            or not isinstance(manifest.get("output_dir"), str)
+            or not Path(manifest["base_model"]).is_absolute() or not Path(manifest["output_dir"]).is_absolute()):
+        raise ValueError("Gemma requires an absolute base/output and selected model identity")
+    revision = target.get("base_model_revision")
+    if manifest.get("revision") != revision:
+        raise ValueError("Gemma base revision mismatch")
+    validate_qat_settings(base_revision=revision, rank=training.get("rank"), alpha=training.get("alpha"),
+                          epochs=training.get("epochs"), learning_rate=training.get("learning_rate"),
+                          accumulation=training.get("gradient_accumulation_steps"),
+                          max_length=training.get("max_length"), seed=training.get("seed"),
+                          data_class=training.get("data_class"))
+    base = _within(Path(manifest["base_model"]), model_store)
+    output = _within(Path(manifest["output_dir"]), model_store)
+    if output.is_relative_to(base) or base.is_relative_to(output):
+        raise ValueError("Gemma output must be separate from base")
+    if base_snapshot_digest(base) != target.get("base_snapshot_sha256"):
+        raise ValueError("Gemma base snapshot identity mismatch")
+    return {"manifest": digest, "base_snapshot_sha256": target["base_snapshot_sha256"]}
+
+
 def enqueue_shared_preprocessing(orchestrator, job_id: str, *, target: str, manifest: Path,
                                  approved: Path, model_store: Path = MODEL_STORE,
                                  resume_from: Path | None = None) -> dict:
@@ -91,7 +120,7 @@ def enqueue_shared_preprocessing(orchestrator, job_id: str, *, target: str, mani
     if target == "qwen":
         digest = validate_qwen_shared_job(manifest, approved, model_store=model_store)["manifest"]
     else:
-        _, digest = _preprocessing_inputs(manifest, approved, target)
+        digest = validate_gemma_shared_job(manifest, approved, model_store=model_store)["manifest"]
     recipe = {"trainer": QWEN_TRAINER if target == "qwen" else GEMMA_TRAINER,
               "task_type": "preprocessing_sft", "run_manifest_path": str(manifest.resolve()),
               "approved_manifest_path": str(approved.resolve())}

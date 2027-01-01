@@ -57,7 +57,10 @@ def register_gemma_qat(orchestrator, *, base, base_sha256, base_revision, approv
         resume = {"path": str(directory), "sha256": checkpoint_sha256}
 
     def validate():
-        manifest = read_pinned_json(approved, approved_sha256)
+        try:
+            manifest = read_pinned_json(approved, approved_sha256)
+        except ValueError as exc:
+            raise ValueError("approved manifest identity changed or invalid") from exc
         validate_pipeline_manifest(manifest, task_type="preprocessing")
         rows = export_preprocessing_sft_rows(manifest)
         if data_class == "operator-reviewed-local":

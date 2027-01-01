@@ -60,6 +60,36 @@ def job(tmp_path):
     return store, manifest, approved, splits
 
 
+def test_gemma_preflight_rejects_bad_recipe_before_queue(job):
+    from tools.model_training.shared_training_service import validate_gemma_shared_job
+
+    store, manifest, approved, _ = job
+    config = json.loads(manifest.read_text())
+    config["preprocessing_target"].update(model_family="gemma4-e2b", base_model="google/gemma-4-E2B-it",
+                                         deployment_quantization="QAT-Q4_0")
+    config["training"].update(rank=8, alpha=16, epochs=1, learning_rate=.001,
+                              gradient_accumulation_steps=1, max_length=128, seed=17)
+    manifest.write_text(json.dumps(config), encoding="utf-8")
+    pins = validate_gemma_shared_job(manifest, approved, model_store=store)
+    assert pins["manifest"] == sha256_file(manifest)
+
+    class NoQueue:
+        def enqueue(self, *args):
+            pytest.fail("invalid Gemma recipe reached the queue")
+
+    config["training"]["alpha"] = float("nan")
+    manifest.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(ValueError, match="QAT training settings"):
+        enqueue_shared_preprocessing(NoQueue(), "bad", target="gemma", manifest=manifest,
+                                     approved=approved, model_store=store)
+    config["training"]["alpha"] = 16
+    config["preprocessing_target"]["base_snapshot_sha256"] = "0" * 64
+    manifest.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(ValueError, match="snapshot identity"):
+        enqueue_shared_preprocessing(NoQueue(), "bad", target="gemma", manifest=manifest,
+                                     approved=approved, model_store=store)
+
+
 def test_trainer_validates_the_same_manifest_bytes_it_parses(tmp_path, monkeypatch):
     from pathlib import Path
     from tools.model_training import train
