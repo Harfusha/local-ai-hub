@@ -58,7 +58,8 @@ def _label(task: str, label: Any, inputs: dict) -> Any:
 
 
 def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *,
-                             teacher_model: str, teacher_revision: str) -> dict:
+                             teacher_model: str, teacher_revision: str,
+                             language_groups: bool = False) -> dict:
     """Read one snapshot. Gold independence is an operator attestation, not authenticated."""
     if not teacher_model.strip() or not teacher_revision.strip():
         raise ValueError("exact teacher identity required")
@@ -122,6 +123,7 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
     languages = {language: Counter(total=0, answered=0, correct=0) for language in ("cs", "en", "other", "unknown")}
     confidence_bins = {index: [] for index in range(10)}
     groups = {}
+    language_group_counts = {language: {} for language in languages}
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as con:
         con.row_factory = sqlite3.Row
         con.execute("BEGIN")
@@ -152,6 +154,10 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
             if language not in languages:
                 raise ValueError("unsupported gold language")
             languages[language]["total"] += 1
+            language_group = language_group_counts[language].setdefault(item["group_id"], Counter())
+            language_group["total"] += 1
+            if task == "decision" and expected["abstain"]:
+                language_group["negative"] += 1
             queued = con.execute("SELECT status,proposal_json FROM teacher_queue WHERE record_id=? AND task=?",
                                  (rid, task)).fetchone()
             if queued is None or queued["status"] in {"queued", "running", "paused", "cancelled"}:
@@ -180,12 +186,16 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
             else:
                 counts["answered"] += 1
             if task == "decision" and expected["abstain"]:
+                language_group["negative_assessed"] += 1
+                language_group["negative_false_accepts"] += int(not abstain)
                 group["negative_assessed"] += 1
                 group["negative_false_accepts"] += int(not abstain)
                 decision_safety["assessed_reference_abstentions"] += 1
                 decision_safety["correct_abstentions"] += int(abstain)
                 decision_safety["false_acceptances"] += int(not abstain)
             correct = _digest(expected) == _digest(predicted)
+            language_group["correct"] += int(correct)
+            language_group["answered"] += int(not abstain)
             group["correct"] += int(correct)
             counts["correct"] += int(correct)
             counts["correct_answered"] += int(correct and not abstain)
@@ -212,7 +222,22 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
         if calibration_sample_count
         else None
     )
-    return {"schema": "teacher-holdout-evaluation-v1", "task": task, "manifest_task_type": manifest_task,
+    language_evidence = {}
+    if language_groups:
+        for language, members in language_group_counts.items():
+            values = list(members.values())
+            language_evidence[language] = {
+                "total": len(values),
+                "all_correct": sum(g["correct"] == g["total"] for g in values),
+                "negative_groups": sum(g["negative"] > 0 for g in values),
+                "fully_assessed_negative_groups": sum(
+                    g["negative"] > 0 and g["negative_assessed"] == g["negative"] for g in values),
+                "fully_assessed_negative_groups_with_false_accept": sum(
+                    g["negative"] > 0 and g["negative_assessed"] == g["negative"]
+                    and g["negative_false_accepts"] > 0 for g in values),
+            }
+    return {**({"by_language_groups": language_evidence} if language_groups else {}),
+            "schema": "teacher-holdout-evaluation-v2" if language_groups else "teacher-holdout-evaluation-v1", "task": task, "manifest_task_type": manifest_task,
             "teacher": {"model": teacher_model, "revision": teacher_revision},
             "manifest_sha256": manifest["sha256"], "gold_sha256": _digest(gold),
             "validator_version": TEACHER_VALIDATOR_VERSION,
@@ -263,8 +288,17 @@ def evaluate_teacher_training_admission(database: Path, manifest: dict, gold: li
     required = {"schema", "task", "manifest_task_type", "teacher", "manifest_sha256",
                 "gold_sha256", "data_class", "min_groups", "min_accuracy",
                 "min_answer_coverage", "min_negative_groups", "max_false_acceptance"}
-    if type(policy) is not dict or set(policy) != required or policy["schema"] != "teacher-training-policy-v1":
+    if type(policy) is not dict:
         raise ValueError("invalid teacher training policy")
+    version = policy.get("schema")
+    if version == "teacher-training-policy-v2":
+        required.add("language_rules")
+    elif version != "teacher-training-policy-v1":
+        raise ValueError("invalid teacher training policy")
+    if set(policy) != required:
+        raise ValueError("invalid teacher training policy")
+    if version == "teacher-training-policy-v1" and policy["data_class"] == "operator-reviewed-local":
+        raise ValueError("real teacher data class requires teacher-training-policy-v2")
     if policy["data_class"] not in ("synthetic-fixture", "operator-reviewed-local"):
         raise ValueError("explicit teacher data class required")
     for key in ("min_groups", "min_negative_groups"):
@@ -274,6 +308,31 @@ def evaluate_teacher_training_admission(database: Path, manifest: dict, gold: li
         value = policy[key]
         if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
             raise ValueError("invalid teacher policy threshold")
+    if version == "teacher-training-policy-v2":
+        rules = policy["language_rules"]
+        if type(rules) is not dict or set(rules) != {"cs", "en"}:
+            raise ValueError("explicit cs and en teacher language rules required")
+        for rule in rules.values():
+            if type(rule) is not dict or set(rule) != {
+                "min_groups", "min_group_accuracy", "min_answer_coverage",
+                "min_negative_groups", "max_false_acceptance",
+            }:
+                raise ValueError("invalid teacher language rule")
+            for key in ("min_groups", "min_negative_groups"):
+                if type(rule[key]) is not int or rule[key] < (1 if key == "min_groups" else 0):
+                    raise ValueError("invalid teacher language count")
+            for key in ("min_group_accuracy", "min_answer_coverage", "max_false_acceptance"):
+                value = rule[key]
+                if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
+                    raise ValueError("invalid teacher language threshold")
+            if policy["data_class"] == "operator-reviewed-local" and (
+                rule["min_group_accuracy"] <= 0 or rule["min_answer_coverage"] <= 0
+                or (policy["task"] == "decision" and (
+                    rule["min_negative_groups"] < 1 or rule["max_false_acceptance"] >= 1))
+            ):
+                raise ValueError("real teacher language rules require meaningful coverage and safety")
+            if policy["task"] != "decision" and rule["min_negative_groups"] != 0:
+                raise ValueError("negative group policy only applies to decision")
     for row in manifest.get("examples", []):
         provenance = row.get("sample", {}).get("provenance")
         if not isinstance(provenance, dict) or not isinstance(provenance.get("source"), str) or not provenance["source"].strip():
@@ -287,7 +346,8 @@ def evaluate_teacher_training_admission(database: Path, manifest: dict, gold: li
         from local_ai_hub.pipeline_manifest_validation import require_forward_available
         require_forward_available(manifest)
     result = evaluate_teacher_holdout(database, manifest, gold, teacher_model=teacher_model,
-                                      teacher_revision=teacher_revision)
+                                      teacher_revision=teacher_revision,
+                                      language_groups=version == "teacher-training-policy-v2")
     for key in ("task", "manifest_task_type", "teacher", "manifest_sha256", "gold_sha256"):
         if policy[key] != result[key]:
             raise ValueError("teacher policy evidence identity mismatch: " + key)
@@ -307,7 +367,25 @@ def evaluate_teacher_training_admission(database: Path, manifest: dict, gold: li
             reasons.append("false_acceptance_above_policy")
     elif policy["min_negative_groups"] != 0:
         raise ValueError("negative group policy only applies to decision")
-    return {"schema": "teacher-training-assessment-v1", "data_class": policy["data_class"],
+    if version == "teacher-training-policy-v2":
+        for language, rule in policy["language_rules"].items():
+            evidence = result["by_language_groups"][language]
+            total = evidence["total"]
+            if total < rule["min_groups"]:
+                reasons.append(language + "_insufficient_groups")
+            if not total or evidence["all_correct"] / total < rule["min_group_accuracy"]:
+                reasons.append(language + "_group_accuracy_below_policy")
+            rows = result["by_language"].get(language, {"total": 0, "answered": 0})
+            if not rows["total"] or rows["answered"] / rows["total"] < rule["min_answer_coverage"]:
+                reasons.append(language + "_coverage_below_policy")
+            if result["task"] == "decision":
+                assessed = evidence["fully_assessed_negative_groups"]
+                if assessed < max(1, rule["min_negative_groups"]):
+                    reasons.append(language + "_insufficient_negative_groups")
+                if assessed and evidence["fully_assessed_negative_groups_with_false_accept"] / assessed > rule["max_false_acceptance"]:
+                    reasons.append(language + "_false_acceptance_above_policy")
+    return {"schema": "teacher-training-assessment-v2" if version == "teacher-training-policy-v2" else "teacher-training-assessment-v1",
+            "data_class": policy["data_class"],
             "status": "review_required" if not reasons else "rejected", "reasons": reasons,
             "policy_sha256": _digest(policy), "evaluation": result, "training_authorized": False,
             "activation_eligible": False}

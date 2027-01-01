@@ -57,3 +57,53 @@ def test_no_negative_holdout_cannot_pass_decision_review(tmp_path):
     result = assess(database, manifest, gold, policy_for(manifest, gold))
     assert result["status"] == "rejected"
     assert "insufficient_negative_groups" in result["reasons"]
+
+
+def language_policy(manifest, gold):
+    policy = policy_for(manifest, gold)
+    rule = {"min_groups": 1, "min_group_accuracy": 0.0, "min_answer_coverage": 0.0,
+            "min_negative_groups": 1, "max_false_acceptance": 1.0}
+    policy.update(schema="teacher-training-policy-v2", language_rules={
+        "cs": dict(rule), "en": dict(rule)})
+    return policy
+
+
+def test_v2_requires_each_language_and_independent_negative_groups(tmp_path):
+    database, manifest, gold = setup(tmp_path, grouped=True)
+    for index, row in enumerate(gold):
+        row["language"] = "cs" if index % 2 else "en"
+        row["label"] = {"selected": None, "abstain": True}
+    policy = language_policy(manifest, gold)
+    result = assess(database, manifest, gold, policy)
+    assert result["status"] == "review_required"
+    assert result["evaluation"]["schema"] == "teacher-holdout-evaluation-v2"
+    assert result["evaluation"]["by_language_groups"]["cs"]["total"] > 0
+    policy["language_rules"]["cs"]["max_false_acceptance"] = 0
+    assert "cs_false_acceptance_above_policy" in assess(database, manifest, gold, policy)["reasons"]
+    for row in gold:
+        row["language"] = "en"
+    policy = language_policy(manifest, gold)
+    result = assess(database, manifest, gold, policy)
+    assert result["status"] == "rejected"
+    assert "cs_insufficient_groups" in result["reasons"]
+    assert "cs_insufficient_negative_groups" in result["reasons"]
+
+
+def test_v1_real_and_unsafe_v2_policies_fail_closed(tmp_path):
+    database, manifest, gold = setup(tmp_path)
+    policy = policy_for(manifest, gold)
+    policy["data_class"] = "operator-reviewed-local"
+    with pytest.raises(ValueError, match="requires teacher-training-policy-v2"):
+        assess(database, manifest, gold, policy)
+    policy = language_policy(manifest, gold)
+    del policy["language_rules"]["cs"]
+    with pytest.raises(ValueError, match="cs and en"):
+        assess(database, manifest, gold, policy)
+    policy = language_policy(manifest, gold)
+    policy["language_rules"]["en"]["min_groups"] = True
+    with pytest.raises(ValueError, match="count"):
+        assess(database, manifest, gold, policy)
+    policy = language_policy(manifest, gold)
+    policy["language_rules"]["en"]["min_group_accuracy"] = float("nan")
+    with pytest.raises(ValueError, match="threshold"):
+        assess(database, manifest, gold, policy)
