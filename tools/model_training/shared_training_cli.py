@@ -39,7 +39,7 @@ def _decision_spec(args):
         raise ValueError("Decision manifest and limits must be JSON objects")
     return {"manifest": manifest, "role": args.role, "limits": limits, "output_root": root,
             "output_dir": output, "seed": args.seed, "include_tfidf": args.include_tfidf,
-            "include_stumps": args.include_stumps, "include_mlp": args.include_mlp}
+            "include_stumps": args.include_stumps, "include_mlp": args.include_mlp, "include_hybrid": args.include_hybrid}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -73,6 +73,7 @@ def main(argv: list[str] | None = None) -> int:
         decision.add_argument("--include-tfidf", action="store_true")
         decision.add_argument("--include-stumps", action="store_true")
         decision.add_argument("--include-mlp", action="store_true")
+        decision.add_argument("--include-hybrid", action="store_true")
         if command == "run-decision-cpu":
             decision.add_argument("--allow-cpu-training", action="store_true")
     args = parser.parse_args(argv)

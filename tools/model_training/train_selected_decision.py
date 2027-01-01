@@ -11,7 +11,7 @@ from .train_decision_classical import train_manifest, write_artifact, write_repo
 from .train_decision_tfidf import train as train_tfidf
 
 
-def train_selected(manifest, role, limits, output_dir, *, seed=17, include_tfidf=False, include_stumps=False, include_mlp=False):
+def train_selected(manifest, role, limits, output_dir, *, seed=17, include_tfidf=False, include_stumps=False, include_mlp=False, include_hybrid=False):
     """Write an unqualified winner only if it passes the explicit dev limits."""
     output = Path(output_dir)
     artifact_path, report_path = output / "decision.json", output / "training.json"
@@ -26,6 +26,9 @@ def train_selected(manifest, role, limits, output_dir, *, seed=17, include_tfidf
     if include_mlp:
         from .train_decision_mlp import train as train_mlp
         trainers.append(("mlp", lambda evaluate: train_mlp(manifest, role, seed, evaluate_test=evaluate)))
+    if include_hybrid:
+        from .train_decision_hybrid import train as train_hybrid
+        trainers.append(("hybrid", lambda evaluate: train_hybrid(manifest, role, seed, evaluate_test=evaluate)))
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="decision-selection-", dir=output) as temporary:
         candidates = []
@@ -61,6 +64,8 @@ def train_selected(manifest, role, limits, output_dir, *, seed=17, include_tfidf
         report["selection_policy"]["include_stumps"] = True
     if include_mlp:
         report["selection_policy"]["include_mlp"] = True
+    if include_hybrid:
+        report["selection_policy"]["include_hybrid"] = True
     write_artifact(artifact_path, artifact)
     write_report(report_path, report)
     return {"selection": selection, "written": True}
@@ -76,10 +81,11 @@ def main(argv=None):
     parser.add_argument("--include-tfidf", action="store_true", help="Requires authorized text in all examples")
     parser.add_argument("--include-stumps", action="store_true", help="Compare a bounded boosted-stump candidate")
     parser.add_argument("--include-mlp", action="store_true", help="Compare a compact CPU MLP candidate")
+    parser.add_argument("--include-hybrid", action="store_true", help="Compare typed plus authorized text features")
     args = parser.parse_args(argv)
     result = train_selected(json.loads(args.manifest.read_text(encoding="utf-8")), args.role,
                             json.loads(args.limits.read_text(encoding="utf-8")), args.output_dir,
-                            seed=args.seed, include_tfidf=args.include_tfidf, include_stumps=args.include_stumps, include_mlp=args.include_mlp)
+                            seed=args.seed, include_tfidf=args.include_tfidf, include_stumps=args.include_stumps, include_mlp=args.include_mlp, include_hybrid=args.include_hybrid)
     print(json.dumps(result, sort_keys=True, allow_nan=False))
     return 0 if result["written"] else 2
 

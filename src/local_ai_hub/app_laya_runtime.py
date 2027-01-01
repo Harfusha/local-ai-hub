@@ -79,10 +79,14 @@ def _classical_decision_result(
         }), None
 
     from .tfidf_decisions import TfidfDecisionModel, decision_text
+    from .hybrid_decisions import HybridDecisionModel
 
     model, revision = resolved
     try:
-        model_features = {"text": decision_text(content)} if isinstance(model, TfidfDecisionModel) else features
+        if isinstance(model, HybridDecisionModel):
+            model_features = {"text": decision_text(content), "typed": features}
+        else:
+            model_features = {"text": decision_text(content)} if isinstance(model, TfidfDecisionModel) else features
         prediction = model.predict(model_features, request.options)
         suggestion = prediction.suggestion
         reason = "LOW_SIGNAL" if prediction.reason == "low_confidence" else "INVALID_OUTPUT"

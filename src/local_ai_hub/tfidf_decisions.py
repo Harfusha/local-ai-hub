@@ -27,6 +27,9 @@ def vectorize(text, idf):
 
 
 def qualification_features(model, sample):
+    from .hybrid_decisions import HybridDecisionModel
+    if isinstance(model, HybridDecisionModel):
+        return {"text": sample["input"].get("text"), "typed": sample["input"]["features"]}
     if isinstance(model, TfidfDecisionModel):
         return {"text": sample["input"].get("text")}
     return sample["input"]["features"]
