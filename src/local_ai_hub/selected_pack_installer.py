@@ -442,8 +442,8 @@ def _stage_posix_executable(source: Path, destination: Path, size: int, digest: 
         temporary_path.unlink(missing_ok=True)
 
 
-def _runtime_closure_root(root: Path, members: list[tuple[str, int, str]]) -> Path:
-    """Keep different runtime closures side by side under the managed root."""
+def _artifact_closure_root(root: Path, members: list[tuple[str, int, str]]) -> Path:
+    """Keep different artifact closures side by side under the managed root."""
     identity = sorted(members)
     digest = hashlib.sha256(_canonical(identity)).hexdigest()
     directory = root / "closures" / digest
@@ -492,10 +492,10 @@ def stage_portable_stock_pack(
             raise PortablePackError("portable_destination_invalid")
         roots[kind] = root.resolve()
 
-    runtime_identity = [(member.name, member.size_bytes, member.sha256)
-                        for member in pack.members if member.kind == "runtime"]
-    if runtime_identity:
-        roots["runtime"] = _runtime_closure_root(roots["runtime"], runtime_identity)
+    for kind in ("model", "runtime"):
+        identity = [(member.name, member.size_bytes, member.sha256) for member in pack.members if member.kind == kind]
+        if identity:
+            roots[kind] = _artifact_closure_root(roots[kind], identity)
 
     executable = _posix_runtime_executable(pack, profile_id, json.loads(raw)["capability"])
     if executable is not None and os.name != "posix":
@@ -579,17 +579,18 @@ def rollback_portable_stage(receipt: PortableStageReceipt, *, model_root: str,
             or hashlib.sha256(_canonical(receipt_base)).hexdigest() != receipt.stage_id):
         raise PortablePackError("portable_rollback_receipt_invalid")
     roots = {"model": Path(model_root).resolve(), "runtime": Path(runtime_root).resolve()}
-    runtime_identity = [(Path(row.destination).name, row.size_bytes, row.sha256)
-                        for row in receipt.members if row.kind == "runtime"]
-    closure_root = _runtime_closure_root(roots["runtime"], runtime_identity) if runtime_identity else None
+    closure_roots = {}
+    for kind in ("model", "runtime"):
+        identity = [(Path(row.destination).name, row.size_bytes, row.sha256)
+                    for row in receipt.members if row.kind == kind]
+        if identity:
+            closure_roots[kind] = _artifact_closure_root(roots[kind], identity)
     removed: list[str] = []
     for row in receipt.members:
         if not row.created:
             continue
         path = Path(row.destination)
-        allowed = {roots[row.kind]}
-        if row.kind == "runtime" and closure_root is not None:
-            allowed.add(closure_root)
+        allowed = {roots[row.kind], closure_roots[row.kind]}
         if path.parent.resolve() not in allowed or path.is_symlink():
             raise PortablePackError("portable_rollback_path_invalid")
         if not path.exists():

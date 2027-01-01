@@ -123,7 +123,7 @@ def test_stage_hardlinks_exact_files_and_owner_guard_controls_rollback(monkeypat
         receipt, model_root=str(models), runtime_root=str(runtime), owner_idle=owner_idle,
     )
     assert len(removed) == 3
-    assert not list(models.glob("*")) and not any(path.is_file() for path in runtime.rglob("*"))
+    assert not any(path.is_file() for root in (models, runtime) for path in root.rglob("*"))
 
 
 def test_stage_reuses_exact_destination_and_never_overwrites_collision(monkeypatch, tmp_path):
@@ -133,13 +133,17 @@ def test_stage_reuses_exact_destination_and_never_overwrites_collision(monkeypat
     models, runtime = tmp_path / "central-models", tmp_path / "runtime"
     models.mkdir()
     runtime.mkdir()
+    model_closure = install._artifact_closure_root(
+        models, [(m.name, m.size_bytes, m.sha256) for m in pack.members if m.kind == "model"],
+    )
+    model_closure.mkdir(parents=True)
     for name, blob in data.items():
         source = tmp_path / "source" / name
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_bytes(blob)
         kind = "runtime" if name == "llama-server.exe" else "model"
         sources[f"{kind}:{name}"] = str(source)
-        destination_root = runtime if kind == "runtime" else models
+        destination_root = runtime if kind == "runtime" else model_closure
         if name == "target.gguf":
             (destination_root / name).write_bytes(blob)
     receipt = install.stage_portable_stock_pack(
@@ -151,16 +155,16 @@ def test_stage_reuses_exact_destination_and_never_overwrites_collision(monkeypat
     assert len(install.rollback_portable_stage(
         receipt, model_root=str(models), runtime_root=str(runtime), owner_idle=lambda: True,
     )) == 2
-    assert (models / "target.gguf").read_bytes() == data["target.gguf"]
+    assert (model_closure / "target.gguf").read_bytes() == data["target.gguf"]
 
-    (models / "target.gguf").write_bytes(b"operator-owned different file")
+    (model_closure / "target.gguf").write_bytes(b"operator-owned different file")
     with pytest.raises(install.PortablePackError, match="portable_destination_collision"):
         install.stage_portable_stock_pack(
             pack.manifest_bytes, expected_sha256=pack.manifest_sha256, profile_id=pack.profile_id,
             actual_capability=_actual(), source_locations=sources,
             model_root=str(models), runtime_root=str(runtime),
         )
-    assert (models / "target.gguf").read_bytes() == b"operator-owned different file"
+    assert (model_closure / "target.gguf").read_bytes() == b"operator-owned different file"
 
 
 def test_stage_rejects_corrupt_source_before_writing(monkeypatch, tmp_path):
@@ -589,3 +593,48 @@ def test_runtime_updates_stage_side_by_side_and_rollback_independently(tmp_path,
     legacy = replace(legacy, stage_id=hashlib.sha256(install._canonical(body)).hexdigest())
     install.rollback_portable_stage(legacy, model_root=str(models), runtime_root=str(runtime), owner_idle=lambda: True)
     assert first_exe.exists() and not legacy_exe.exists()
+
+
+def test_model_updates_preserve_previous_closure_and_reuse_runtime(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    profile, blobs = _fake_profile(monkeypatch)
+    monkeypatch.setattr(install.stock, "_profile", lambda _id: profile)
+    models, runtime = tmp_path / "models", tmp_path / "runtime"
+
+    def stage(version, files):
+        pack = install.compose_portable_stock_pack("qwen-cuda-short-q4-dflash2-n7", capability=_capability())
+        sources = {}
+        for name, blob in files.items():
+            source = tmp_path / version / name
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(blob)
+            kind = "runtime" if name == "llama-server.exe" else "model"
+            sources[f"{kind}:{name}"] = str(source)
+        return install.stage_portable_stock_pack(
+            pack.manifest_bytes, expected_sha256=pack.manifest_sha256, profile_id=pack.profile_id,
+            actual_capability=_actual(), source_locations=sources,
+            model_root=str(models), runtime_root=str(runtime),
+        )
+
+    first = stage("first", blobs)
+    new_bytes = b"updated model weights"
+    profile["artifacts"][0].update(size_bytes=len(new_bytes), sha256=hashlib.sha256(new_bytes).hexdigest())
+    second = stage("second", {**blobs, "target.gguf": new_bytes})
+    first_model = Path(next(row.destination for row in first.members if row.destination.endswith("target.gguf")))
+    second_model = Path(next(row.destination for row in second.members if row.destination.endswith("target.gguf")))
+    assert first_model != second_model
+    assert first_model.read_bytes() == blobs["target.gguf"] and second_model.read_bytes() == new_bytes
+    assert all(not row.created for row in second.members if row.kind == "runtime")
+    install.rollback_portable_stage(second, model_root=str(models), runtime_root=str(runtime), owner_idle=lambda: True)
+    assert first_model.exists() and not second_model.exists()
+
+    legacy_model = models / "target.gguf"
+    legacy_model.write_bytes(first_model.read_bytes())
+    rows = tuple(replace(row, destination=str(legacy_model), created=True)
+                 if row.destination == str(first_model) else replace(row, created=False) for row in first.members)
+    legacy = replace(first, members=rows)
+    body = {key: value for key, value in install._stage_receipt_body(legacy).items() if key != "schema"}
+    legacy = replace(legacy, stage_id=hashlib.sha256(install._canonical(body)).hexdigest())
+    install.rollback_portable_stage(legacy, model_root=str(models), runtime_root=str(runtime), owner_idle=lambda: True)
+    assert first_model.exists() and not legacy_model.exists()
