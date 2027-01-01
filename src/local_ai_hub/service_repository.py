@@ -523,6 +523,11 @@ class ServiceRepositoryMixin:
                 result.update(operation_not_started=True, request_not_sent=True)
             return result
 
+        def cancelled_after_dispatch() -> dict[str, Any]:
+            return {"success": False, "error_code": "nomic_shadow_cancelled", "cancelled": True,
+                    "candidate_only": True, "production_authorized": False, "qualified": False,
+                    "activation_allowed": False, "terminal": True, "retryable": False}
+
         def stale_candidate(code: str) -> dict[str, Any]:
             return {"success": False, "error_code": code, "candidate_only": True,
                     "production_authorized": False, "qualified": False,
@@ -609,7 +614,7 @@ class ServiceRepositoryMixin:
 
             def produce(admitted_owner: Any, *, deadline: float, should_stop: Any) -> dict[str, Any]:
                 if linked.is_set() or should_stop():
-                    return held("nomic_shadow_cancelled")
+                    return cancelled_after_dispatch()
                 return produce_nomic_shadow_final_index_set(
                     copy.deepcopy(self.config), workspace_entries=workspace_entries,
                     owner=admitted_owner, deadline=deadline,
@@ -621,9 +626,10 @@ class ServiceRepositoryMixin:
                 cancel_event=linked, callback=produce,
             )
             if linked.is_set() and isinstance(result, dict):
-                if result.get("cleanup_unconfirmed") is True or result.get("outcome_unknown") is True:
+                if (result.get("cleanup_unconfirmed") is True or result.get("outcome_unknown") is True
+                        or result.get("terminal") is False or result.get("in_progress") is True):
                     return held("nomic_shadow_cleanup_unconfirmed", unknown=True)
-                return held("nomic_shadow_cancelled")
+                return cancelled_after_dispatch()
             return result if type(result) is dict else held("nomic_shadow_callback_result_invalid", unknown=True)
 
         try:

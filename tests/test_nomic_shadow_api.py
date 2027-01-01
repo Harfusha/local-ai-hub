@@ -224,6 +224,35 @@ class ShadowServiceTests(unittest.TestCase):
                 self.assertFalse(result["success"])
                 self.assertFalse(result["activation_allowed"])
 
+    def test_cancellation_after_dispatch_does_not_claim_request_was_not_sent(self):
+        for cleanup_unknown in (False, True):
+            with self.subTest(cleanup_unknown=cleanup_unknown):
+                service = self._service({"status": "verified", "count": 0, "receipts": []})
+                cancel = threading.Event()
+
+                def runner(owner, *, priority, wait_timeout_seconds, cancel_event, callback):
+                    cancel.set()
+                    result = callback(owner, deadline=time.monotonic() + 10, should_stop=lambda: False)
+                    if cleanup_unknown:
+                        return {**result, "outcome_unknown": True, "cleanup_unconfirmed": True,
+                                "terminal": False}
+                    return result
+
+                with patch.object(service_repository, "current_execution_budget", return_value=object()), \
+                     patch.object(embeddings, "EmbeddingModel", self._Owner), \
+                     patch.object(nomic_candidate_execution, "run_nomic_shadow_index_candidate", side_effect=runner):
+                    result = service.prepare_nomic_shadow_index_candidate(
+                        WORKSPACE, "cpu", RUN_ID, expiry(), wait_timeout=12.0, cancel_event=cancel)
+                self.assertFalse(result["success"])
+                self.assertNotIn("operation_not_started", result)
+                self.assertNotIn("request_not_sent", result)
+                if cleanup_unknown:
+                    self.assertTrue(result["outcome_unknown"])
+                    self.assertFalse(result["terminal"])
+                else:
+                    self.assertTrue(result["cancelled"])
+                    self.assertEqual(result["error_code"], "nomic_shadow_cancelled")
+
     def test_verified_zero_standalone_sources_still_builds_project_candidate(self):
         service = self._service({"status": "verified", "count": 0, "receipts": []})
         observations = []
