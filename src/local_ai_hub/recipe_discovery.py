@@ -1145,6 +1145,10 @@ def _unmatched_guidance(hardware, candidates, rejected, benchmark, role):
             "resource_gaps": resource_gaps,
             "portable_requirements": dict(candidate["qualified_portable_requirements"])
             if isinstance(candidate.get("qualified_portable_requirements"), Mapping) else None,
+            "declared_runtime_parameters": sorted({value for value in supported if _text(value)})
+            if isinstance(supported, (list, tuple)) else [],
+            "runtime_parameter_evidence": ("candidate_declared_unverified"
+                                            if isinstance(supported, (list, tuple)) else "not_declared"),
             "optimization_options": declared_options,
             "runtime_fingerprint": {"status": "not_observed", "sha256": None,
                                     "declared_identity": candidate.get("runtime_identity")},

@@ -120,6 +120,8 @@ def test_unmatched_cli_and_api_explain_inferred_backend_requirement(tmp_path, cu
         assert row["required_capabilities"] == {"avx2": "supported", "cuda": status}
         assert row["runtime_fingerprint"]["status"] == "not_observed"
         assert row["runtime_fingerprint"]["sha256"] is None
+        assert row["declared_runtime_parameters"] == ["context_tokens"]
+        assert row["runtime_parameter_evidence"] == "candidate_declared_unverified"
         option = row["optimization_options"][0]
         assert option["parameters"] == {"context_tokens": 2048}
         assert option["expected_benefit"] == "lower memory use"
