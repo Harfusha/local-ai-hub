@@ -16,12 +16,14 @@ _FLAGS = {
     "threads_batch": "--threads-batch",
     "batch_size": "--batch-size",
     "ubatch_size": "--ubatch-size",
+    "flash_attention": "--flash-attn",
+    "cache_type_k": "--cache-type-k",
 }
 
 
 def _command_template(observation: Mapping[str, Any], baseline: Mapping[str, Any],
                       changes: Mapping[str, Any]) -> list[str] | None:
-    """Adjust only catalog-bounded numeric values in a probed stock command."""
+    """Adjust only catalog-bounded values in a probed stock command."""
     template = observation.get("command_template")
     options = observation.get("advertised_options")
     if (observation.get("command_error") is not None or not isinstance(template, list)
@@ -32,8 +34,14 @@ def _command_template(observation: Mapping[str, Any], baseline: Mapping[str, Any
     for key, value in changes.items():
         flag = _FLAGS.get(key)
         original = baseline.get(key)
-        if (flag is None or flag not in options or argv.count(flag) != 1
-                or type(value) is not int or type(original) is not int or not 1 <= value < original):
+        if flag is None or flag not in options or argv.count(flag) != 1:
+            return None
+        if key in {"flash_attention", "cache_type_k"}:
+            from .recipe_stock_command import _stock_parameter_allowed
+
+            if not _stock_parameter_allowed(observation.get("profile_id"), baseline, key, value):
+                return None
+        elif type(value) is not int or type(original) is not int or not 1 <= value < original:
             return None
         index = argv.index(flag) + 1
         if index >= len(argv) or argv[index] != str(original):

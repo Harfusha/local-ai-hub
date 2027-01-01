@@ -28,6 +28,30 @@ def fixture():
     return candidates, observation, plan
 
 
+def test_cpu_attention_and_key_cache_keep_exact_syntax_only_commands():
+    candidates, observation, plan = fixture()
+    candidate = next(c for c in candidates if c["id"] == observation["profile_id"])
+    observation["advertised_options"] = ["--flash-attn", "--cache-type-k"]
+    observation["command_template"] = [
+        "server", "--flash-attn", candidate["recipe"]["flash_attention"],
+        "--cache-type-k", candidate["recipe"]["cache_type_k"],
+    ]
+    experiment = plan["experiments"][0]
+    experiment["parameters"] = {"flash_attention": "on"}
+    experiment["runtime_knob_evidence"] = {"proposed": ["flash_attention"]}
+    result = attach_stock_runtime_syntax(plan, candidates, observation)["experiments"][0]
+    assert result["command_template"] == ["server", "--flash-attn", "on", "--cache-type-k", "f16"]
+    assert result["scheduler_input"] == {"test": True}
+    assert result["runtime_knob_evidence"]["cli_syntax"]["values_verified"] is False
+    assert _command_template(observation, candidate["recipe"], {"cache_type_k": "q8_0"}) == [
+        "server", "--flash-attn", "auto", "--cache-type-k", "q8_0",
+    ]
+    assert _command_template({**observation, "profile_id": "other"}, candidate["recipe"],
+                             {"cache_type_k": "q8_0"}) is None
+    assert _command_template({**observation, "advertised_options": []}, candidate["recipe"],
+                             {"flash_attention": "on"}) is None
+
+
 def test_syntax_is_bound_to_exact_stock_runtime_and_never_authorizes():
     candidates, observation, plan = fixture()
     result = attach_stock_runtime_syntax(plan, candidates, observation)
