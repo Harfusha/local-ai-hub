@@ -564,7 +564,7 @@ class PreprocessCardStoreMixin(PreprocessState):
                 and item["field"] in {"purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "process_flow", "business_rules"}
                 and isinstance(item.get("quote"), str)
                 and item["quote"].strip()
-                and item["quote"].casefold() in source_folded
+                and item["quote"] in source_text
             ):
                 valid_item = {
                     "field": str(item["field"]),
