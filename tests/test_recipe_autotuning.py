@@ -17,7 +17,7 @@ def test_retrieval_evaluation_rejects_incomplete_or_unjudged_rankings():
 
 
 def test_embedding_tuning_requires_declared_runtime_and_retrieval_quality(tmp_path):
-    candidate, spec = inputs()
+    candidate, spec = inputs("embedding")
     candidate["recipe"].update(dimensions=768, pooling="mean", transfer_compression="none")
     candidate["runtime_supported_parameters"] += [
         "embedding_batch_size", "embedding_parallelism", "dimensions", "pooling", "transfer_compression",
@@ -34,10 +34,9 @@ def test_embedding_tuning_requires_declared_runtime_and_retrieval_quality(tmp_pa
     ]
     store = RecipeCandidateStore(tmp_path)
     record(store, candidate, spec, {}, duration=100)
-    without = plan(store, candidate, spec)["proposals"]
-    assert [p["scheduler_input"]["spec"]["config"] for p in without] == [
-        {"embedding_batch_size": 16}, {"embedding_parallelism": 2},
-    ]
+    without = plan(store, candidate, spec)
+    assert without["baseline"]["status"] == "retrieval_evidence_required"
+    assert without["proposals"] == [] and without["pareto_frontier"] == []
     from local_ai_hub.recipe_metrics import evaluate_retrieval_rankings
     dataset = {"corpus_sha256": "d" * 64, "queries": [
         {"id": "q", "query": "example", "judgments": {"a": True, "b": False}},
@@ -61,7 +60,7 @@ def test_embedding_tuning_requires_declared_runtime_and_retrieval_quality(tmp_pa
 
 
 def test_declared_retrieval_metric_requires_matching_observed_quality(tmp_path):
-    candidate, spec = inputs()
+    candidate, spec = inputs("embedding")
     spec["methodology"].update(retrieval_quality_metric="recall_at_k", retrieval_k=5, retrieval_query_count=2)
     store = RecipeCandidateStore(tmp_path)
     record(store, candidate, spec, {}, duration=100)
@@ -74,7 +73,7 @@ def test_declared_retrieval_metric_requires_matching_observed_quality(tmp_path):
 
 @pytest.mark.parametrize("metric", [None, [], "latency_ms"])
 def test_embedding_space_changes_reject_missing_or_invalid_retrieval_metric(tmp_path, metric):
-    candidate, spec = inputs()
+    candidate, spec = inputs("embedding")
     spec["methodology"]["retrieval_quality_metric"] = metric
     candidate["runtime_supported_parameters"] += ["dimensions"]
     candidate["experiment_options"] = [{"parameters": {"dimensions": 512}}]
@@ -84,8 +83,8 @@ def test_embedding_space_changes_reject_missing_or_invalid_retrieval_metric(tmp_
 
 
 
-def inputs():
-    candidate = {"id": "test", "qualification_status": "candidate", "role": "embedding",
+def inputs(role="preprocessing"):
+    candidate = {"id": "test", "qualification_status": "candidate", "role": role,
                  "model_identity": {"id": "model", "revision": "r", "sha256": "a" * 64},
                  "runtime_identity": {"id": "runtime", "version": "v", "closure_sha256": "b" * 64},
                  "capability_predicates": {"requires": ["avx2"]},
@@ -93,7 +92,7 @@ def inputs():
                  "runtime_supported_parameters": ["threads", "threads_batch", "batch_size", "ubatch_size"],
                  "experiment_options": [{"parameters": {"threads": 2}}, {"parameters": {"threads_batch": 2}},
                                         {"parameters": {"ubatch_size": 999}}, {"parameters": {"unknown": 1}}]}
-    spec = {"role": "embedding", "workload": {"suite_id": "suite", "data_sha256": "c" * 64},
+    spec = {"role": role, "workload": {"suite_id": "suite", "data_sha256": "c" * 64},
             "seed": 0, "methodology": {"id": "quality-v1"}}
     return candidate, spec
 

@@ -47,6 +47,14 @@ def plan_recipe_tuning(
 
     def evidence(spec: dict) -> dict:
         identity = canonical_experiment_identity(candidate, spec)
+        if embedding:
+            if not isinstance(method, dict) or "retrieval_quality_metric" not in method:
+                return {"id": identity, "status": "retrieval_evidence_required"}
+            metric, k, count = (method.get(key) for key in
+                                ("retrieval_quality_metric", "retrieval_k", "retrieval_query_count"))
+            if (type(metric) is not str or metric not in _RETRIEVAL_METRICS
+                    or type(k) is not int or not 1 <= k <= 128 or type(count) is not int or count < 1):
+                return {"id": identity, "status": "retrieval_evidence_invalid"}
         record = store.find_experiment(identity)
         rows = record.get("verified_measurements", []) if record and record["status"] == "verified_result" else []
         if not rows:
@@ -60,14 +68,9 @@ def plan_recipe_tuning(
         if (any(type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 1 for v in qualities)
                 or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in durations)):
             return {"id": identity, "status": "invalid_measurements"}
-        if embedding and isinstance(method, dict) and "retrieval_quality_metric" in method:
-            metric, k, count = (method.get(key) for key in
-                                ("retrieval_quality_metric", "retrieval_k", "retrieval_query_count"))
+        if embedding:
             workload = spec.get("workload", {})
             dataset_sha = workload.get("data_sha256") if isinstance(workload, dict) else None
-            if (type(metric) is not str or metric not in _RETRIEVAL_METRICS
-                    or type(k) is not int or not 1 <= k <= 128 or type(count) is not int or count < 1):
-                return {"id": identity, "status": "retrieval_evidence_invalid"}
             for row, quality in zip(rows, qualities):
                 observed = row.get("retrieval_quality")
                 if (not isinstance(observed, dict) or observed.get("complete") is not True
