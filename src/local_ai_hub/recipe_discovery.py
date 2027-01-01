@@ -412,6 +412,28 @@ def _dominates(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
     return dominates(left, right)
 
 
+def _aggregate_measurements(measurements: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Use worst observed metrics per comparable experiment for limits and ranking."""
+    groups: dict[tuple[str, str, str], list[Mapping[str, Any]]] = defaultdict(list)
+    for item in measurements:
+        groups[(item["comparison_key"], item["candidate_id"], item["experiment_id"])].append(item)
+    result = []
+    for _, rows in sorted(groups.items()):
+        representative = min(rows, key=lambda row: row["measurement_id"])
+        aggregate = dict(representative)
+        for key in _METRICS:
+            values = [row.get(key) for row in rows]
+            if any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
+                aggregate[key] = None
+            else:
+                aggregate[key] = min(values) if METRIC_DIRECTIONS[key] > 0 else max(values)
+        aggregate["stable_repeated_runs"] = all(row.get("stable_repeated_runs") is True for row in rows)
+        aggregate["measurement_ids"] = sorted({row["measurement_id"] for row in rows})
+        aggregate["aggregation"] = "worst_observed"
+        result.append(aggregate)
+    return result
+
+
 def _pareto_frontiers(measurements: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     groups: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for item in measurements:
@@ -422,7 +444,8 @@ def _pareto_frontiers(measurements: Sequence[Mapping[str, Any]]) -> list[dict[st
         frontier = [item for item in group if not any(other is not item and _dominates(other, item) for other in group)]
         result.append({
             "comparison_key": key,
-            "measurement_ids": sorted(item.get("measurement_id", item["candidate_id"]) for item in frontier),
+            "measurement_ids": sorted({identity for item in frontier
+                                       for identity in item.get("measurement_ids", [item["measurement_id"]])}),
         })
     return result
 
@@ -516,19 +539,12 @@ def build_recipe_discovery_plan(
     else:
         ranking_group = None
         comparison_state = "incomparable_groups" if groups else "no_verified_measurements"
-    measured = groups.get(ranking_group, []) if ranking_group is not None else []
-    # Repeats of one experiment must not hide a quality failure behind its best run.
-    minimum_quality: dict[tuple[str, str, str], float] = {}
-    for item in valid_measurements:
-        key = (item["comparison_key"], item["candidate_id"], item["experiment_id"])
-        minimum_quality[key] = min(minimum_quality.get(key, 1.0), item["quality_score"])
+    measured = _aggregate_measurements(groups.get(ranking_group, [])) if ranking_group is not None else []
     metric_by_candidate: dict[str, Mapping[str, Any]] = {}
     for item in measured:
-        key = (item["comparison_key"], item["candidate_id"], item["experiment_id"])
-        ranked_item = {**item, "quality_score": minimum_quality[key]}
         current = metric_by_candidate.get(item["candidate_id"])
-        if current is None or (ranked_item["quality_score"], -ranked_item["duration_ms"]) > (current["quality_score"], -current["duration_ms"]):
-            metric_by_candidate[item["candidate_id"]] = ranked_item
+        if current is None or (item["quality_score"], -item["duration_ms"]) > (current["quality_score"], -current["duration_ms"]):
+            metric_by_candidate[item["candidate_id"]] = item
 
     # A measured quality failure cannot be rescued by speed or preferences.
     quality_floor = benchmark_suite.get("quality_floor") if isinstance(benchmark_suite, Mapping) else None
@@ -574,8 +590,7 @@ def build_recipe_discovery_plan(
     eligible = []
     for item in measured:
         if (not floor_valid or item.get("stable_repeated_runs") is not True
-                or item["candidate_id"] not in allowed_ids or item["quality_score"] < floor
-                or minimum_quality[(item["comparison_key"], item["candidate_id"], item["experiment_id"])] < floor):
+                or item["candidate_id"] not in allowed_ids or item["quality_score"] < floor):
             continue
         if any(key in benchmark_suite and (
             type(benchmark_suite[key]) not in (int, float) or not math.isfinite(benchmark_suite[key])
@@ -601,7 +616,7 @@ def build_recipe_discovery_plan(
         "state": "qualified_advisory" if recommended_metric else
                  "quality_floor_required" if not floor_valid else "no_eligible_measurement",
         "measurement": {key: recommended_metric.get(key) for key in (
-            "candidate_id", "experiment_id", "measurement_id", *_METRICS
+            "candidate_id", "experiment_id", "measurement_id", "measurement_ids", "aggregation", *_METRICS
         )} if recommended_metric else None,
         "activation_authorized": False,
     }
@@ -845,7 +860,7 @@ def build_recipe_discovery_plan(
                     if not isinstance(benchmark_suite, Mapping) or key not in benchmark_suite
                 ],
             },
-            "pareto_frontiers": _pareto_frontiers(valid_measurements),
+            "pareto_frontiers": _pareto_frontiers(_aggregate_measurements(valid_measurements)),
             "recommendation": recommendation,
             "measurement_evidence": {
                 "state": ("verified_measurements" if valid_measurements else

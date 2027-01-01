@@ -60,6 +60,23 @@ def test_qualified_vulkan_is_never_selected_or_scheduled():
     assert [row["candidate_id"] for row in result["compatible_candidates"]] == ["cpu"]
 
 
+def test_pareto_and_limits_use_worst_repeat_metrics():
+    fast = {**measurement("preferred", 0.95, 10), "stable_repeated_runs": True, "energy_j": 1}
+    slow = {**measurement("preferred", 0.95, 1000), "measurement_id": "preferred-slow",
+            "receipt_sha256": "b" * 64, "stable_repeated_runs": True, "energy_j": None}
+    other = {**measurement("other", 0.95, 100), "stable_repeated_runs": True, "energy_j": 2}
+    result = plan([fast, slow, other], benchmark_suite={
+        "quality_floor": 0.9, "max_task_duration_ms": 200, "max_energy_j": 3,
+    })
+    recommendation = result["benchmark"]["recommendation"]["measurement"]
+    assert recommendation["candidate_id"] == "other"
+    assert recommendation["aggregation"] == "worst_observed"
+    frontier = result["benchmark"]["pareto_frontiers"][0]["measurement_ids"]
+    assert "preferred" in frontier and "preferred-slow" in frontier
+    assert "other" in frontier
+    assert result["baseline"]["candidate_id"] == "other"
+
+
 def test_one_good_repeat_cannot_hide_a_quality_failure():
     good = {**measurement("preferred", 0.99, 10), "stable_repeated_runs": True}
     bad = {**measurement("preferred", 0.7, 100), "measurement_id": "preferred-repeat",
