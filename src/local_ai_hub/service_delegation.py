@@ -461,10 +461,12 @@ class ServiceDelegationMixin:
                 package = delegate_package(route["model"])
         system = package.system
         trace_system = system
-        # Conversation turns keep the compact transcript protocol so follow-ups
-        # remain lossless; the richer static contract lives in the conversation
-        # system message and one-shot operations use the full package.user form.
-        prompt = self._conversation_user_prompt(task, context) if bool(args.get("conversation", False)) else package.user
+        # Keep the compact transcript and response style, but retain supplied
+        # typed metadata in the user turn so follow-ups do not lose evidence.
+        prompt = (
+            self._conversation_user_prompt(task, context) + package.conversation_metadata
+            if bool(args.get("conversation", False)) else package.user
+        )
         auto_output = "max_tokens" not in args and not args.get("conversation")
         max_tokens = int(args.get("max_tokens", 8192 if task_type == "review" else 4096))
         temperature = float(args.get("temperature", 0.15))

@@ -30,6 +30,7 @@ class PromptPackage:
     user: str
     capability: ModelCapability
     operation: str
+    conversation_metadata: str = ""
 
 
 _CAPABILITIES = {
@@ -307,14 +308,27 @@ def build_prompt(
         "Answer TASK directly in its requested format. If TASK specifies none, provide a concise answer with evidence and material limitations. "
         "Do not add unrelated sections.\n"
     )
+    # Render the same typed metadata for one-shot and conversational requests.
+    # A conversation includes only supplied sections, without introducing a
+    # one-shot required response style into its existing compact transcript.
+    criteria = _lines(acceptance_criteria, multiline=True)
+    evidence = _lines(evidence_ids, unique=True)
+    paths = _lines(changed_paths, unique=True)
+    facts = _required_text(static_facts)
+    sections = (
+        ("ACCEPTANCE CRITERIA:\n" + criteria, criteria != "- none supplied"),
+        ("AUTHORITATIVE EVIDENCE IDS:\n" + evidence, evidence != "- none supplied"),
+        ("CHANGED / ALLOWED PATHS:\n" + paths, paths != "- none supplied"),
+        (f"REPOSITORY REVISION: {repository_revision or 'not supplied'}", bool(repository_revision)),
+        ("STATIC FACTS:\n" + facts, bool(facts)),
+    )
+    conversation_metadata = "\n\n".join(section for section, supplied in sections if supplied)
+    if conversation_metadata:
+        conversation_metadata = "\n" + conversation_metadata + "\n"
     user = (
         f"{operation_name.upper()}\n"
         "OPERATION CONTRACT:\n" + guidance + "\n\n"
-        "ACCEPTANCE CRITERIA:\n" + _lines(acceptance_criteria, multiline=True) + "\n\n"
-        "AUTHORITATIVE EVIDENCE IDS:\n" + _lines(evidence_ids, unique=True) + "\n\n"
-        "CHANGED / ALLOWED PATHS:\n" + _lines(changed_paths, unique=True) + "\n\n"
-        f"REPOSITORY REVISION: {repository_revision or 'not supplied'}\n\n"
-        "STATIC FACTS:\n" + _required_text(static_facts) + "\n\n"
+        + "\n\n".join(section for section, _ in sections) + "\n\n"
         "CONTEXT:\n" + _required_text(context) + "\n\n"
         "REQUIRED RESPONSE:\n" + required_response +
         (
@@ -323,7 +337,8 @@ def build_prompt(
         if operation_name not in {"compress", "code", "review"} else ""
         ) + "\n\nTASK:\n" + _required_text(task)
     )
-    return PromptPackage(system=system, user=user, capability=capability, operation=operation_name)
+    return PromptPackage(system=system, user=user, capability=capability, operation=operation_name,
+                         conversation_metadata=conversation_metadata)
 
 
 def supported_operations() -> tuple[str, ...]:
