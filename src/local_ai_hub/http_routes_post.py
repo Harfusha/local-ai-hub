@@ -1847,6 +1847,12 @@ class HTTPPostRoutesMixin:
                     result = handle_preprocessing_settings(self, payload)
                     status, body = services_module._api_result_http_response(result)
                     self._send(status, body); return
+                if type(payload.get("action")) is str and payload["action"] == "smoke_staged_stock_recipe":
+                    from .recipe_staged_stock_smoke_http import handle_staged_stock_smoke
+
+                    result = handle_staged_stock_smoke(self, payload)
+                    status, body = services_module._api_result_http_response(result)
+                    self._send(status, body); return
                 if type(payload.get("action")) is str and payload["action"] == "stage_qualified_stock_recipe":
                     from .recipe_stock_staging_http import handle_qualified_stock_staging
 

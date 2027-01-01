@@ -237,6 +237,17 @@ The file contains `role`, `expected_plan_sha256`, `artifact_store_root`,
 `selection_policy`. Add `--authorize-downloads` only after reviewing the
 download. A transport failure after submission requires checking the journal.
 
+For a staged CPU embedding pack, the desktop journal also accepts
+`python tools/desktop_dispatch_recipe_stock_smoke.py --plan-sha256 <digest> --stage-sha256 <digest> --memory-limit-mib <budget> --confirm`.
+Pass the same `--selection-policy` JSON if used for planning. This explicitly
+authorizes one bounded native startup/identity check. The memory value is a
+scheduler reservation, not an operating-system memory cap. The staged model
+must be under `C:/AI/models` and runtime under the Hub state directory's
+`runtime` folder. The signed smoke receipt does not prove quality or activate
+the model. Check the journal after an
+uncertain result before any retry. GPU and vision smoke need their own verified
+device/runtime owner integration.
+
 After inspecting `--plan-qualified-install ROLE --state-dir <absolute-state-dir>`,
 an operator can stage the exact signed plan with
 `python tools/recipe_discovery.py --stage-qualified-install request.json --state-dir <absolute-state-dir> --authorize-staging`.
