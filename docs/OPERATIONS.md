@@ -45,6 +45,9 @@ An unchanged inventory can finish or schedule RAG repair only for the
 registration and scan request it checked. A replacement keeps its own
 file references and phase, even when it uses the same root. An ordinary
 full scan commits file references and the transition to hashing together.
+Incremental watcher batches check the same registration before updating
+file references and again before publishing progress. If ownership changes,
+the old worker leaves the next full scan to the current registration.
 Saved inventory pages from an older registration or from a version that
 tracked only the policy are collected again. After a process restart,
 matching pages still require a fresh verification pass before publication.
