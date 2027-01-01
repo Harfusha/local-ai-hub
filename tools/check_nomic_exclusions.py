@@ -319,8 +319,10 @@ def _read(path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("dataset", "identities", "history"):
-        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--dataset", type=Path)
+    parser.add_argument("--identities", type=Path)
+    parser.add_argument("--v3-archive", type=Path, help="Screen the pinned provisional V3 ZIP in memory")
+    parser.add_argument("--history", type=Path, required=True)
     parser.add_argument("--history-sha256", required=True)
     parser.add_argument("--text-history", type=Path)
     parser.add_argument("--text-history-sha256")
@@ -328,9 +330,19 @@ def main(argv=None):
     parser.add_argument("--training-manifest-sha256")
     parser.add_argument("--training-triplets", type=Path)
     args = parser.parse_args(argv)
+    if args.v3_archive is not None:
+        if args.dataset is not None or args.identities is not None:
+            parser.error("--v3-archive supplies both dataset and identities")
+    elif args.dataset is None or args.identities is None:
+        parser.error("provide both --dataset and --identities, or --v3-archive")
     try:
-        report = screen(
-            _read(args.dataset), _read(args.identities), _read(args.history), args.history_sha256,
+        if args.v3_archive is not None:
+            from tools.nomic_projection_anchors import screen_v3_archive
+            check, inputs = screen_v3_archive, (_read(args.v3_archive), screen)
+        else:
+            check, inputs = screen, (_read(args.dataset), _read(args.identities))
+        report = check(
+            *inputs, _read(args.history), args.history_sha256,
             text_history=_read(args.text_history) if args.text_history is not None else None,
             expected_text_history_sha256=args.text_history_sha256,
             training_manifest=_read(args.training_manifest) if args.training_manifest is not None else None,

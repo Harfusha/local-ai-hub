@@ -425,6 +425,20 @@ Run `python tools/check_nomic_exclusions.py --dataset draft.json --identities in
 offline. A draft needs only the document and case IDs in the usual arrays.
 Keep the separate identity file outside Git and outside the operator request.
 
+For the frozen V3 handoff, run
+`python -m tools.check_nomic_exclusions --v3-archive <handoff.zip> --history <history.json> --history-sha256 <trusted-export-digest>`.
+The archive supplies the draft and projection. The tool checks its pinned
+digest before opening it in memory. It verifies the source roster, Git blob
+IDs, exact excerpt bytes including line endings, query text and references
+to document IDs. It does not open recorded local paths, extract members or
+run bundled scripts. Optional text-history arguments work in both modes.
+
+The `archived_anchors` result lists affected IDs for whole-source matches
+and query-group matches, plus IDs with no authored query group. These
+checks bind the submitted bytes to the archive. They cannot establish
+independent authorship, completeness of training history or a pre-score
+freeze. An archived Git blob ID alone does not establish commit membership.
+
 For `nomic_disjoint_identity_projection.v1`, pass the entire projection JSON
 as the identity file, including its dataset digest, counts and `identity_sets`.
 The report compares source hashes against the union of the three historical
@@ -455,8 +469,8 @@ independence. The historical export pinned at
 `c8d7bbd927552c889b60ee9c1c946b58211ca8ca62c5268166f4a16d2f26f0be`
 covers 444 source digests including challenge512 and 860 query groups across
 training, validation and prior holdout. Exit 1 flags overlap, 2 rejects invalid
-input and 3 reports inconclusive even with no matches. The tool emits counts
-and input digests only. Independent review must still verify source provenance,
+input and 3 reports inconclusive even with no matches. Reports omit raw text
+and local paths. Independent review must still verify source provenance,
 normalized text, calibration and prior qualification coverage, and labels.
 No exit code grants admission or authorizes activation.
 
