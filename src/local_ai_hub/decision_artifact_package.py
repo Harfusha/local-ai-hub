@@ -23,6 +23,50 @@ _MAX_QUALIFICATION = 2 * 1024 * 1024
 _TARGET = Path("model_training/decision-candidates")
 
 
+def build_decision_candidate_package(candidate: bytes, qualification: bytes) -> tuple[bytes, str]:
+    """Bundle existing model and qualification bytes for offline transport.
+
+    This validates binding and format. It does not create measurements, attest a
+    producer, train a model, or authorize activation.
+    """
+    if not isinstance(candidate, bytes) or not 0 < len(candidate) <= _MAX_ARTIFACT:
+        raise ValueError("candidate artifact size is invalid")
+    if not isinstance(qualification, bytes) or not 0 < len(qualification) <= _MAX_QUALIFICATION:
+        raise ValueError("qualification evidence size is invalid")
+    model = LinearDecisionModel(_json_bytes(candidate, _MAX_ARTIFACT))
+    role = model.role
+    options = tuple(sorted(allowed_decision_options(DecisionCategory(role))))
+    if tuple(sorted(model.options)) != options:
+        raise ValueError("candidate artifact role or legal options mismatch")
+    report = _json_bytes(qualification, _MAX_QUALIFICATION)
+    contract = report.get("decision_contract")
+    contract_version = contract.get("version") if isinstance(contract, dict) else None
+    if not isinstance(contract_version, str) or not contract_version.strip():
+        raise ValueError("qualification decision contract is invalid")
+    artifact_sha256 = hashlib.sha256(candidate).hexdigest()
+    _qualified(report, role, artifact_sha256, contract_version)
+    members = []
+    for name, content in (("candidate.json", candidate), ("qualification.json", qualification)):
+        members.append({
+            "name": name,
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "size_bytes": len(content),
+            "content_base64": base64.b64encode(content).decode("ascii"),
+        })
+    manifest = {
+        "schema": _SCHEMA,
+        "schema_version": 1,
+        "role": role,
+        "contract_version": contract_version,
+        "legal_options": list(options),
+        "members": members,
+    }
+    package = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if len(package) > _MAX_PACKAGE:
+        raise ValueError("candidate package exceeds its size limit")
+    return package, hashlib.sha256(package).hexdigest()
+
+
 def stage_decision_candidate(state_dir: str | Path, package: bytes, *, expected_sha256: str) -> dict[str, Any]:
     """Verify an offline package and immutably stage files outside active state."""
     if (not isinstance(package, bytes) or not 0 < len(package) <= _MAX_PACKAGE

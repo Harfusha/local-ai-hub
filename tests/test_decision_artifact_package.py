@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from local_ai_hub.decision_artifact_package import stage_decision_candidate
+from local_ai_hub.decision_artifact_package import build_decision_candidate_package, stage_decision_candidate
 from local_ai_hub.laya_decisions import allowed_decision_options
 
 
@@ -47,6 +47,24 @@ def _package() -> bytes:
         "legal_options": options,
         "members": members,
     }, sort_keys=True, separators=(",", ":")).encode()
+
+
+
+def test_package_builder_binds_existing_bytes_for_offline_staging(tmp_path, monkeypatch):
+    # Synthetic contract fixture only; no real qualification or training receipt.
+    monkeypatch.setattr("local_ai_hub.decision_artifact_package._qualified", lambda *args: None)
+    source = json.loads(_package())
+    members = {member["name"]: base64.b64decode(member["content_base64"]) for member in source["members"]}
+    package, digest = build_decision_candidate_package(
+        members["candidate.json"], members["qualification.json"]
+    )
+    assert hashlib.sha256(package).hexdigest() == digest
+    manifest = json.loads(package)
+    assert manifest["schema"] == "local-ai-hub-decision-candidate-package"
+    staged = stage_decision_candidate(tmp_path, package, expected_sha256=digest)
+    assert Path(staged["artifact_path"]).read_bytes() == members["candidate.json"]
+    assert Path(staged["qualification_path"]).read_bytes() == members["qualification.json"]
+    assert not (tmp_path / "models" / "decision_ml" / "active.json").exists()
 
 
 def test_offline_package_stages_immutable_candidate_without_activation(tmp_path, monkeypatch):
