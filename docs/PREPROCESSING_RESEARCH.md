@@ -78,7 +78,9 @@ Without this content check it retains the baseline. Operator-reviewed reports al
 require explicit integer limits `min_long_source_bytes` and
 `min_long_cases_per_language_phase`. The gate measures source length in UTF-8
 bytes from the verified holdout, and checks coverage and exact/fact quality
-separately for Czech and English, cold and warm. This is a byte-length proxy,
+separately for Czech and English, cold and warm. Long-group metrics include
+p95 latency, TTFT, prefill, throughput and peak memory, with the same resource
+limits as the full set. This is a byte-length proxy,
 not a tokenizer context-window measurement. Missing coverage prevents a shadow
 recommendation. Keep the request and its
 private holdout local. For Qwen also supply the measured DFlash2

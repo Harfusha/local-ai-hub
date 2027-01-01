@@ -88,16 +88,25 @@ def test_long_context_checks_use_verified_utf8_sources():
 
     cases = [{"id": language, "source": "ěěě"} for language in ("cs", "en")]
     rows = {(language, phase): {"language": language, "complete": True, "schema_pass": True,
-                                "exact_match": True, "required_fact_hits": 1, "required_fact_count": 1}
+                                "exact_match": True, "required_fact_hits": 1, "required_fact_count": 1,
+                                "elapsed_ms": 10, "ttft_ms": 3, "prefill_ms": 2, "output_tokens": 2,
+                                "ram_bytes": 100, "vram_bytes": 50}
             for language in ("cs", "en") for phase in ("cold", "warm")}
     limits = {"min_long_source_bytes": 6, "min_long_cases_per_language_phase": 1,
-              "min_exact_rate": 1, "min_fact_recall": 1, "max_exact_regression": 0, "max_fact_regression": 0}
+              "min_exact_rate": 1, "min_fact_recall": 1, "max_exact_regression": 0, "max_fact_regression": 0,
+              "max_p95_ms": 20, "max_ram_bytes": 200, "max_vram_bytes": 100,
+              "max_p95_ttft_ms": 5, "max_p95_prefill_ms": 4, "min_e2e_tokens_per_second": 150}
     arms = {"baseline": deepcopy(rows), "candidate": deepcopy(rows)}
-    assert all(_long_context_checks(cases, arms, limits).values())
+    checks, metrics = _long_context_checks(cases, arms, limits)
+    assert all(checks.values())
+    assert metrics["long/cs/warm"]["candidate"]["p95_ms"] == 10
     arms["candidate"][("cs", "warm")]["exact_match"] = False
-    assert not _long_context_checks(cases, arms, limits)["long/cs/warm/quality"]
+    arms["candidate"][("cs", "warm")]["elapsed_ms"] = 30
+    checks, _ = _long_context_checks(cases, arms, limits)
+    assert not checks["long/cs/warm/quality"]
+    assert not checks["long/cs/warm/resources"]
     limits["min_long_source_bytes"] = 7
-    assert not _long_context_checks(cases, arms, limits)["long/en/cold/coverage"]
+    assert not _long_context_checks(cases, arms, limits)[0]["long/en/cold/coverage"]
     with pytest.raises(ValueError, match="long-context limits"):
         _long_context_checks(cases, arms, {})
 

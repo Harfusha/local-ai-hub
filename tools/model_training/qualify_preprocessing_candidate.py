@@ -47,7 +47,7 @@ def _long_context_checks(cases, arms, limits):
         sources[rid] = len(source.encode("utf-8"))
     if set(sources) != {rid for rid, _ in arms["candidate"]}:
         raise ValueError("long-context source coverage mismatch")
-    checks = {}
+    checks, metrics = {}, {}
     for language in ("cs", "en"):
         for phase in ("cold", "warm"):
             keys = [key for key, row in arms["candidate"].items()
@@ -62,12 +62,31 @@ def _long_context_checks(cases, arms, limits):
                 return (sum(r["complete"] and r["schema_pass"] and r["exact_match"] for r in rows) / len(rows),
                         sum(r["required_fact_hits"] for r in rows if r["complete"] and r["schema_pass"]) /
                         sum(r["required_fact_count"] for r in rows))
+            metrics[prefix] = {}
+            for arm in ("baseline", "candidate"):
+                rows = [arms[arm][key] for key in keys]
+                metrics[prefix][arm] = {
+                    "cases": len(rows),
+                    "p95_ms": sorted(r["elapsed_ms"] for r in rows)[math.ceil(.95 * len(rows)) - 1],
+                    "peak_ram_bytes": max(r["ram_bytes"] for r in rows),
+                    "peak_vram_bytes": max(r["vram_bytes"] for r in rows),
+                    **_timing_metrics(rows),
+                }
+            measured = metrics[prefix]["candidate"]
+            checks[prefix + "/resources"] = (measured["p95_ms"] <= limits["max_p95_ms"]
+                and measured["peak_ram_bytes"] <= limits["max_ram_bytes"]
+                and measured["peak_vram_bytes"] <= limits["max_vram_bytes"])
+            for metric in ("p95_ttft_ms", "p95_prefill_ms"):
+                checks[prefix + "/" + metric] = (measured[metric] is not None
+                    and measured[metric] <= limits["max_" + metric])
+            checks[prefix + "/throughput"] = (measured["e2e_tokens_per_second"]
+                >= limits["min_e2e_tokens_per_second"])
             baseline, candidate = quality("baseline"), quality("candidate")
             checks[prefix + "/quality"] = (candidate[0] >= limits["min_exact_rate"]
                 and candidate[1] >= limits["min_fact_recall"]
                 and baseline[0] - candidate[0] <= limits["max_exact_regression"]
                 and baseline[1] - candidate[1] <= limits["max_fact_regression"])
-    return checks
+    return checks, metrics
 
 
 def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipeline_sha256,
@@ -320,6 +339,7 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
             raise ValueError("Gemma does not use a DFlash2 draft")
         draft = None
     holdout_verified = False
+    long_metrics = {}
     if holdout is not None:
         from .preprocessing_holdout_adapter import verify_preprocessing_holdout_reports
 
@@ -337,7 +357,8 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
 
             verified_cases, _ = prepare_reviewed_preprocessing_holdout(
                 **holdout, evidence_class="operator-reviewed-local")
-            checks.update(_long_context_checks(verified_cases, arms, limits))
+            long_checks, long_metrics = _long_context_checks(verified_cases, arms, limits)
+            checks.update(long_checks)
     if contract_version.startswith("file-card:"):
         from local_ai_hub.teacher_file_card_contract import file_card_schema_for_contract
         from local_ai_hub.preprocessing_file_card_benchmark import verify_file_card_grounding
@@ -366,7 +387,8 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
             "contract_version": contract_version,
             "schema_sha256": schema_sha256, "export_manifest_sha256": export_manifest_sha256,
             "identities": identities, "report_sha256": report_sha256,
-            "metrics": metrics, "by_language_phase": subgroup, "checks": checks, "draft": draft,
+            "metrics": metrics, "by_language_phase": subgroup, "by_long_context": long_metrics,
+            "checks": checks, "draft": draft,
             "recommendation": "shadow_candidate" if reviewed and all(checks.values()) else "retain_baseline",
             "holdout_content_verified": holdout_verified,
             "activation_eligible": False, "activation": "not_performed",
