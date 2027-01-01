@@ -51,6 +51,11 @@ def test_deferred_and_running_index_never_report_complete_cached_symbols(tmp_pat
         assert prep.request_code_index_rebuild(str(root))["deferred"]
         assert index.find_symbol(str(root), "sample")["coverage"]["reason"] == "code_index_budget_limited"
         with closing(prep._connect()) as con, con:
+            con.execute("UPDATE projects SET stats_json=? WHERE root=?",
+                        ('{"code_index_deferred":true,"code_index_timeout_deferred":true}', str(root)))
+        coverage = index.find_symbol(str(root), "sample")["coverage"]
+        assert coverage["reason"] == "code_index_timeout" and not coverage["complete"]
+        with closing(prep._connect()) as con, con:
             con.execute("UPDATE projects SET status='running',phase='code_index',stats_json='{}' WHERE root=?", (str(root),))
         coverage = index.find_symbol(str(root), "sample")["coverage"]
         assert coverage["reason"] == "code_index_in_progress" and coverage["reindex_queued"]

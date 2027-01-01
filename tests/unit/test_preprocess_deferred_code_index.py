@@ -49,12 +49,15 @@ def test_full_graph_budget_allows_other_indexing_then_retries(tmp_path, monkeypa
         prep.close()
 
 
-def test_completion_waits_for_deferred_graph_and_preserves_retry_deadline():
-    class Base:
-        def _set_project(self, root, **values):
-            self.values = values
+def test_completion_waits_for_deferred_graph_and_preserves_retry_deadline(monkeypatch):
+    from local_ai_hub.preprocess_storage import PreprocessStorageMixin
 
-    class Registry(PreprocessRegistryMixin, Base):
+    def capture(self, root, **values):
+        self.values = values
+
+    monkeypatch.setattr(PreprocessStorageMixin, "_set_project", capture)
+
+    class Registry(PreprocessRegistryMixin):
         def _project_row(self, root):
             return {"stats_json": '{"code_index_deferred":true}'}
 

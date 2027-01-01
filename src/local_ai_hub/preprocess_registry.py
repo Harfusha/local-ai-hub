@@ -72,11 +72,13 @@ class PreprocessRegistryMixin(PreprocessStorageMixin):
                               retry_after=retry_at, next_check_at=retry_at,
                               _expected_inventory_generation=int(current["inventory_completed_generation"] or 0))
             elif stats.get("code_index_deferred"):
-                # Keep the project visibly incomplete until the graph fits.
+                # Independent phases finished, but the graph still needs a retry.
                 stats["code_index_retry"] = True
-                retry_at = services_module.time.time() + 300.0
+                timeout = stats.get("code_index_timeout_deferred") is True
+                retry_at = services_module.time.time() + (60.0 if timeout else 300.0)
                 values.pop("last_complete_at", None)
-                values.update(phase="code_index", status="waiting", last_error="code_index_budget_limited",
+                reason = "code_index_batch_failed:TimeoutError" if timeout else "code_index_budget_limited"
+                values.update(phase="code_index", status="waiting", last_error=reason,
                               retry_after=retry_at, next_check_at=retry_at,
                               stats_json=json.dumps(stats, separators=(",", ":")))
         super()._set_project(root, actor_priority=actor_priority, **values)
@@ -407,8 +409,10 @@ class PreprocessRegistryMixin(PreprocessStorageMixin):
         except (services_module.sqlite3.Error, OSError, RuntimeError, ValueError):
             return {"evicted": False, "queued": False, "available": False}
         if row is not None and str(row[2] or "") != _CODE_INDEX_EVICTED_ERROR:
-            if code_index_progress_stats({"stats_json": row[4]}).get("code_index_deferred"):
-                return {"evicted": False, "queued": False, "available": True, "deferred": True}
+            stats = code_index_progress_stats({"stats_json": row[4]})
+            if stats.get("code_index_deferred"):
+                return {"evicted": False, "queued": False, "available": True, "deferred": True,
+                        "timed_out": stats.get("code_index_timeout_deferred") is True}
             if str(row[1]) == "code_index":
                 return {"evicted": False, "queued": row[0] in {"queued", "running"},
                         "available": True, "indexing": True}

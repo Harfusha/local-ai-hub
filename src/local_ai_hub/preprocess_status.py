@@ -1632,6 +1632,8 @@ def _derive_preprocess_status(
                                "checkpoint_outcome_unknown"
                            }
                            else _safe_error_class(stored_error_code)) if has_error else None)
+            if has_error and row["last_error"] == "code_index_batch_failed:TimeoutError":
+                error_code = "code_index_timeout"
             if inventory_incomplete or inventory_blocked:
                 error_code = "inventory_incomplete"
             error_age_seconds = _error_age_seconds(stored_error_at, time.time()) if has_error else None

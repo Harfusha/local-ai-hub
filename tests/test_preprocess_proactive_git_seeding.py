@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from contextlib import closing
 from unittest.mock import MagicMock
@@ -96,9 +97,16 @@ def test_proactive_git_seeding_splits_timeouts_and_keeps_progress(
     if fail_single_file:
         assert calls[1][0] != calls[2][0]
         assert f"Code-index file timed out; deferring {calls[1][0]}" in caplog.text
-        assert transitions[-1]["phase"] == "code_index"
-        assert transitions[-1]["status"] == "waiting"
-        assert transitions[-1]["last_error"] == "code_index_batch_failed:TimeoutError"
+        assert transitions[-1]["phase"] == "deterministic"
+        assert transitions[-1]["status"] == "queued"
+        stats = json.loads(transitions[-1]["stats_json"])
+        assert stats["code_index_deferred"] and stats["code_index_timeout_deferred"]
         assert prep._stats["code_index_files"] == 1
+        # The next graph pass consumes only the failed file.
+        stats["code_index_retry"] = True
+        assert prep._step_code_index({**row, "stats_json": json.dumps(stats)})
+        assert calls[-1] == calls[1]
+        assert transitions[-1]["phase"] == "complete"
+        assert prep._stats["code_index_files"] == 2
     else:
         assert transitions[-1]["phase"] == "deterministic"

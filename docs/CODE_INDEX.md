@@ -62,11 +62,17 @@ then older indexed files. The current preprocessing root and other running
 roots are protected; unavailable active-root evidence prevents that eviction.
 If a combined write does not fit, preprocessing splits the batch and keeps
 processing files that fit individually. Remaining over-budget paths are deferred
-while the rest of the project is scanned. If storage still cannot fit them, the
-project stays in `code_index` waiting with `budget_limited=true` and
-`coverage_complete=false`; it does not claim deterministic completion. The
-preprocessing adapter retries after five minutes instead of spinning at the cap.
-Removed source files can still be pruned.
+while the rest of the project is scanned. Independent phases, including lexical
+indexing, can proceed. The project stays incomplete and returns to `code_index`
+for a retry after five minutes. Removed source files can still be pruned.
+
+A parser timeout splits the batch down to individual files. A file that still
+times out is skipped for the rest of that pass so later pages can progress.
+Symbol coverage reports `code_index_timeout` during the deferral. After the
+independent phases finish, the scheduler retries the graph after one minute.
+Only a successful pass clears the deferral and allows project completion.
+If a checked file changed or disappeared, preprocessing returns to inventory
+even if another file in the same batch was temporarily inaccessible.
 
 Eviction changes derived rows and query generations, not source files or
 worktrees. A parse blob is removed only when no indexed file references its

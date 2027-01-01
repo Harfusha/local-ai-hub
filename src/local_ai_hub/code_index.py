@@ -94,7 +94,7 @@ def _eviction_coverage_reason(result: dict[str, Any]) -> str | None:
     if result["available"] is False:
         return "eviction_status_unavailable"
     if result.get("deferred"):
-        return "code_index_budget_limited"
+        return "code_index_timeout" if result.get("timed_out") else "code_index_budget_limited"
     if result.get("indexing"):
         return "code_index_in_progress"
     if result["evicted"]:
@@ -179,6 +179,7 @@ class CodeIndex(
             "queued": result.get("queued") is True,
             "available": result.get("available", True) is True,
             "deferred": result.get("deferred") is True,
+            "timed_out": result.get("timed_out") is True,
             "indexing": result.get("indexing") is True,
         }
 

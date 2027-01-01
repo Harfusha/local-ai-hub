@@ -243,7 +243,7 @@ class PreprocessCodeIndexMixin(PreprocessState):
             and isinstance(cursor_state[1], tuple)
             and isinstance(cursor_state[2], int)
             and 0 <= cursor_state[2] <= len(cursor_state[1])
-            and isinstance(cursor_state[3], tuple)
+            and isinstance(cursor_state[3], tuple) and isinstance(cursor_state[5], tuple)
         ):
             cursor_state = None
         if (cursor_state is not None and cursor_state[0] == scan_key
@@ -273,12 +273,20 @@ class PreprocessCodeIndexMixin(PreprocessState):
             ordered_refs = tuple((path, allowed[path]) for path in dict.fromkeys([*priority_paths, *allowed]))
             scan_offset = 0
             deferred_paths = set()
-        cursor_identity = (allowed_identity, priority_paths if allowed_identity is not None else ())
+        # The final cursor field tracks which deferred files timed out. A
+        # changed digest must discard its old deferral along with its position.
+        timed_out_paths = set(cursor_state[5]) & deferred_paths if cursor_state else set()
+
+        def scan_state(offset: int) -> tuple[tuple[Any, ...], tuple[tuple[str, str], ...], int,
+                                              tuple[str, ...], object | None, tuple[str, ...]]:
+            return (scan_key, ordered_refs, offset, tuple(sorted(deferred_paths)),
+                    allowed_identity, tuple(sorted(timed_out_paths)))
+
         # Refresh the cursor identity even when a rebuilt plan is exactly equal
         # and a partial batch will not advance the page this step.
         if (cursor_state is None or cursor_state[1] is not ordered_refs
-                or cursor_state[4] is not allowed_identity or cursor_state[5] != cursor_identity[1]):
-            state = (scan_key, ordered_refs, scan_offset, tuple(sorted(deferred_paths)), *cursor_identity)
+                or cursor_state[4] is not allowed_identity):
+            state = scan_state(scan_offset)
             if cursor_lock is None:
                 cursors[root] = state
             else:
@@ -293,7 +301,11 @@ class PreprocessCodeIndexMixin(PreprocessState):
             next_offset = scan_offset + len(refs)
             if next_offset >= len(ordered_refs):
                 if deferred_paths:
-                    state = (scan_key, ordered_refs, 0, (), *cursor_identity)
+                    state = (scan_key, ordered_refs, 0, (), allowed_identity, ())
+                    if timed_out_paths:
+                        progress_stats["code_index_timeout_deferred"] = True
+                    else:
+                        progress_stats.pop("code_index_timeout_deferred", None)
                     if cursor_lock is None:
                         cursors[root] = state
                     else:
@@ -306,11 +318,13 @@ class PreprocessCodeIndexMixin(PreprocessState):
                         self._set_project(root, phase="deterministic", status="queued", last_error=None,
                                           retry_after=0, stats_json=json.dumps(progress_stats, separators=(",", ":")))
                         return True
-                    retry_at = services_module.time.time() + 300.0
+                    retry_at = services_module.time.time() + (60.0 if timed_out_paths else 300.0)
                     self._set_project(
                         root, phase="code_index", status="queued",
-                        last_error="code_index_budget_limited",
+                        last_error=("code_index_batch_failed:TimeoutError" if timed_out_paths
+                                    else "code_index_budget_limited"),
                         retry_after=retry_at, next_check_at=retry_at,
+                        stats_json=json.dumps(progress_stats, separators=(",", ":")),
                     )
                     return True
                 if cursor_lock is None:
@@ -321,6 +335,7 @@ class PreprocessCodeIndexMixin(PreprocessState):
                 if progress_stats.get("code_index_retry"):
                     progress_stats.pop("code_index_retry", None)
                     progress_stats.pop("code_index_deferred", None)
+                    progress_stats.pop("code_index_timeout_deferred", None)
                     completed_at = services_module.time.time()
                     interval = max(30, int(self.cfg.get("auto_recheck_seconds", 1800)))
                     self._set_project(root, phase="complete", status="complete", last_complete_at=completed_at,
@@ -332,7 +347,7 @@ class PreprocessCodeIndexMixin(PreprocessState):
                 else:
                     self._set_project(root, phase="deterministic")
                 return True
-            state = (scan_key, ordered_refs, next_offset, tuple(sorted(deferred_paths)), *cursor_identity)
+            state = scan_state(next_offset)
             if cursor_lock is None:
                 cursors[root] = state
             else:
@@ -378,8 +393,6 @@ class PreprocessCodeIndexMixin(PreprocessState):
         if callable(update_batch):
             files_processed = 0
             cached = 0
-            budget_limited_paths: set[str] = set()
-            timed_out_paths: list[str] = []
             try:
                 batches = [pending]
                 while batches:
@@ -388,12 +401,11 @@ class PreprocessCodeIndexMixin(PreprocessState):
                         result = update_batch(root, batch)
                     except TimeoutError:
                         if len(batch) == 1:
-                            item = batch[0]
-                            path = item[0] if isinstance(item, (tuple, list)) else item
-                            timed_out_path = str(path)[:240]
-                            timed_out_paths.append(timed_out_path)
+                            path = batch[0][0]
+                            timed_out_paths.add(path)
+                            deferred_paths.add(path)
                             services_module.logger.warning(
-                                "Code-index file timed out; deferring %s", timed_out_path,
+                                "Code-index file timed out; deferring %s", path[:240],
                             )
                             continue
                         midpoint = len(batch) // 2
@@ -408,7 +420,6 @@ class PreprocessCodeIndexMixin(PreprocessState):
                                 if isinstance(reported_paths, list) else set()
                             )
                             if limited_in_batch:
-                                budget_limited_paths.update(limited_in_batch)
                                 deferred_paths.update(limited_in_batch)
                                 continue
                             if len(batch) > 1 and not int(result.get("files_processed", 0)):
@@ -417,10 +428,8 @@ class PreprocessCodeIndexMixin(PreprocessState):
                                 continue
                             if len(batch) == 1:
                                 deferred_paths.add(str(batch[0][0]))
-                                budget_limited_paths.add(str(batch[0][0]))
                                 continue
                             deferred_paths.update(str(path) for path, _digest in batch)
-                            budget_limited_paths.update(str(path) for path, _digest in batch)
             except Exception as batch_exc:
                 from .project_config import ProjectConfigError
                 if isinstance(batch_exc, ProjectConfigError):
@@ -446,18 +455,6 @@ class PreprocessCodeIndexMixin(PreprocessState):
                 )
                 return True
             progressed = files_processed + cached
-            if timed_out_paths:
-                if progressed:
-                    with self._stats_lock:
-                        self._stats["code_index_files"] += progressed
-                    self._record_progress(root, progressed)
-                retry_at = services_module.time.time() + 60.0
-                self._set_project(
-                    root, phase="code_index", status="queued",
-                    last_error="code_index_batch_failed:TimeoutError",
-                    retry_after=retry_at, next_check_at=retry_at,
-                )
-                return True
         else:
             files_processed = 0
             progressed = 0
@@ -540,7 +537,7 @@ class PreprocessCodeIndexMixin(PreprocessState):
                 return True
         newly_deferred = deferred_paths - previously_deferred
         if page_incomplete and newly_deferred:
-            state = (scan_key, ordered_refs, scan_offset, tuple(sorted(deferred_paths)), *cursor_identity)
+            state = scan_state(scan_offset)
             if cursor_lock is None:
                 cursors[root] = state
             else:
