@@ -372,6 +372,31 @@ def test_runtime_syntax_is_attached_only_to_matching_probed_schedule_rows():
          "state": "syntax_only"}]
 
 
+def test_inventory_operation_and_precision_hints_remain_per_device_and_unverified():
+    candidate = {"id": "gpu", "model_id": "model", "backend_id": "llama_cpp:rev:cuda",
+                 "required_precision": "fp16"}
+    plan = {"baseline": None, "role": "embedding", "rejected_candidates": [
+        {"candidate_id": "gpu", "reasons": ["candidate_not_qualified"]}],
+        "fallback_guidance": {"hardware_snapshot": {"static_inventory": {"accelerators": {"gpus": [
+            {"inventory_index": 0, "backend": "cuda", "supported_operations": ["embedding"],
+             "supported_precisions": None, "runtime_available": True},
+            {"inventory_index": 1, "backend": "cuda", "supported_operations": ["generation"],
+             "supported_precisions": ["fp16"], "runtime_available": True},
+            {"inventory_index": 2, "backend": "openvino", "supported_operations": ["embedding"],
+             "supported_precisions": ["fp16"]},
+        ], "npus": []}}}}}
+    result = plan_discovery_alternatives(plan, [candidate])
+    row = result["alternatives"][0]
+    evidence = row["hardware_execution_evidence"]
+    assert evidence["device_placement"] == "unverified"
+    assert evidence["supported_operations"] == "reported_unverified"
+    assert evidence["supported_precisions"] == "reported_unverified"
+    assert [(d["operation_status"], d["precision_status"]) for d in evidence["devices"]] == [
+        ("reported_supported", "unknown"), ("unknown", "reported_supported")]
+    assert all(d["runtime_binding_verified"] is False for d in evidence["devices"])
+    assert result["execution_authorized"] is False
+
+
 def test_unknown_capabilities_do_not_become_runnable_alternatives():
     candidates = [
         {"id": "cpu", "model_id": "existing", "backend_id": "llama_cpp:rev:cpu",

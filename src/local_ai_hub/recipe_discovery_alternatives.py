@@ -53,6 +53,60 @@ _PUBLISHER_REFERENCES = {
 }
 
 
+def _hardware_execution_evidence(plan: Mapping, candidate: Mapping) -> dict:
+    """Report inventory hints separately per device; never infer runtime placement."""
+    unknown = {"supported_operations": "unknown", "supported_precisions": "unknown",
+               "device_placement": "unverified"}
+    guidance = plan.get("fallback_guidance")
+    snapshot = guidance.get("hardware_snapshot") if isinstance(guidance, Mapping) else None
+    inventory = snapshot.get("static_inventory") if isinstance(snapshot, Mapping) else None
+    accelerators = inventory.get("accelerators") if isinstance(inventory, Mapping) else None
+    backend = candidate.get("backend_id")
+    backend = backend.rsplit(":", 1)[-1].casefold() if isinstance(backend, str) else ""
+    if not isinstance(accelerators, Mapping) or backend not in {"cuda", "openvino", "rocm", "metal"}:
+        return unknown
+    operation = {"preprocessing": "generation", "text": "generation", "fast_code": "generation",
+                 "embedding": "embedding", "vision": "vision"}.get(plan.get("role"))
+    precision = candidate.get("required_precision")
+    precision = precision.casefold() if type(precision) is str and precision.strip() == precision else None
+
+    def reported(value):
+        if (not isinstance(value, list) or len(value) > 64
+                or any(type(item) is not str or not item.strip() for item in value)):
+            return None
+        return sorted({item.strip().casefold() for item in value})
+
+    devices = []
+    for group in ("gpus", "npus"):
+        rows = accelerators.get(group)
+        for row in rows if isinstance(rows, list) else ():
+            if not isinstance(row, Mapping) or row.get("backend") != backend:
+                continue
+            operations = reported(row.get("supported_operations"))
+            precisions = reported(row.get("supported_precisions"))
+            if operations is None and precisions is None:
+                continue
+            devices.append({
+                "inventory_group": group,
+                "inventory_index": row.get("inventory_index") if type(row.get("inventory_index")) is int else None,
+                "supported_operations": operations, "supported_precisions": precisions,
+                "required_operation": operation, "required_precision": precision,
+                "operation_status": "reported_supported" if operation and operations is not None
+                                    and operation in operations else "unknown",
+                "precision_status": "reported_supported" if precision and precisions is not None
+                                    and precision in precisions else "unknown",
+                "runtime_available": row.get("runtime_available") if type(row.get("runtime_available")) is bool else None,
+                "runtime_binding_verified": False,
+            })
+    if not devices:
+        return unknown
+    return {**unknown, "supported_operations": "reported_unverified"
+            if any(row["supported_operations"] is not None for row in devices) else "unknown",
+            "supported_precisions": "reported_unverified"
+            if any(row["supported_precisions"] is not None for row in devices) else "unknown",
+            "devices": devices}
+
+
 def _publisher_reference(candidate: Mapping) -> dict | None:
     artifacts = candidate.get("artifact_provenance")
     if not isinstance(artifacts, (list, tuple)):
@@ -529,6 +583,7 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
     by_id = {candidate["id"]: candidate for candidate in candidates}
     for row in [*alternatives, *capability_evidence_gaps]:
         candidate = by_id[row["candidate_id"]]
+        row["hardware_execution_evidence"] = _hardware_execution_evidence(plan, candidate)
         row["comparison_evidence"] = _comparison_evidence(candidate)
         operator = _operator_comparison(candidate)
         if operator is not None:
