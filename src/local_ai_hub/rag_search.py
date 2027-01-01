@@ -298,6 +298,12 @@ class RAGSearchMixin(RAGIndexMixin):
         changed_source = False
         source_check_complete = False
 
+        def delivery_stopped(info: Any) -> bool:
+            # Partial uncached work has its own deadline policy. Cancellation
+            # always stops delivery, including during local postprocessing.
+            from_cache = isinstance(info, dict) and (info.get("hit") or info.get("coalesced"))
+            return _search_limit_reached(deadline if from_cache else None, cancel_event)
+
         def finish(result: dict[str, Any]) -> dict[str, Any]:
             if (semantic_only and result.get("degraded") is True and not result.get("results")
                     and result.get("fallback") not in (None, "empty_index")):
@@ -305,6 +311,12 @@ class RAGSearchMixin(RAGIndexMixin):
                 result.setdefault("error_code", result["fallback"])
             if result.get("operation_not_started") is not True:
                 result = self._postprocess_search_payload(result, top_k)
+            if result.get("success") is True and delivery_stopped(result.get("search_cache")):
+                stopped = route_wait_failure()
+                for key in ("index_revision", "search_cache", "reindex_requested", "reindex_scheduled"):
+                    if key in result:
+                        stopped[key] = result[key]
+                result = stopped
             if source_check_complete and not managed and result.get("success") is True:
                 # Publication coverage cannot certify the whole checkout.
                 # Count only final returned paths, using existing verification.
@@ -418,6 +430,8 @@ class RAGSearchMixin(RAGIndexMixin):
                 "reindex_required": True, **({} if started else {"operation_not_started": True}),
             })
 
+        if _search_limit_reached(deadline, cancel_event):
+            return finish(route_wait_failure())
         with closing(self._connect()) as con:
             con.execute("BEGIN")
             generation = self._workspace_index_generation(con, workspace)
@@ -428,6 +442,8 @@ class RAGSearchMixin(RAGIndexMixin):
             revision = self._revision_from_connection(
                 con, workspace, generation, time.monotonic(), publication,
             )
+        if _search_limit_reached(deadline, cancel_event):
+            return finish(route_wait_failure())
         cache_dimension = {} if lexical_only or embedding_disabled else self._embedding_dimension_cache_identity()
 
         def cache_key(space: str | None, dimension: dict[str, Any], index_generation: int) -> str:
@@ -507,6 +523,8 @@ class RAGSearchMixin(RAGIndexMixin):
                 wait_options["cancel_event"] = cancel_event
             return self.search_flight.get_or_compute(search_key, compute, **wait_options)
 
+        if _search_limit_reached(deadline, cancel_event):
+            return finish(route_wait_failure())
         if cache_identity_known:
             raw, hit, coalesced = get_cached_search(key, compute_search)
             actual_space = observed_identity.get("space")
@@ -549,6 +567,8 @@ class RAGSearchMixin(RAGIndexMixin):
                 latest_publication = self._workspace_publication(con, workspace, latest_generation)
                 if latest_generation == generation and latest_publication == publication:
                     latest_chunker_index_current = self._workspace_chunker_index_is_current(con, workspace)
+                    if delivery_stopped(cache_info):
+                        return finish({**route_wait_failure(), "index_revision": revision, "search_cache": cache_info})
                     source_stats = {}
                     if source_root and not managed and isinstance(raw, dict) and raw.get("results"):
                         # Read metadata from the same publication, including on cache hits.
@@ -681,6 +701,9 @@ class RAGSearchMixin(RAGIndexMixin):
             if managed:
                 result["reindex_scheduled"] = False
             elif isinstance(target_space, str) and target_space:
+                if _search_limit_reached(deadline, cancel_event):
+                    return finish({**route_wait_failure(), "index_revision": revision, "search_cache": cache_info,
+                                   "reindex_requested": False, "reindex_scheduled": False})
                 try:
                     self._request_workspace_reindex(workspace, target_space)
                     # This persists a target for maintenance to consume. No

@@ -417,6 +417,10 @@ the store skips the index read and reports zero retrieval computations.
 A cached or shared result that arrives after the caller's deadline cannot
 supply matches for that caller. A later request can still use a valid
 cache entry. An uncertain shared operation keeps its original outcome.
+The store checks the caller's budget again after reading the revision,
+during cache validation and before returning cached evidence. A cancelled
+or expired search cannot start a new rebuild request after route validation.
+This check does not undo a rebuild already recorded by an earlier request.
 
 When semantic retrieval is unavailable, `/api/rag/search` can use the
 remaining time for lexical search. A completed lexical search can return

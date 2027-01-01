@@ -88,3 +88,46 @@ def test_cache_hit_after_deadline_never_returns_matches(lexical_store, monkeypat
     assert result["retrieval_execution"]["computations"] == 0
     fresh = store.search("copperfalcon", **options)
     assert fresh["search_cache"]["hit"] is True and fresh["results"] == initial["results"]
+
+
+@pytest.mark.parametrize("when", ["revision", "publication", "postprocessing"])
+@pytest.mark.parametrize("stop", ["deadline", "cancelled"])
+def test_cache_read_obeys_stop_during_validation(lexical_store, monkeypatch, when, stop):
+    from types import SimpleNamespace
+    from local_ai_hub import rag_search_helpers
+
+    store = lexical_store
+    options = {"workspace": "audit", "lexical_only": True}
+    initial = store.search("copperfalcon", **options)
+    assert initial["success"] and initial["results"]
+    event = threading.Event()
+    clock = SimpleNamespace(now=1.0)
+    method = {"revision": "_revision_from_connection",
+              "publication": "_workspace_chunker_index_is_current",
+              "postprocessing": "_postprocess_search_payload"}[when]
+    original = getattr(store, method)
+    calls = []
+
+    def interrupted(*args, **kwargs):
+        value = original(*args, **kwargs)
+        calls.append(when)
+        if stop == "deadline":
+            clock.now = 2.0
+        else:
+            event.set()
+        return value
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rag_search_helpers, "time", SimpleNamespace(perf_counter=lambda: clock.now))
+        patch.setattr(store, method, interrupted)
+        if when == "revision":
+            patch.setattr(store.search_flight, "get_or_compute",
+                          lambda *a, **kw: pytest.fail("stopped request entered cache lookup"))
+        result = store.search("copperfalcon", deadline=2.0, cancel_event=event, **options)
+    assert calls == [when]
+    assert result["success"] is False and result["results"] == []
+    assert result["error_code"] == ("cancelled" if stop == "cancelled" else "deadline_exceeded")
+    assert result["retrieval_execution"]["computations"] == 0
+    assert "source_freshness" not in result
+    fresh = store.search("copperfalcon", **options)
+    assert fresh["search_cache"]["hit"] is True and fresh["results"] == initial["results"]
