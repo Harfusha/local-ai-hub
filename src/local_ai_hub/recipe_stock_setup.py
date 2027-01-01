@@ -81,4 +81,6 @@ def stage_fresh_stock_recipes(request: dict) -> dict:
             artifact_store_root=root / ".hub-cas", model_root=root, runtime_root=state / "runtime",
             staging_authorized=True, downloads_authorized=True, trusted_public_keys=keys,
         )
-    return {"roles": results, "runtime_active": False, "smoke_performed": False}
+    staged = any(row.get("status") == "staged_pending_smoke" for row in results.values())
+    return {"status": "staged_pending_smoke" if staged else "no_qualified_compatible_recipe",
+            "roles": results, "runtime_active": False, "smoke_performed": False}

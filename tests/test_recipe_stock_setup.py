@@ -42,6 +42,7 @@ def test_setup_stages_only_compatible_signed_roles(tmp_path, monkeypatch):
     assert [role for role, _ in calls] == ["embedding", "preprocessing"]
     assert all(kw["downloads_authorized"] and kw["staging_authorized"] for _, kw in calls)
     assert result["roles"]["vision"]["status"] == "no_qualified_compatible_recipe"
+    assert result["status"] == "staged_pending_smoke"
     assert result["runtime_active"] is False and result["smoke_performed"] is False
 
 

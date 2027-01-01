@@ -7115,6 +7115,7 @@ def install_managed_runtime(
     ollama_setup_ok: bool | None = None
     ollama_model_report: dict[str, Any] = {}
     native_preprocessing_report: dict[str, Any] = {}
+    qualified_stock_report: dict[str, Any] = {"status": "not_selected"}
     basalt_provision_report: dict[str, Any] = {"status": "not_selected", "provisioned": False, "physically_qualified": False}
     managed_llama_cpp_selected = False
     managed_llama_cpp_ok: bool | None = None
@@ -7297,6 +7298,7 @@ def install_managed_runtime(
     def activate_candidate_after_swap() -> tuple[bool, str]:
         nonlocal activation_error, candidate_service_registration_attempted
         nonlocal candidate_service_may_be_running, ollama_setup_ok, ollama_model_report, native_preprocessing_report
+        nonlocal qualified_stock_report
         nonlocal managed_llama_cpp_selected, managed_llama_cpp_ok, service_ok, basalt_provision_report
         nonlocal external_setup_started
         migrated, detail = migrate_state_after_swap()
@@ -7315,8 +7317,8 @@ def install_managed_runtime(
             )
             if cfg.get("_setup_qualified_stock"):
                 from local_ai_hub.recipe_stock_setup import stage_fresh_stock_recipes
-                stock_report = stage_fresh_stock_recipes(cfg["_setup_qualified_stock"])
-                log("Qualified stock staging (runtime inactive): " + json.dumps(stock_report, ensure_ascii=False))
+                qualified_stock_report = stage_fresh_stock_recipes(cfg["_setup_qualified_stock"])
+                log("Qualified stock staging (runtime inactive): " + json.dumps(qualified_stock_report, ensure_ascii=False))
             managed_llama_cpp_selected = (llama_cpp_managed_selected(cfg)
                                           or llama_cpp_backend_selection(cfg) == "ollama + llama.cpp (managed)")
             managed_llama_cpp_ok = ensure_llama_cpp_for_setup(cfg)
@@ -7827,6 +7829,8 @@ def install_managed_runtime(
         )
     if native_preprocessing_report.get("unavailable"):
         manual_actions.append("Native preprocessing model unavailable: " + ", ".join(native_preprocessing_report["unavailable"]))
+    if qualified_stock_report["status"] == "staged_pending_smoke":
+        manual_actions.append("Qualified stock recipes are staged. Review native smoke and activation in Recipe discovery.")
     if basalt_provision_report["status"] == "unavailable":
         manual_actions.append("Optional Basalt provisioning incomplete; native CUDA routing was not changed: " + basalt_provision_report["error"])
     if not args.skip_token_economy:
@@ -8036,6 +8040,7 @@ def install_managed_runtime(
             "ollama_setup_ok": ollama_setup_ok,
             "ollama_models": ollama_model_report,
             "native_preprocessing_models": native_preprocessing_report,
+            "qualified_stock_recipes": qualified_stock_report,
             "basalt_reference": basalt_provision_report,
             "ollama_model_pull_failures": ollama_model_report["unavailable"],
             "fp4_model_catalog": fp4_model_catalog,
