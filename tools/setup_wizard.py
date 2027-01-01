@@ -15,7 +15,6 @@ BOOLEAN_CHOICES = (
     "download_hf_models",
     "local_nlp",
     "openvino",
-    "laya_runtime",
     "ast_index",
     "performance",
     "profiling",
@@ -135,8 +134,6 @@ def defaults_from_config(cfg: dict[str, Any]) -> dict[str, Any]:
     ollama = cfg.get("ollama", {})
     llama_cpp = cfg.get("llama_cpp", {})
     code_intelligence = cfg.get("code_intelligence", {})
-    laya = cfg.get("laya", {})
-    laya_runtime = laya.get("runtime", {}) if isinstance(laya, dict) else {}
     agents = cfg.get("agents", {})
     tool_policy = cfg.get("tool_policy", {})
     hardware = cfg.get("hardware", {})
@@ -164,16 +161,6 @@ def defaults_from_config(cfg: dict[str, Any]) -> dict[str, Any]:
         ),
         "local_nlp": bool(features.get("install_local_nlp_dependencies", True)),
         "openvino": bool(features.get("install_openvino_dependencies", True)),
-        "laya_runtime": bool(
-            isinstance(laya_runtime, dict)
-            and (
-                str(laya_runtime.get("checkpoint_path", "")).strip()
-                or (str(laya_runtime.get("hf_repo_id", "")).strip()
-                    and str(laya_runtime.get("hf_revision", "")).strip()
-                    and isinstance(laya_runtime.get("hf_sha256"), dict)
-                    and bool(laya_runtime.get("hf_sha256")))
-            )
-        ),
         "ast_index": True,
         "performance": True,
         "profiling": False,
@@ -206,7 +193,7 @@ def remembered_choices(
 ) -> dict[str, Any]:
     """Keep explicit/current runtime policy ahead of older installer defaults."""
     installer_only = {
-        "laya_runtime", "ast_index", "performance", "profiling", "token_economy",
+        "ast_index", "performance", "profiling", "token_economy",
         *AGENT_COMPONENT_CHOICE_KEYS, *AGENT_HOOK_CHOICE_KEYS,
     }
     remembered = {key: value for key, value in saved.items() if not preserve_config or key in installer_only}
@@ -254,7 +241,6 @@ def collect_choices(cfg: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any
         "download_hf_models": "Stáhnout chybějící Hugging Face modely pro embeddingy",
         "local_nlp": "Instalovat lokální NLP závislosti pro embeddingy",
         "openvino": "Povolit automatickou instalaci OpenVINO při potřebě Intel akcelerace",
-        "laya_runtime": "Instalovat volitelné runtime balíčky Laya",
         "ast_index": "Instalovat Tree-sitter jazykové balíčky pro širší AST podporu",
         "performance": "Instalovat volitelné výkonové balíčky a Cython",
         "profiling": "Instalovat diagnostické nástroje py-spy a Scalene",
@@ -319,7 +305,6 @@ def apply_choices(args: Any, cfg: dict[str, Any], choices: dict[str, Any]) -> No
         "skip_agent_config": "agent_config",
         "skip_service": "service",
         "skip_companion_skills": "companion_skills",
-        "skip_laya_runtime": "laya_runtime",
         "skip_ast_index": "ast_index",
         "skip_performance": "performance",
         "skip_profiling": "profiling",

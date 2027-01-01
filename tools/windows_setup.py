@@ -22,7 +22,6 @@ from local_ai_hub.config import deep_merge, load_config
 from local_ai_hub.llama_cpp_runtime import DEFAULT_MANAGED_MODEL_FILENAME, MANAGED_MODEL_ASSETS, llama_cpp_backend_selection, llama_cpp_managed_selected
 from local_ai_hub.managed_routes import managed_model_names
 from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
-from local_ai_hub.trained_models import laya_downloads_allowed
 from tools import setup, setup_wizard
 from tools.config_migrations import _set_table_value, run_config_migrations
 from tools.setup_preflight import validate_install_paths
@@ -35,7 +34,6 @@ OPTION_LABELS = {
     "download_hf_models": "Allow pinned Hugging Face model downloads",
     "local_nlp": "Local embedding dependencies",
     "openvino": "OpenVINO for compatible Intel hardware",
-    "laya_runtime": "Laya runtime dependencies",
     "ast_index": "Tree-sitter language packages",
     "performance": "Performance packages and Cython",
     "profiling": "Diagnostics with py-spy and Scalene",
@@ -60,8 +58,7 @@ INSTALLER_SETTINGS = {
     "image_analysis": ("features", "vision", True, "Analyze screenshots and images", "Enable the local vision tool and include its configured model in the Ollama recommendations."),
     "transcription": ("transcription", "enabled", True, "Transcribe audio locally", "Use verified cached Whisper weights; model downloads remain separate."),
     "transcription_downloads": ("transcription", "allow_model_downloads", False, "Allow audio-model downloads", "Allow Whisper to download missing verified weights when first used."),
-    "laya": ("laya", "enabled", True, "Enable Laya assistance", "Run eligible local advisories on a qualified accelerator or CPU."),
-    "laya_downloads": ("models", "allow_laya_downloads", False, "Allow the Laya checkpoint download", "Download the pinned Laya model independently of search models."),
+    "laya": ("laya", "enabled", True, "Enable CPU Decision advisories", "Use qualified classical Decision artifacts on demand."),
     "diagnostics": ("telemetry", "mode", ("off", "minimal", "full"), "Local diagnostics detail", "Full diagnostics can keep more request details on this PC."),
     "codex_http": ("mcp_http", "enabled", True, "Share Codex MCP over local HTTP", "Use one loopback MCP listener across Codex sessions; disable to use stdio."),
     "codex_http_port": ("mcp_http", "port", 11436, "Codex HTTP MCP port", "Choose a separate port for the loopback MCP endpoint."),
@@ -113,8 +110,6 @@ def _effective_settings(cfg: dict[str, Any]) -> tuple[dict[str, Any], dict[str, 
     for key, (table, field, default, label, help_text) in _settings_schema().items():
         options = default if isinstance(default, tuple) else None
         values[key] = cfg.get(table, {}).get(field, "minimal" if options else default)
-        if key == "laya_downloads":
-            values[key] = laya_downloads_allowed(cfg.get("models", {}))
         descriptions[key] = {"label": label, "help": help_text, "options": options}
     return values, descriptions
 
@@ -365,13 +360,11 @@ def _recommendations(cfg: dict[str, Any], agents: dict[str, bool]) -> tuple[str,
         defaults["openvino"] and setup.needs_openvino_for_setup(cfg)
         and ov_cfg.get("enabled", True) and ov_cfg.get("auto_install", True)
     )
-    laya_cfg = cfg.get("laya", {})
-    laya = defaults["laya_runtime"] and laya_cfg.get("enabled", True)
     search = bool(cfg["features"].get("rag", True))
     companion = defaults["companion_skills"] and any(agents.values())
     choices = {
         "pull_ollama_models": False, "download_hf_models": False,
-        "local_nlp": search and defaults["local_nlp"], "openvino": bool(openvino), "laya_runtime": bool(laya),
+        "local_nlp": search and defaults["local_nlp"], "openvino": bool(openvino),
         "ast_index": defaults["ast_index"], "performance": defaults["performance"], "profiling": False,
         "serena": defaults["serena"], "token_economy": defaults["token_economy"],
         "companion_skills": companion, "antigravity_style_policy": defaults["antigravity_style_policy"],
@@ -386,7 +379,6 @@ def _recommendations(cfg: dict[str, Any], agents: dict[str, bool]) -> tuple[str,
         "download_hf_models": "Opt in to download models for semantic search." if search else "Semantic search is disabled.",
         "local_nlp": "Install dependencies for local search when enabled.",
         "openvino": "Selected for the Intel accelerator or the configured backend." if openvino else "No enabled OpenVINO route for this hardware and profile.",
-        "laya_runtime": "Available on all profiles. Setup verifies the pinned model on CPU when CPU use is permitted." if laya else "Laya is disabled or has no configured checkpoint.",
         "ast_index": "Adds language-aware code navigation.",
         "performance": "Installs optional packages that speed up Hub operations.",
         "profiling": "Diagnostics for performance investigations. Leave off for everyday use.",
@@ -449,11 +441,6 @@ def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any
             "Optional reference pack; provisioning requires explicit local prerequisites through CLI; native fallback retained",
             False, pack["size_bytes"])
         models[-1].update(basalt_review)
-    laya = cfg.get("laya", {})
-    runtime = laya.get("runtime", {})
-    if laya.get("enabled", True) and not runtime.get("checkpoint_path"):
-        add(str(runtime.get("hf_repo_id", "")), "Laya", "Pinned local advisory model",
-            choices["laya_runtime"] and laya_downloads_allowed(cfg["models"]))
     return models
 
 

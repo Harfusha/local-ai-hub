@@ -152,14 +152,14 @@ def test_review_preserves_extra_files_with_unsupported_json_syntax(paths):
 
 
 @pytest.mark.parametrize(
-    ("profile", "gpu", "expected_backend", "openvino", "laya"),
+    ("profile", "gpu", "expected_backend", "openvino"),
     [
-        ("cpu", {}, "off", False, True),
-        ("high", {"vendor": "nvidia", "integrated": False, "vram_mb": 16384}, "preserve", False, True),
-        ("integrated", {"vendor": "intel", "integrated": True, "vram_mb": 0}, "off", True, True),
+        ("cpu", {}, "off", False),
+        ("high", {"vendor": "nvidia", "integrated": False, "vram_mb": 16384}, "preserve", False),
+        ("integrated", {"vendor": "intel", "integrated": True, "vram_mb": 0}, "off", True),
     ],
 )
-def test_recommended_choices_explain_hardware_and_opt_in_defaults(paths, monkeypatch, profile, gpu, expected_backend, openvino, laya):
+def test_recommended_choices_explain_hardware_and_opt_in_defaults(paths, monkeypatch, profile, gpu, expected_backend, openvino):
     _home, scratch = paths
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda requested: {
         "profile": profile if requested == "auto" else requested,
@@ -173,25 +173,21 @@ def test_recommended_choices_explain_hardware_and_opt_in_defaults(paths, monkeyp
     assert options["pull_ollama_models"] is False
     assert options["download_hf_models"] is False
     assert options["openvino"] is openvino
-    assert options["laya_runtime"] is laya
+    assert "laya_runtime" not in options
     assert options["serena"] and options["token_economy"] and options["companion_skills"]
     assert options["profiling"] is False
     assert plan["recommendation_reasons"]["openvino"]
-    assert plan["recommendation_reasons"]["laya_runtime"]
+    assert "laya_runtime" not in plan["recommendation_reasons"]
     assert plan["choices"]["download_hf_models"] is False
 
 
-def test_laya_download_can_be_selected_without_search_models(paths):
+def test_retired_neural_decision_is_not_available_for_provisioning(paths):
     _home, scratch = paths
-    plan = windows_setup.review_installation({
-        "choices": {"laya_runtime": True, "download_hf_models": False},
-        "settings": {"laya_downloads": True},
-    }, scratch)
-    downloads = [item for item in plan["models"] if item["selected"]]
-    assert [item["source"] for item in downloads] == ["Laya"]
-    cfg = tomllib.loads((scratch / "config.toml").read_text(encoding="utf-8"))
-    assert cfg["models"]["allow_laya_downloads"] is True
-    assert cfg["models"]["allow_hf_downloads"] is False
+    with pytest.raises(ValueError, match="Invalid setup choice: laya_runtime"):
+        windows_setup.review_installation({"choices": {"laya_runtime": True}}, scratch)
+    assert "laya_downloads" not in windows_setup._settings_schema()
+    plan = windows_setup.inspect_installation({}, scratch)
+    assert all(item["source"] != "Laya" for item in plan["models"])
 
 
 def test_advanced_controls_change_the_review_and_staged_config(paths):
