@@ -83,6 +83,19 @@ Plans use the experiment store's canonical identity when the candidate supplies 
 
 `run_recipe_experiment_schedule` provides a bounded in-process scheduler for an integration that supplies an installed/admitted check, a native benchmark runner, and a receipt verifier. It requires exact authorized experiment IDs, a verified baseline and a positive run budget. Durable exclusive claims prevent repeated execution after a crash or uncertain outcome. Prior unverified attempts require operator review. The scheduler has no install or activation callback. CLI, HTTP and MCP expose read-only schedules. The generic scheduler still requires a backend-specific execution and receipt adapter; discovery does not authorize execution.
 
+For selected stock models, `discovery_next_steps` contains alternatives and
+`capability_evidence_gaps`. Each gap includes the candidate declaration,
+hardware snapshot reference, missing evidence, and an `optimization_plan` with
+proposed experiments and benchmark acceptance rules. Parameter declarations
+remain unverified. Unknown platform evidence requires verification, while a
+confirmed platform mismatch remains excluded. If no candidate fits,
+`next_actions` guides a new inventory and compatibility check.
+
+The task execution adapter can validate a suite and return unverified
+observations for an explicitly authorized task. It cannot certify model
+revision, runtime closure or cleanup without authenticated receipts. Discovery
+does not authorize execution or promotion.
+
 For stock candidates, pass `--probe-request probe.json` alongside `--input plan.json` to explicitly inspect a staged runtime. The request uses the same authorization and receipt fields as `--probe-staged-runtime`. The resulting plan includes command templates for catalog-bounded changes only when the pinned runtime advertises the required syntax. Unavailable commands have no scheduler input. The templates retain the allocated-port placeholder and local staged paths. Syntax inspection does not verify parameter values, device placement, task quality, or execution admission.
 
 The existing local desktop operator action `evaluate_nomic_holdout_candidate` accepts an optional CPU-only `recipe_experiment` object containing `candidate_id`, `spec` and `experiment_id`. Use the baseline `scheduler_input.spec` and identity from discovery with seed 0, suite ID `embedding_retrieval_dataset.v1`, the exact dataset SHA-256, and methodology `{"id":"nomic-heldout-document-ndcg-v1"}`. The usual explicit confirmation, journal identity, dataset attestation, runtime manifest, resource fence and execution budget still apply. The response includes the recorded recipe observation. Repeated or uncertain attempts fail closed.
