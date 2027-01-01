@@ -1,4 +1,4 @@
-"""Local journaled CPU stock smoke. GPU admission requires a separate device owner."""
+"""Local journaled stock smoke with CPU or verified CUDA admission."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -15,6 +15,36 @@ from .selected_pack_installer import selected_stock_recipe_candidates
 _MODEL_BASE = Path("C:/AI/models")
 
 
+def _cuda_admission(scheduler: Any, local: dict, current: Any, budget_mib: int) -> Any:
+    """Bind the one physical CUDA device to the scheduler's fresh capacity sample."""
+    from .recipe_gpu_smoke_admission import GpuStockSmokeAdmission
+    from .scheduler import (_gpu_capacity_bytes, _gpu_telemetry_freshness_reason,
+                            _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS)
+
+    plan = local["plan"]
+    rows = local["hardware_evidence"].get("static_inventory", {}).get("accelerators", {}).get("gpus")
+    match = local.get("accelerator_compatibility", {}).get(plan["profile_id"], {})
+    if (type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict
+            or rows[0].get("inventory_index") != 0 or rows[0].get("vendor") != "nvidia"
+            or rows[0].get("backend") != "cuda" or rows[0].get("integrated") is not False
+            or rows[0].get("shared_memory") is not False or match.get("status") != "compatible"
+            or match.get("inventory_index") != 0):
+        raise ValueError("stock_smoke_cuda_inventory_unverified")
+    sample = scheduler._resource_status()
+    identity = sample.get("capacity_gpu_identity")
+    if (sample.get("available") is not True or sample.get("vendor") != "nvidia"
+            or type(sample.get("capacity_gpu_index")) is not int or sample["capacity_gpu_index"] != 0
+            or type(identity) is not str or re.fullmatch(r"[a-f0-9]{64}", identity) is None
+            or type(sample.get("sample_timestamp")) not in (int, float)
+            or not 0 <= time.time() - sample["sample_timestamp"] <= _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS
+            or _gpu_telemetry_freshness_reason(sample) is not None
+            or _gpu_capacity_bytes(sample) is None):
+        raise ValueError("stock_smoke_cuda_sample_unverified")
+    return GpuStockSmokeAdmission(scheduler=scheduler, profile_id=plan["profile_id"],
+        manifest_sha256=plan["manifest_sha256"], gpu_identity=identity,
+        requested_bytes=budget_mib * 1024**2, authority_current=current)
+
+
 def handle_staged_stock_smoke(handler: Any, payload: Any) -> dict:
     from . import http_server as services
     from .operational_mode import load_operational_mode
@@ -28,9 +58,9 @@ def handle_staged_stock_smoke(handler: Any, payload: Any) -> dict:
         return _hold("stock_smoke_local_operator_required", 403)
     required = {"action", "confirm", "run_id", "valid_until", "role", "expected_plan_sha256",
                 "stage_receipt_sha256", "memory_limit_mib"}
-    if (type(payload) is not dict or not required <= set(payload) or set(payload) - required - {"selection_policy"}
+    if (type(payload) is not dict or not required <= set(payload) or set(payload) - required - {"selection_policy", "vram_budget_mib"}
             or payload.get("action") != "smoke_staged_stock_recipe" or payload.get("confirm") is not True
-            or payload.get("role") != "embedding"
+            or payload.get("role") not in ("embedding", "vision")
             or ("selection_policy" in payload and type(payload["selection_policy"]) is not dict)):
         return _hold("stock_smoke_request_invalid", 400)
     run_id = payload["run_id"]
@@ -47,7 +77,9 @@ def handle_staged_stock_smoke(handler: Any, payload: Any) -> dict:
         if (expiry.utcoffset() != timedelta(0) or not now < expiry <= now + timedelta(minutes=15)
                 or any(type(payload[k]) is not str or re.fullmatch(r"[a-f0-9]{64}", payload[k]) is None
                        for k in ("expected_plan_sha256", "stage_receipt_sha256"))
-                or type(payload["memory_limit_mib"]) is not int or not 512 <= payload["memory_limit_mib"] <= 32768):
+                or type(payload["memory_limit_mib"]) is not int or not 512 <= payload["memory_limit_mib"] <= 32768
+                or ("vram_budget_mib" in payload and (type(payload["vram_budget_mib"]) is not int
+                    or not 512 <= payload["vram_budget_mib"] <= 131072))):
             return _hold("stock_smoke_limits_invalid", 400)
         app = services.APP
         if app is None:
@@ -90,14 +122,18 @@ def handle_staged_stock_smoke(handler: Any, payload: Any) -> dict:
             if not current():
                 return _hold("stock_smoke_cancelled")
             policy = payload.get("selection_policy")
-            local = plan_local_qualified_stock_installation(state, "embedding", trusted_public_keys=keys,
+            role = payload["role"]
+            local = plan_local_qualified_stock_installation(state, role, trusted_public_keys=keys,
                 **({"selection_policy": policy} if policy is not None else {}))
             plan = local["plan"]
             ram = local["hardware_evidence"]["static_capabilities"]["installed_physical_ram_bytes"]
-            candidates = [c for c in selected_stock_recipe_candidates("embedding")
+            candidates = [c for c in selected_stock_recipe_candidates(role)
                           if c["source_profile_id"] == plan["profile_id"]]
-            if (plan["plan_sha256"] != payload["expected_plan_sha256"]
-                    or plan["actual_capability"].get("backend") != "cpu" or len(candidates) != 1
+            backend = plan["actual_capability"].get("backend")
+            budget = payload.get("vram_budget_mib")
+            if (plan["plan_sha256"] != payload["expected_plan_sha256"] or len(candidates) != 1
+                    or backend not in ("cpu", "cuda") or (backend == "cpu" and (role != "embedding" or budget is not None))
+                    or (backend == "cuda" and budget is None)
                     or type(ram) is not int or payload["memory_limit_mib"] * 1024**2 > ram):
                 return _hold("stock_smoke_plan_or_resource_invalid", 409)
             threads = candidates[0]["recipe"].get("threads")
@@ -120,14 +156,18 @@ def handle_staged_stock_smoke(handler: Any, payload: Any) -> dict:
                 roots[member.kind].add(path.parent)
             if any(len(root) != 1 for root in roots.values()):
                 return _hold("stock_smoke_roots_invalid", 400)
-            gate = CpuStockSmokeAdmission(scheduler=scheduler, profile_id=plan["profile_id"],
-                manifest_sha256=plan["manifest_sha256"], required_memory_bytes=payload["memory_limit_mib"] * 1024**2,
-                cpu_threads=threads, authority_current=current)
+            cpu_gate = gpu_gate = None
+            if backend == "cpu":
+                cpu_gate = CpuStockSmokeAdmission(scheduler=scheduler, profile_id=plan["profile_id"],
+                    manifest_sha256=plan["manifest_sha256"], required_memory_bytes=payload["memory_limit_mib"] * 1024**2,
+                    cpu_threads=threads, authority_current=current)
+            else:
+                gpu_gate = _cuda_admission(scheduler, local, current, budget)
             dispatched = True
-            result = run_staged_stock_smoke(state, "embedding", expected_plan_sha256=payload["expected_plan_sha256"],
+            result = run_staged_stock_smoke(state, role, expected_plan_sha256=payload["expected_plan_sha256"],
                 stage_receipt_sha256=payload["stage_receipt_sha256"], model_root=next(iter(roots["model"])),
                 runtime_root=next(iter(roots["runtime"])), authority_current=current, smoke_authorized=True,
-                trusted_public_keys=keys, selection_policy=policy, cpu_admission=gate)
+                trusted_public_keys=keys, selection_policy=policy, cpu_admission=cpu_gate, gpu_admission=gpu_gate)
             return {"success": True, **result}
 
         return services._invoke_cancellable_request(services._ACTIVE_DELEGATES, run, {}, connection=handler.connection)

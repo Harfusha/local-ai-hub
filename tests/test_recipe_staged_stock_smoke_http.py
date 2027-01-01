@@ -29,7 +29,7 @@ def test_rejects_nonlocal_unjournaled_and_unapproved_requests():
     handler._journal_finished = True
     assert route.handle_staged_stock_smoke(handler, payload)["status_code"] == 400
     handler._journal_finished = False
-    for override in ({"confirm": False}, {"role": "vision"}, {"memory_limit_mib": True},
+    for override in ({"confirm": False}, {"role": "preprocessing"}, {"memory_limit_mib": True},
                      {"extra": 1}, {"stage_receipt_sha256": "bad"}):
         assert route.handle_staged_stock_smoke(handler, {**payload, **override})["status_code"] == 400
 
@@ -89,3 +89,46 @@ def test_cpu_route_uses_live_scheduler_and_exact_stage(tmp_path, monkeypatch):
     plan["actual_capability"]["backend"] = "cuda"
     assert route.handle_staged_stock_smoke(handler, payload)["status_code"] == 409
     assert len(calls) == 1
+    gpu_gate = object()
+    monkeypatch.setattr(route, "_cuda_admission", lambda sched, local, current, budget:
+        gpu_gate if sched is scheduler and current() and budget == 8192 else None)
+    def gpu_smoke(*args, **kwargs):
+        assert args[1] == "vision" and kwargs["gpu_admission"] is gpu_gate
+        assert kwargs["cpu_admission"] is None
+        return {"status": "native_smoke_passed"}
+    monkeypatch.setattr(recipe_staged_stock_smoke, "run_staged_stock_smoke", gpu_smoke)
+    gpu_request = {**payload, "role": "vision", "vram_budget_mib": 8192}
+    assert route.handle_staged_stock_smoke(handler, gpu_request)["status"] == "native_smoke_passed"
+    assert route.handle_staged_stock_smoke(handler, {**gpu_request, "vram_budget_mib": True})["status_code"] == 400
+
+
+def test_cuda_admission_requires_unique_device_and_fresh_bound_sample():
+    import time
+    from local_ai_hub.recipe_gpu_smoke_admission import GpuStockSmokeAdmission
+
+    sample = {"available": True, "vendor": "nvidia", "capacity_gpu_index": 0,
+              "capacity_gpu_identity": "a" * 64, "sample_timestamp": time.time(),
+              "sample_age_seconds": 0, "vram_total_mb": 16384, "vram_available_mb": 12000}
+    scheduler = SimpleNamespace(_resource_status=lambda: sample)
+    row = {"inventory_index": 0, "vendor": "nvidia", "backend": "cuda",
+           "integrated": False, "shared_memory": False}
+    local = {"plan": {"profile_id": "p", "manifest_sha256": "b" * 64},
+             "hardware_evidence": {"static_inventory": {"accelerators": {"gpus": [row]}}},
+             "accelerator_compatibility": {"p": {"status": "compatible", "inventory_index": 0}}}
+    current = lambda: True
+    gate = route._cuda_admission(scheduler, local, current, 8192)
+    assert isinstance(gate, GpuStockSmokeAdmission)
+    assert gate.gpu_identity == "a" * 64 and gate.requested_bytes == 8192 * 1024**2
+    for key, bad in (("telemetry_stale", True), ("capacity_gpu_identity", None),
+                     ("capacity_gpu_index", 1), ("vendor", "amd"), ("available", False)):
+        prior = sample.get(key)
+        sample[key] = bad
+        with pytest.raises(ValueError):
+            route._cuda_admission(scheduler, local, current, 8192)
+        if prior is None:
+            del sample[key]
+        else:
+            sample[key] = prior
+    local["hardware_evidence"]["static_inventory"]["accelerators"]["gpus"].append(row)
+    with pytest.raises(ValueError, match="inventory_unverified"):
+        route._cuda_admission(scheduler, local, current, 8192)

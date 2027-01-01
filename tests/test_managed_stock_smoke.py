@@ -180,10 +180,13 @@ def test_llama_server_factory_builds_nomic_cpu_and_cuda_from_profile_settings(pr
         "profile_id": profile_id,
         "model": "nomic-embed-text-v2-moe-q5_k_m",
         "route_settings": route,
-        "execution": {"native_args": ["--offline", "--no-cache-prompt", "--no-context-shift"]},
-        "runtime": {"executable_sha256": executable_sha},
+        "execution": {"native_args": ["--offline", "--no-cache-prompt", "--no-context-shift"],
+                      **({"native_device": "CUDA0", "process_local_env": {"KMP_BLOCKTIME": "0"}} if cuda else {})},
+        "runtime": {"executable_sha256": executable_sha,
+                    **({"accelerator": "cuda", "device": "cuda:0"} if cuda else {})},
     }
-    factory = smoke.SelectedStockLlamaServerCommandFactory(lambda _exe: _server_flags())
+    factory = smoke.SelectedStockLlamaServerCommandFactory(
+        lambda _exe: _server_flags() | frozenset({"--device"}), device_probe=lambda *_: "CUDA0: GPU")
 
     invocation = factory(profile, {"model:nomic.gguf": model_path}, executable, 12401,
                          f"{profile['model']}@sha256:{'a' * 64}")

@@ -364,9 +364,8 @@ class SelectedStockLlamaServerCommandFactory:
                 raise ManagedStockSmokeError("managed_stock_smoke_projector_missing")
             _append_flag(argv, supported, "--mmproj", projector)
 
-        if profile_id == "qwen-vision-nvfp4-b13584-cuda":
-            # The staged smoke must bind the same single CUDA device as the
-            # pinned vision recipe. A detected GPU alone is insufficient.
+        if profile_id in {"qwen-vision-nvfp4-b13584-cuda", "nomic-cuda-batch64-t2"}:
+            # Bind the native process to the only enumerated CUDA device.
             devices = self.device_probe(executable, {})
             cuda_rows = []
             if type(devices) is str and len(devices) <= 1_000_000:
@@ -376,12 +375,14 @@ class SelectedStockLlamaServerCommandFactory:
                         cuda_rows.append((match[1].upper(), match[2].strip()))
             if (runtime.get("accelerator") != "cuda" or runtime.get("device") != "cuda:0"
                     or execution.get("native_device") != "CUDA0" or route.get("gpu_layers") != 99
-                    or route.get("reasoning") != "off" or len(cuda_rows) != 1
-                    or cuda_rows[0][0] != "CUDA0" or not cuda_rows[0][1]
-                    or type(route.get("image_min_tokens")) is not int
-                    or route["image_min_tokens"] <= 0):
+                    or len(cuda_rows) != 1 or cuda_rows[0][0] != "CUDA0" or not cuda_rows[0][1]):
                 raise ManagedStockSmokeError("managed_stock_smoke_cuda_device_unverified")
             _append_flag(argv, supported, "--device", "CUDA0")
+
+        if profile_id == "qwen-vision-nvfp4-b13584-cuda":
+            if (route.get("reasoning") != "off" or type(route.get("image_min_tokens")) is not int
+                    or route["image_min_tokens"] <= 0):
+                raise ManagedStockSmokeError("managed_stock_smoke_vision_profile_invalid")
             _append_flag(argv, supported, "--image-min-tokens", route["image_min_tokens"])
             _append_flag(argv, supported, "--reasoning", "off")
 
@@ -392,6 +393,10 @@ class SelectedStockLlamaServerCommandFactory:
             _append_flag(argv, supported, "--reasoning", "off")
 
         environment: tuple[tuple[str, str], ...] = ()
+        if profile_id == "nomic-cuda-batch64-t2":
+            if execution.get("process_local_env") != {"KMP_BLOCKTIME": "0"}:
+                raise ManagedStockSmokeError("managed_stock_smoke_cuda_environment_invalid")
+            environment = (("KMP_BLOCKTIME", "0"),)
         if profile_id in {"gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384"}:
             expected_env = {
                 "GGML_OPENVINO_DEVICE": "GPU",
@@ -537,8 +542,10 @@ class NativeStockPackSmoke:
         process_env = {}
         if invocation.environment:
             expected = profile.get("execution", {}).get("process_local_env")
-            if (profile.get("profile_id") not in {"gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384"}
-                    or not isinstance(expected, dict) or dict(invocation.environment) != expected):
+            if (profile.get("profile_id") not in {"gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384",
+                                                   "nomic-cuda-batch64-t2"}
+                    or not isinstance(expected, dict) or dict(invocation.environment) != expected
+                    or (profile.get("profile_id") == "nomic-cuda-batch64-t2" and expected != {"KMP_BLOCKTIME": "0"})):
                 raise ManagedStockSmokeError("managed_stock_smoke_environment_invalid")
             child_env = os.environ.copy()
             child_env.pop("GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY", None)

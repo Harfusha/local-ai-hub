@@ -15,6 +15,10 @@ def test_desktop_smoke_request_is_explicit_and_bound():
     assert payload["selection_policy"] == args["selection_policy"]
     assert re.fullmatch(r"[a-f0-9]{32}", payload["run_id"])
     assert prepare_request(**args)["run_id"] != payload["run_id"]
+    vision = prepare_request(**args, role="vision", vram_budget_mib=8192)
+    assert vision["role"] == "vision" and vision["vram_budget_mib"] == 8192
+    with pytest.raises(ValueError):
+        prepare_request(**args, role="vision")
     for override in ({"confirmed": False}, {"plan_sha256": "bad"}, {"memory_limit_mib": True},
                      {"memory_limit_mib": 511}, {"selection_policy": []}):
         with pytest.raises(ValueError):
