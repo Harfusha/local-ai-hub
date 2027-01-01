@@ -636,10 +636,48 @@ def _standalone_candidate_coverage(
     return {"status": "verified", "source_count": original["count"], "candidate_count": valid_count}
 
 
+def _require_original_payloads(old: sqlite3.Connection, new: sqlite3.Connection,
+                               originals: Mapping[tuple[str, str], bytes | str],
+                               indexed: Mapping[tuple[str, str], bytes | str],
+                               roots: dict[str, Path]) -> None:
+    """Bind the untrimmed submissions separately from the rendered chunk inputs."""
+    from local_ai_hub.nomic_shadow_finalizer import _root_digest
+
+    sql = """SELECT workspace,path,root_path_sha256,source_id,generation,
+                    raw_content_sha256,indexed_input_sha256,raw_content,title,metadata_json,
+                    content_bytes,updated_at_ns
+               FROM rag_original_sources ORDER BY workspace,path"""
+    try:
+        # Validate both retained copies. Matching metadata alone cannot detect
+        # a stale raw body or a candidate whose title has changed.
+        seen = set()
+        for before, after in zip_longest(old.execute(sql), new.execute(sql)):
+            if (before is None or after is None or before != after
+                    or any(type(a) is not type(b) for a, b in zip(before, after))):
+                raise ValueError("Nomic original source payload or roster differs")
+            key = (before[0], before[1])
+            raw = originals.get(key)
+            if type(raw) is bytes:
+                raw = raw.decode("utf-8")
+            rendered = indexed.get(key)
+            if (key in seen or type(raw) is not str or raw != before[7]
+                    or hashlib.sha256(raw.encode("utf-8")).hexdigest() != before[5]
+                    or type(rendered) is not str
+                    or hashlib.sha256(rendered.encode("utf-8")).hexdigest() != before[6]
+                    or roots and (key[0] not in roots or _root_digest(roots[key[0]]) != before[2])):
+                raise ValueError("Nomic original source or indexed input differs")
+            seen.add(key)
+        if len(seen) != len(originals) or seen != set(originals):
+            raise ValueError("Nomic standalone source roster differs")
+    except sqlite3.Error as exc:
+        raise ValueError("Nomic original source evidence unreadable") from exc
+
+
 def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
                         legacy_fingerprint: str, candidate_fingerprint: str,
                         space: str, document_route: Callable[[str], dict[str, Any] | None],
                         source_snapshot: Mapping[tuple[str, str], bytes | str] | None = None,
+                        standalone_snapshot: Mapping[tuple[str, str], bytes | str] | None = None,
                         candidate_config: dict[str, Any] | None = None,
                         workspace_roots: Mapping[str, str] | None = None,
                         scan_full_projects: bool = False) -> dict[str, Any]:
@@ -796,8 +834,16 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
         if workspace_roots is None or candidate_config is None:
             raise ValueError("Nomic full scan requires trusted workspace roots and config")
         scanned = _verify_full_project_scan(new, candidate_config, verified_roots)
-    standalone_inventory = _standalone_source_inventory(old, source_snapshot)
-    standalone_coverage = _standalone_candidate_coverage(old, new, source_snapshot)
+    # source_snapshot stores the indexed string for standalone documents.
+    # Only an independent raw snapshot can establish the original submission.
+    if standalone_snapshot is not None:
+        if not isinstance(standalone_snapshot, Mapping) or not isinstance(source_snapshot, Mapping):
+            raise ValueError("Nomic standalone verification needs raw and indexed source snapshots")
+        _require_original_payloads(old, new, standalone_snapshot, source_snapshot, verified_roots)
+    standalone_inventory = _standalone_source_inventory(old, standalone_snapshot)
+    standalone_coverage = _standalone_candidate_coverage(old, new, standalone_snapshot)
+    if standalone_snapshot is not None and standalone_coverage["status"] not in ("verified", "verified_zero"):
+        raise ValueError("Nomic standalone source coverage differs")
     return {"coverage_verified": True, "lexical_rows_verified": lexical,
             "full_scan_project_files": scanned,
             "source_chunks_verified": source_snapshot is not None,
@@ -814,6 +860,7 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
 def verify_nomic_shadow_coverage(
     legacy_config: dict[str, Any], candidate_config: dict[str, Any], *,
     source_snapshot: Mapping[tuple[str, str], bytes | str] | None = None,
+    standalone_snapshot: Mapping[tuple[str, str], bytes | str] | None = None,
     workspace_roots: Mapping[str, str] | None = None,
     scan_full_projects: bool = False,
 ) -> dict[str, Any]:
@@ -861,6 +908,7 @@ def verify_nomic_shadow_coverage(
             old, new, legacy_fingerprint=legacy_fingerprint,
             candidate_fingerprint=candidate_fingerprint, space=space,
             document_route=qualified_document_route, source_snapshot=source_snapshot,
+            standalone_snapshot=standalone_snapshot,
             candidate_config=candidate_config, workspace_roots=workspace_roots,
             scan_full_projects=scan_full_projects,
         )

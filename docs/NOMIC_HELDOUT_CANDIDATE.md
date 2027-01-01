@@ -396,6 +396,16 @@ chunks in order. Missing, changed or extra sources and incompatible chunks
 fail the check. Without the mapping, `source_chunks_verified` remains false.
 A match establishes a possible partition, without measuring tokenizer fit.
 
+For standalone receipt verification also pass `standalone_snapshot=`. This
+second mapping contains **only** standalone keys and preserves the exact
+original UTF-8 bytes or string, including leading and trailing whitespace.
+For example, the original body `" note "` can produce the indexed string
+`"Title: example\nContent:\nnote"`. Keep both representations. The verifier
+checks the submitted bodies, stored copies, receipt IDs, indexed inputs and
+candidate map together. Supply `workspace_roots=` to bind those receipts to
+trusted directories. With only the indexed strings, chunk replay can succeed
+while the original submissions remain unverified.
+
 Matching database records cannot establish that the source files are current
 or that a particular vector came from the stored text. Verify the live source
 inventory and independently reviewed retrieval results before cutover. Keep
