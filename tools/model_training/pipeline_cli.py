@@ -369,7 +369,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise PermissionError("--confirm-local-import is required")
             result = _import_legacy_retrieval(state_dir)
         else:
-            store = _store(state_dir, read_only=True) if args.command == "record-impact" else _store(state_dir)
+            read_only = (args.command == "record-impact" or
+                         (args.command == "teacher-backfill" and args.confirm_plan is None))
+            store = _store(state_dir, read_only=read_only)
         if args.command == "import-legacy-retrieval":
             pass
         elif args.command == "summary":
