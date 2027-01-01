@@ -1,10 +1,11 @@
-"""Read-only, source-level identity checks for the Nomic vocab preflight.
+"""Snapshot and retained file checks for the Nomic vocab preflight.
 
-No native imports or model execution. A successful snapshot is not a retained
-file lease, ABI check, or permission to load the model.
+No inference library imports or model execution. File identity alone does
+not verify the ABI, runtime placement or permission to run the carrier.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 import hashlib
 import json
@@ -62,13 +63,38 @@ def _absolute(path):
     return path
 
 
-def _file(path, size, sha, *, capture=False):
+@contextmanager
+def _retained_reader(path):
+    """Keep the exact file hashed open for shared reads only on Windows."""
+    import _winapi
+    import msvcrt
+
+    # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT.
+    handle = _winapi.CreateFile(str(path), 0x80000000, 1, 0, 3, 0x00200000, 0)
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
+    try:
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            stamp = _stamp(os.fstat(fd))
+            yield stream
+            _require(_stamp(os.fstat(fd)) == stamp == _stamp(_ordinary(path)),
+                     "retained file identity changed")
+    finally:
+        os.close(fd)
+
+
+def _file(path, size, sha, *, capture=False, retained=None):
     path = _absolute(path)
     before = _ordinary(path)
     _require(before.st_size == size, "file size mismatch")
     h = hashlib.sha256()
     data = bytearray() if capture else None
-    with path.open("rb") as stream:
+    reader = (path.open("rb") if retained is None
+              else nullcontext(retained.enter_context(_retained_reader(path))))
+    with reader as stream:
         _require(_stamp(os.fstat(stream.fileno())) == _stamp(before), "file changed on open")
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             h.update(chunk)
@@ -98,8 +124,25 @@ def verify_runtime_identity(*, model_path, manifest_path, runtime_root, pins=PRO
     """Hash explicit ordinary paths against pinned manifest and core identities.
 
     Inject pins only for isolated tests. No DLL imports, model loading or writes.
-    Files may change after return; a future loader needs its own retained fence.
+    Files may change after return. Use retain_runtime_identity during use.
     """
+    return _verify(model_path, manifest_path, runtime_root, pins, retained=None)
+
+
+@contextmanager
+def retain_runtime_identity(*, model_path, manifest_path, runtime_root, pins=PRODUCTION_PINS):
+    """Deny ordinary writes and deletion on each verified input during use.
+
+    Only trust a successful scope exit. Recheck the directory on exit because
+    open file handles cannot prevent additions. This is not a directory lock
+    or a substitute for isolated DLL resolution or resource admission.
+    """
+    _require(os.name == "nt", "Windows file sharing required")
+    with ExitStack() as retained:
+        yield _verify(model_path, manifest_path, runtime_root, pins, retained)
+
+
+def _verify(model_path, manifest_path, runtime_root, pins, retained):
     model = _absolute(model_path)
     manifest = _absolute(manifest_path)
     root = _absolute(runtime_root)
@@ -107,7 +150,7 @@ def verify_runtime_identity(*, model_path, manifest_path, runtime_root, pins=PRO
     _require(model.name == pins.model_name, "model name mismatch")
     mst = _ordinary(manifest)
     _require(0 < mst.st_size <= 1024 * 1024, "manifest size out of bounds")
-    raw = _file(manifest, mst.st_size, pins.manifest_sha256, capture=True)
+    raw = _file(manifest, mst.st_size, pins.manifest_sha256, capture=True, retained=retained)
     data = _strict_json(raw)
     _require(type(data) is dict and type(data.get("root")) is str
              and Path(data["root"]) == root and type(data.get("files")) is list
@@ -142,14 +185,17 @@ def verify_runtime_identity(*, model_path, manifest_path, runtime_root, pins=PRO
 
     check_roster()
     for row in rows.values():
-        _file(root / row["name"], row["bytes"], row["sha256"])
-    _file(model, pins.model_bytes, pins.model_sha256)
+        _file(root / row["name"], row["bytes"], row["sha256"], retained=retained)
+    _file(model, pins.model_bytes, pins.model_sha256, retained=retained)
     check_roster()
+    if retained is not None:
+        retained.callback(check_roster)
     return {
         "model_sha256": pins.model_sha256,
         "manifest_sha256": pins.manifest_sha256,
         "engine_sha256": pins.engine_sha256,
         "runtime_files_verified": len(rows),
         "core_files_verified": len(pins.core),
-        "snapshot_only": True,
+        "snapshot_only": retained is None,
+        **({"files_retained": len(rows) + 2} if retained is not None else {}),
     }

@@ -138,8 +138,13 @@ The bundled helper lacks the required device and allocation restrictions.
 The separate `tools/nomic_vocab_only_safe.cpp` source requests vocabulary only,
 an empty device list and no tensor allocation. Before execution, verify the
 compiler, ABI, model, full runtime manifest and DLL identities, and confirm
-resource admission. The file checks in `tools.nomic_vocab_runtime_identity`
-describe a snapshot. Keep the files protected against changes during use.
+resource admission. In `tools.nomic_vocab_runtime_identity`, the function
+`verify_runtime_identity` provides a snapshot. On Windows, use
+`retain_runtime_identity` as a context manager to keep the verified model,
+manifest and runtime files open for shared reads only. Accept results only
+after successful exit. The exit check detects extra files still present in
+the directory. It cannot prevent temporary additions. Use an isolated DLL
+search path for the carrier.
 
 Counts from the helper are positional. `project_count_output` accepts exactly
 80 counts against the pinned row order, including each input's ID, role,
