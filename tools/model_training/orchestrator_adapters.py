@@ -334,7 +334,12 @@ def register_nomic_contrastive_trainer(
         if not isinstance(dataset_value, str) or not dataset_value.strip():
             raise ValueError("Nomic job recipe needs a private local dataset_path")
         dataset_path = _validate_nomic_dataset(dataset_value, manifest)
-        options = {"epoch_callback": epoch_control(job)} if native else {}
+        options = {}
+        if native:
+            options["epoch_callback"] = epoch_control(job)
+            saved = job.get("checkpoint") or {}
+            if saved.get("checkpoint_path"):
+                options["resume_checkpoint"] = Path(saved["checkpoint_path"])
         receipt = train(manifest_path, dataset_path=dataset_path, allow_model_download=False, **options)
         if not isinstance(receipt, Mapping) or receipt.get("task_type") != NOMIC_TRAINING_TASK:
             raise ValueError("trainer did not return an embedding_nomic_contrastive receipt")

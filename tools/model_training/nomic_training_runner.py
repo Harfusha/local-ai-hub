@@ -199,10 +199,10 @@ def _evaluate_triplets(model: Any, rows: list[dict[str, Any]], dimensions: list[
     return results
 
 
-def _tree_fingerprint(root: Path) -> tuple[str, int]:
+def _tree_fingerprint(root: Path, *, exclude: str | None = None) -> tuple[str, int]:
     outer = hashlib.sha256()
     file_count = 0
-    for path in sorted(item for item in root.rglob("*") if item.is_file()):
+    for path in sorted(item for item in root.rglob("*") if item.is_file() and item.relative_to(root).as_posix() != exclude):
         rel = path.relative_to(root).as_posix().encode("utf-8")
         file_digest = _digest(path)
         outer.update(len(rel).to_bytes(4, "big"))
@@ -214,7 +214,27 @@ def _tree_fingerprint(root: Path) -> tuple[str, int]:
     return outer.hexdigest(), file_count
 
 
-def _epoch_save_callback(callback: Callable[[Path, int], None], base: type) -> Any:
+_CHECKPOINT_DIGEST = "checkpoint.sha256"
+
+
+def _checkpoint_digest(path: Path) -> str:
+    if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+        raise ValueError("linked Nomic checkpoints are not allowed")
+    for item in path.rglob("*"):
+        if item.is_symlink() or (hasattr(item, "is_junction") and item.is_junction()):
+            raise ValueError("linked Nomic checkpoint entries are not allowed")
+    return _tree_fingerprint(path, exclude=_CHECKPOINT_DIGEST)[0]
+
+
+def _verify_checkpoint(path: Path) -> None:
+    marker = path / _CHECKPOINT_DIGEST
+    if (marker.is_symlink() or (hasattr(marker, "is_junction") and marker.is_junction())
+            or not marker.is_file() or marker.stat().st_size > 65
+            or marker.read_text(encoding="ascii").strip() != _checkpoint_digest(path)):
+        raise ValueError("Nomic checkpoint fingerprint mismatch")
+
+
+def _epoch_save_callback(callback: Callable[[Path, int], None] | None, base: type) -> Any:
     """Bridge the trainer's completed checkpoint saves to the shared job."""
     class EpochSaveCallback(base):
         def on_save(self, args, state, control, **kwargs):
@@ -227,7 +247,11 @@ def _epoch_save_callback(callback: Callable[[Path, int], None], base: type) -> A
             path = Path(args.output_dir) / f"checkpoint-{step}"
             if not path.is_dir() or path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
                 raise ValueError("Nomic checkpoint directory is missing or linked")
-            callback(path, int(epoch))
+            digest = _checkpoint_digest(path)
+            with (path / _CHECKPOINT_DIGEST).open("x", encoding="ascii") as marker:
+                marker.write(digest)
+            if callback is not None:
+                callback(path, int(epoch))
             return control
 
     return EpochSaveCallback()
@@ -258,7 +282,8 @@ def make_local_nomic_trainer(
 
     def train(run_manifest_path: str | Path, *, dataset_path: str | Path,
               allow_model_download: bool = False,
-              epoch_callback: Callable[[Path, int], None] | None = None) -> Mapping[str, Any]:
+              epoch_callback: Callable[[Path, int], None] | None = None,
+              resume_checkpoint: Path | None = None) -> Mapping[str, Any]:
         if allow_model_download is not False:
             raise ValueError("Nomic trainer refuses all model downloads")
 
@@ -337,6 +362,12 @@ def make_local_nomic_trainer(
         checkpoints = sorted(path for path in partial_dir.glob("checkpoint-*") if path.is_dir())
         if any(path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()) for path in checkpoints):
             raise ValueError("linked Nomic checkpoints are not allowed")
+        for path in checkpoints:
+            _verify_checkpoint(path)
+        if resume_checkpoint is not None:
+            latest = max(checkpoints, key=lambda path: int(path.name.removeprefix("checkpoint-")), default=None)
+            if latest is None or resume_checkpoint.resolve() != latest.resolve():
+                raise ValueError("recorded Nomic checkpoint does not match latest checkpoint")
 
         model = SentenceTransformer(str(model_path), revision=revision, trust_remote_code=True,
                                     local_files_only=True, device=device, truncate_dim=768)
@@ -369,10 +400,8 @@ def make_local_nomic_trainer(
             dataloader_num_workers=0,
             remove_unused_columns=False,
         )
-        callbacks = []
-        if epoch_callback is not None:
-            from transformers import TrainerCallback
-            callbacks.append(_epoch_save_callback(epoch_callback, TrainerCallback))
+        from transformers import TrainerCallback
+        callbacks = [_epoch_save_callback(epoch_callback, TrainerCallback)]
         trainer = SentenceTransformerTrainer(
             callbacks=callbacks,
             model=model,
