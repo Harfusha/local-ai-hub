@@ -1234,7 +1234,8 @@ impl Desktop {
                             if let (Some(id), Some(revision), Some(state)) = (
                                 item["job_id"].as_str(), item["revision"].as_u64(), item["state"].as_str(),
                             ) {
-                                if ui.button(format!("{id} · {state} · {revision}")).clicked() {
+                                let pending = item["control_request"].as_str().unwrap_or("none");
+                                if ui.button(format!("{id} · {state} · {revision} · request={pending}")).clicked() {
                                     job_id = id.to_owned();
                                     job_revision = revision;
                                     job_confirm = false;

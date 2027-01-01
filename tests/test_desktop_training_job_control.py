@@ -7,7 +7,14 @@ from tools.desktop_dispatch import dispatch
 def test_training_job_list_is_bounded_and_excludes_private_data(tmp_path):
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
     store.save_job("job-one", {"private": "recipe"}, "a" * 64, "queued")
-    assert store.list_training_jobs() == [{"job_id": "job-one", "state": "queued", "revision": 1}]
+    assert store.list_training_jobs() == [
+        {"job_id": "job-one", "state": "queued", "revision": 1, "control_request": None}
+    ]
+    store.save_job("job-one", {"private": "recipe"}, "a" * 64, "running", expected_revision=1)
+    store.request_job_control("job-one", "pause", expected_revision=2)
+    assert store.list_training_jobs() == [
+        {"job_id": "job-one", "state": "running", "revision": 3, "control_request": "pause"}
+    ]
     with pytest.raises(ValueError):
         store.list_training_jobs(limit=True)
 

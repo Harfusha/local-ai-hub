@@ -272,7 +272,8 @@ class HttpGetMixin:
         if callable(job_reader):
             try:
                 job_items = [
-                    {key: row.get(key) for key in ("job_id", "state", "revision")}
+                    {**{key: row.get(key) for key in ("job_id", "state", "revision")},
+                     "control_request": row.get("control_request") if row.get("control_request") in ("pause", "cancel") else None}
                     for row in job_reader(limit=25) if isinstance(row, dict)
                     and isinstance(row.get("job_id"), str)
                     and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", row["job_id"])
