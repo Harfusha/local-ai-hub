@@ -4,13 +4,33 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub.teacher_active_selection import select_teacher_candidates
+from local_ai_hub.teacher_active_selection import _language_sampling_hint, select_teacher_candidates
 from local_ai_hub.training_teacher_service import schedule_teacher_next_batch
 
 
 def row(key, created, **sample):
     return {"queue_id": key * 32, "record_id": key, "task": "decision",
             "created_at": created, "sample": sample}
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    ({"query": "Jak se při změně rozhoduje, který zdroj je dostupný?"}, "cs"),
+    ({"query": "How is the source selected and what is available?"}, "en"),
+    ({"source": "How is the source selected and what is available?"}, "other"),
+    ({"text": "```how is the source selected and what is available?```"}, "other"),
+    ({"query": "the is and jak se při změně"}, "other"),
+    ({"query": "x"}, "other"),
+])
+def test_language_sampling_hints_are_conservative(source, expected):
+    assert _language_sampling_hint(source) == expected
+
+
+def test_language_sampling_hint_is_not_a_label():
+    rows = [row("a", 1), row("b", 2, input={"query": "Jak se při změně vybírá zdroj?"})]
+    selected = select_teacher_candidates(rows, limit=2, now=10)
+    assert selected[1]["signals"] == ["language_sampling_hint_cs"]
+    assert set(selected[1]) == {"queue_id", "selection", "signals"}
+    assert "Jak se" not in repr(selected)
 
 
 def test_selection_limits_correlated_groups_without_exposing_identity():

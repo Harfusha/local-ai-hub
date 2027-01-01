@@ -3,6 +3,26 @@ from __future__ import annotations
 
 from collections import Counter
 import math
+import re
+
+
+def _language_sampling_hint(source):
+    """Conservative sampling hint only. Never a training label or persisted metadata."""
+    if not isinstance(source, dict):
+        return "other"
+    # Source files and code context are deliberately excluded.
+    text = " ".join(source[key][:4096] for key in ("query", "text")
+                    if isinstance(source.get(key), str))
+    text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
+    words = set(re.findall(r"[^\W\d_]+", text.casefold()))
+    cs = len(words & {"jak", "nebo", "pro", "při", "který", "která", "jsou", "je", "se", "že", "když"})
+    en = len(words & {"the", "and", "for", "with", "from", "this", "that", "is", "are", "how", "what"})
+    if cs >= 2 and en < 3 and any(char in text.casefold() for char in "čřěůšž"):
+        return "cs"
+    if en >= 3 and cs < 2 and not any(char in text.casefold() for char in "čřěůšž"):
+        return "en"
+    return "other"
+
 
 
 def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> list[dict]:
@@ -84,6 +104,10 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
         if type(language) is not str or not 1 <= len(language) <= 32 or not language.strip():
             raise ValueError("invalid queue language metadata")
         language = language.strip().casefold()
+        if language == "unknown":
+            language = _language_sampling_hint(source)
+            if language != "other":
+                reasons.append("language_sampling_hint_" + language)
         language = language if language in ("cs", "en") else "other"
         # A prediction is a sampling hint, never a gold label.
         hint = result.get("suggestion")
