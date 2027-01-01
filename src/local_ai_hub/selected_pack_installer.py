@@ -97,7 +97,7 @@ def _normalize_capability(raw: Mapping[str, Any]) -> dict[str, Any]:
     driver = lowered["driver_min_major"]
     revision = lowered["runtime_revision"]
     if (platform not in {"windows", "linux", "macos"} or architecture not in {"x86_64", "aarch64"}
-            or backend not in {"cpu", "cuda", "openvino"} or not vendor or not family
+            or backend not in {"cpu", "cuda", "openvino", "rocm", "metal"} or not vendor or not family
             or (driver is not None and (type(driver) is not int or not 1 <= driver <= 999))
             or type(revision) is not str or not re.fullmatch(r"[0-9a-f]{40}", revision)):
         raise PortablePackError("portable_capability_invalid")
@@ -105,6 +105,9 @@ def _normalize_capability(raw: Mapping[str, Any]) -> dict[str, Any]:
         raise PortablePackError("portable_cuda_driver_floor_required")
     if backend == "cpu" and (vendor != "cpu" or driver is not None):
         raise PortablePackError("portable_cpu_capability_invalid")
+    if backend in {"rocm", "metal"} and (
+            vendor != {"rocm": "amd", "metal": "apple"}[backend] or driver is not None):
+        raise PortablePackError("portable_accelerator_capability_invalid")
     return {"platform": platform, "architecture": architecture, "backend": backend,
             "vendor": vendor, "family": family, "driver_min_major": driver,
             "runtime_revision": revision}
@@ -127,7 +130,10 @@ def _normalize_actual_capability(raw: Mapping[str, Any]) -> dict[str, Any]:
     vendor = str(lowered["vendor"]).strip().casefold()
     family = str(lowered["family"]).strip().casefold()
     if (platform not in {"windows", "linux", "macos"} or architecture not in {"x86_64", "aarch64"}
-            or backend not in {"cpu", "cuda", "openvino"} or not vendor or not family):
+            or backend not in {"cpu", "cuda", "openvino", "rocm", "metal"} or not vendor or not family):
+        raise PortablePackError("portable_actual_capability_invalid")
+    if backend in {"rocm", "metal"} and (
+            vendor != {"rocm": "amd", "metal": "apple"}[backend] or driver is not None):
         raise PortablePackError("portable_actual_capability_invalid")
     return {"platform": platform, "architecture": architecture,
             "backend": backend, "vendor": vendor, "family": family,
@@ -199,6 +205,12 @@ def normalize_host_capability(profile_id: str, hardware: Mapping[str, Any]) -> d
             raise PortablePackError("portable_openvino_capability_unavailable")
         return {"platform": platform, "architecture": architecture, "backend": "openvino",
                 "vendor": "intel", "family": "integrated", "driver_major": None}
+    if target["backend"] in {"rocm", "metal"}:
+        from .recipe_accelerator_inventory import match_portable_capability
+        if match_portable_capability(target, hardware)["status"] != "compatible":
+            raise PortablePackError("portable_accelerator_capability_unavailable")
+        return {"platform": platform, "architecture": architecture, "backend": target["backend"],
+                "vendor": target["vendor"], "family": target["family"], "driver_major": None}
     gpus = hardware.get("gpus")
     if type(gpus) is not list:
         raise PortablePackError("portable_actual_capability_invalid")

@@ -243,6 +243,30 @@ def test_qwen9b_vision_pack_keeps_exact_pair_and_managed_route():
     assert b'"external_distribution_allowed":false' in manifest
 
 
+@pytest.mark.parametrize(("backend", "vendor", "platform", "arch", "family"), [
+    ("rocm", "amd", "linux", "x86_64", "gfx1100"),
+    ("metal", "apple", "macos", "aarch64", "apple-m3"),
+])
+def test_portable_accelerator_uses_declared_inventory_without_runtime_claim(
+        monkeypatch, backend, vendor, platform, arch, family):
+    target = {"platform": platform, "architecture": arch, "backend": backend, "vendor": vendor,
+              "family": family, "driver_min_major": None, "runtime_revision": "a" * 40}
+    assert install._normalize_capability(target) == target
+    monkeypatch.setattr(install, "portable_capability_for_profile", lambda _: target)
+    hardware = {"platform": platform, "arch": arch,
+                "gpus": [{"backend": backend, "vendor": vendor, "family": family}]}
+    actual = install.normalize_host_capability("synthetic", hardware)
+    assert install._capability_matches(target, actual)
+    assert install._normalize_actual_capability(actual) == actual
+    hardware["gpus"][0]["family"] = "different"
+    with pytest.raises(install.PortablePackError, match="accelerator_capability_unavailable"):
+        install.normalize_host_capability("synthetic", hardware)
+    with pytest.raises(install.PortablePackError, match="accelerator_capability_invalid"):
+        install._normalize_capability({**target, "vendor": "unknown"})
+    with pytest.raises(install.PortablePackError, match="actual_capability_invalid"):
+        install._normalize_actual_capability({**actual, "driver_major": 123})
+
+
 @pytest.mark.parametrize("compute_cap", [11, 13, 99, float("nan"), float("inf"), "12", None])
 def test_normalized_host_capability_never_guesses_future_cuda_family(compute_cap):
     hardware = {"platform": "win32", "arch": "AMD64", "gpus": [
