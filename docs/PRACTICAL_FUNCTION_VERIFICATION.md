@@ -9294,6 +9294,22 @@ exclusions, deleted files, unverified paths and reindexing. The graph,
 pagination and archive suite passed 71 tests. A further 10 focused MCP and
 T10 checks passed. These checks do not establish installed runtime behavior.
 
+### Symbol freshness through MCP pagination
+
+Two connected `code_index` lookups (`req_e7391e02d09b` and
+`req_fdf56032c978`) returned a stale warning with zero checked paths.
+A temporary three-file Python index reproduced the discrepancy with a
+one-symbol page. Before the fix, the MCP projection replaced a known stale
+path with `not_checked`. The updated projection retains that path, the
+observed verification method and a checked count of one. A global stale
+warning survives when the affected symbol falls outside the visible page.
+Only explicit observations for visible files contribute to the page counts.
+
+`tests/unit/test_mcp_symbol_stale_prefix.py` exercises the registered MCP
+tool with a temporary index and a simulated HTTP response. The serialized
+response fits the requested 1,800-token budget and keeps the continuation
+offset. This verifies the checkout projection only.
+
 ### Reference pagination follow-up
 
 GET and POST /api/code/find_referencing_symbols accept limit (default 100, range 1–200) and offset (default 0, nonnegative). Use next_offset when present and keep offset + limit at most 2048. Reduce the last page size to fit the window. If window_exhausted is true, narrow the request by reference file. Pages describe the current index and do not pin a generation across requests.

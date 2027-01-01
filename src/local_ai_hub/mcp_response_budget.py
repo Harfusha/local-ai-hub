@@ -554,6 +554,58 @@ def _context_delta_budget_error(value: Any, requested: int, reuse_key: str) -> d
     return services_module.budget_response(result, max_tokens=requested, profile="compact", reuse_key=reuse_key,
                            protected_keys=tuple(result), token_metadata=services_module.efficiency_metadata())
 
+def _symbol_page_freshness(raw: dict[str, Any], paths: list[str]) -> dict[str, Any]:
+    """Project explicit per-path observations onto the visible, deduplicated prefix."""
+    source = raw.get("freshness")
+    projected: dict[str, Any] = {
+        "status": "not_checked", "scope": "returned_symbol_candidates",
+        "checked_paths": 0, "stale_paths": [], "unknown_paths": paths[:64], "complete": False,
+    }
+    if not isinstance(source, dict) or source.get("scope") != "returned_symbol_candidates":
+        return projected
+
+    def observed(field: str) -> set[str]:
+        values = source.get(field)
+        return {p for p in values if isinstance(p, str)} if isinstance(values, list) else set()
+
+    if "verified_paths" in source:
+        projected["verified_paths"] = []
+    stale = observed("stale_paths")
+    current = observed("verified_paths") - stale - observed("unknown_paths")
+    verification = source.get("verification")
+    checked = source.get("checked_paths")
+    source_status = source.get("status")
+    if (source_status not in ("stale_candidates", "verified_current_candidates",
+                              "stat_current_candidates", "verification_incomplete")
+            or verification not in ("content_hash", "mtime_ns_and_size")
+            or (source_status == "stat_current_candidates" and verification != "mtime_ns_and_size")
+            or (source_status == "verified_current_candidates" and verification != "content_hash")
+            or type(checked) is not int or checked < len(stale | current)):
+        current.clear()
+    stale_paths = [p for p in paths if p in stale]
+    verified_paths = [p for p in paths if p in current]
+    unknown_paths = [p for p in paths if p not in current and p not in stale]
+    if not stale_paths and not verified_paths:
+        return projected
+    if stale_paths:
+        status = "stale_candidates"
+    elif (unknown_paths or raw.get("stale") is True
+          or source_status in ("stale_candidates", "verification_incomplete")):
+        status = "verification_incomplete"
+    else:
+        status = "verified_current_candidates" if verification == "content_hash" else "stat_current_candidates"
+    projected.update(
+        status=status,
+        checked_paths=len(stale_paths) + len(verified_paths),
+        stale_paths=stale_paths[:64], unknown_paths=unknown_paths[:64],
+    )
+    if verified_paths:
+        projected["verified_paths"] = verified_paths[:64]
+    if verification in ("content_hash", "mtime_ns_and_size"):
+        projected["verification"] = verification
+    return projected
+
+
 def _code_index_page_with_prefix(
     base: dict[str, Any], raw: dict[str, Any], symbols: list[Any], count: int,
     *, identity: dict[str, Any] | None = None,
@@ -616,12 +668,8 @@ def _code_index_page_with_prefix(
             str(symbol["path"]) for symbol in symbols[:count]
             if isinstance(symbol, dict) and symbol.get("path")
         ))
-        candidate["freshness"] = {
-            "status": "not_checked", "scope": "returned_symbol_candidates",
-            "checked_paths": 0, "stale_paths": [],
-            "unknown_paths": candidate_paths[:64], "complete": False,
-        }
-        if raw.get("stale") is True:
+        candidate["freshness"] = _symbol_page_freshness(raw, candidate_paths)
+        if raw.get("stale") is True or candidate["freshness"]["stale_paths"]:
             candidate["stale"] = True
         else:
             candidate.pop("stale", None)
