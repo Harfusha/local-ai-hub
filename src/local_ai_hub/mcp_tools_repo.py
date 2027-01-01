@@ -36,12 +36,32 @@ GIT_STATUS_SCOPE_PROTECTED_KEYS = (
 
 def _scope_git_status(raw_status: dict[str, Any], path: str) -> dict[str, Any]:
     """Project one already-read Git status, including conflicts and rename endpoints."""
-    clean_p = path.strip().replace("\\", "/").rstrip("/")
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    # Git emits repository-relative names, including paths that no longer
+    # exist. Compare components without resolving files or following links.
+    root = raw_status.get("root")
+    windows = isinstance(root, str) and PureWindowsPath(root).is_absolute()
+    path_type = PureWindowsPath if windows else PurePosixPath
+    try:
+        if not isinstance(path, str) or "\0" in path:
+            raise ValueError
+        normalized = path.replace("\\", "/")
+        scope = path_type(normalized)
+        if ".." in scope.parts or (not windows and PureWindowsPath(normalized).drive):
+            raise ValueError
+        if scope.anchor:
+            if not isinstance(root, str) or not scope.is_absolute():
+                raise ValueError
+            scope = scope.relative_to(path_type(root))
+    except ValueError:
+        return {"success": False, "error_code": "git_status_path_invalid",
+                "error": "Use a repository-relative path or an absolute path inside the repository",
+                "terminal": True, "retryable": False, "status_complete": False}
 
     def matches(item: str) -> bool:
-        item_path = item.replace("\\", "/").rstrip("/")
-        return (item_path == clean_p or item_path.startswith(clean_p + "/")
-                or clean_p.startswith(item_path + "/"))
+        item_path = path_type(item.replace("\\", "/"))
+        return item_path.is_relative_to(scope) or scope.is_relative_to(item_path)
 
     result = dict(raw_status)
     source_complete = (raw_status.get("success") is True

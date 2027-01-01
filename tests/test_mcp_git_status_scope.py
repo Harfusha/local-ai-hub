@@ -125,6 +125,18 @@ def test_scoped_real_git_status_conflicts_and_rename_endpoints(git_status_loopba
     assert "other/" not in json.dumps(result)
 
 
+def test_scoped_real_git_status_normalizes_aliases_before_deciding_clean(git_status_loopback, tmp_path):
+    for scope in ("./src/conflict.py", "src//./conflict.py", str(tmp_path / "repo/src/conflict.py")):
+        result, _ = git_status_loopback(scope)
+        assert result["clean"] is False
+        assert result["conflicts"] == ["src/conflict.py"]
+        assert "other/" not in json.dumps(result)
+    root, _ = git_status_loopback(".")
+    assert root["clean"] is False and root["conflict_count"] == 2
+    renamed, _ = git_status_loopback("./src/old.py")
+    assert renamed["clean"] is False and renamed["rename_count"] == 1
+
+
 def test_unscoped_real_git_status_is_unchanged(git_status_loopback):
     result, observed = git_status_loopback(None)
     assert result["conflict_count"] == 2
@@ -138,6 +150,31 @@ def _canonical_status(**changes):
             "modified": [], "modified_count": 0, "staged": [], "staged_count": 0,
             "untracked": [], "untracked_count": 0, "conflicts": [], "conflict_count": 0,
             "renames": [], **changes}
+
+
+def test_scope_matches_windows_aliases_without_folding_posix_names():
+    from local_ai_hub.mcp_tools_repo import _scope_git_status
+
+    status = _canonical_status(root=r"C:\repo", modified=["Src/Name.py"], modified_count=1)
+    for scope in (r".\src\name.py", "c:/REPO/src/Name.py", "Src/./Name.py"):
+        result = _scope_git_status(status, scope)
+        assert result["clean"] is False and result["modified"] == ["Src/Name.py"]
+    status.update(root="/repo", modified=["Src/Name.py", " file "], modified_count=2)
+    assert _scope_git_status(status, "src/name.py")["clean"] is True
+    assert _scope_git_status(status, " file ")["modified"] == [" file "]
+    failed = _scope_git_status({**status, "success": False, "terminal": False}, "clean")
+    assert "clean" not in failed and failed["terminal"] is False
+    assert "Src/Name.py" not in str(failed)
+
+
+@pytest.mark.parametrize("scope", ["../outside", "folder/../src", "/repo2/file", "D:/repo/file", "a\\..\\b", "a\x00b"])
+def test_unresolvable_scope_never_reports_clean_or_exposes_other_paths(scope):
+    from local_ai_hub.mcp_tools_repo import _scope_git_status
+
+    status = _canonical_status(root="/repo", modified=["other/private.py"], modified_count=1)
+    result = _scope_git_status(status, scope)
+    assert result["success"] is False
+    assert "clean" not in result and "other/private.py" not in str(result)
 
 
 def test_copy_source_is_not_dirty_and_malformed_rename_is_not_clean():

@@ -18,6 +18,13 @@ Supply the explicit absolute repository `root` for repository, task, memory and
 project RAG operations. Do not infer scope from the agent's current directory or
 copy a path from another machine's historical log.
 
+For `local_ai_repo(action="git_status")`, use the Git working tree root.
+If the response is truncated, inspect the target with `path` before assuming
+it is clean. The filter runs before the list is shortened. It accepts paths
+such as `./src/main.py`, directories, and absolute names under the supplied
+root. It checks both ends of a rename even if the old file no longer exists.
+Parent traversal and absolute paths outside the root return an error.
+
 The intended runtime topology is one user-scoped daemon with client stdio
 adapters; each client can have its own adapter process. Adapter multiplicity
 does not authorize starting a private Hub application per agent. See
