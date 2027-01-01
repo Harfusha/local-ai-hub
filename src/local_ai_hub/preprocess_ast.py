@@ -10,10 +10,71 @@ from __future__ import annotations
 
 import ast
 import hashlib
-from dataclasses import asdict, dataclass
+import math
+from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 from typing import Any, Sequence
+
+
+_LITERAL_RETURN_SITE_LIMIT = 8
+_LITERAL_KINDS = frozenset({"none", "bool", "int", "float", "str", "bytes", "complex", "ellipsis"})
+_MAX_EXACT_JSON_INT = 2 ** 53 - 1
+
+
+def _recordable_scalar(kind: str, value: Any) -> bool:
+    return ((kind == "none" and value is None)
+            or (kind == "bool" and type(value) is bool)
+            or (kind == "int" and type(value) is int and abs(value) <= _MAX_EXACT_JSON_INT)
+            or (kind == "float" and type(value) is float and math.isfinite(value)))
+
+
+@dataclass(frozen=True)
+class AstLiteralReturnSite:
+    """One explicit Return statement, not an unconditional function result.
+
+    Columns are zero-based UTF-8 byte offsets, the end position is exclusive.
+    Arbitrary string/bytes literals are located by span, not copied into a card.
+    """
+    literal_kind: str
+    start_line: int
+    start_col_utf8: int
+    end_line: int
+    end_col_utf8: int
+    explicit_value: bool
+    value_recorded: bool = False
+    value: bool | int | float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        row: dict[str, Any] = {
+            "literal_kind": self.literal_kind, "start_line": self.start_line,
+            "start_col_utf8": self.start_col_utf8, "end_line": self.end_line,
+            "end_col_utf8": self.end_col_utf8, "explicit_value": self.explicit_value,
+        }
+        if self.value_recorded:
+            row["value"] = self.value
+        return row
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> AstLiteralReturnSite:
+        fields = {"literal_kind", "start_line", "start_col_utf8", "end_line",
+                  "end_col_utf8", "explicit_value"}
+        if not isinstance(data, dict) or set(data) not in (fields, fields | {"value"}):
+            raise ValueError("Invalid literal return site")
+        kind = data["literal_kind"]
+        positions = [data[key] for key in ("start_line", "start_col_utf8", "end_line", "end_col_utf8")]
+        if (type(kind) is not str or kind not in _LITERAL_KINDS
+                or any(type(position) is not int for position in positions)
+                or positions[0] < 1 or positions[2] < 1 or positions[1] < 0 or positions[3] < 0
+                or tuple(positions[:2]) >= tuple(positions[2:])
+                or type(data["explicit_value"]) is not bool):
+            raise ValueError("Invalid literal return site coordinates or kind")
+        recorded, value = "value" in data, data.get("value")
+        if ((recorded and not _recordable_scalar(kind, value))
+                or (not recorded and kind in {"none", "bool"})
+                or (not data["explicit_value"] and (kind != "none" or not recorded))):
+            raise ValueError("Invalid literal return site scalar")
+        return cls(kind, *positions, data["explicit_value"], recorded, value)
 
 
 @dataclass(frozen=True)
@@ -27,20 +88,45 @@ class AstSymbolChunk:
     body_sha256: str
     signature: str = ""
     docstring: str = ""
+    literal_return_sites: tuple[AstLiteralReturnSite, ...] = ()
+    literal_return_sites_truncated: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        # Preserve the old shape for symbols with no observed literal sites.
+        row: dict[str, Any] = {key: getattr(self, key) for key in (
+            "name", "kind", "start_line", "end_line", "body_sha256", "signature", "docstring")}
+        if self.literal_return_sites:
+            row["literal_return_sites"] = [site.to_dict() for site in self.literal_return_sites]
+        if self.literal_return_sites_truncated:
+            row["literal_return_sites_truncated"] = True
+        return row
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AstSymbolChunk:
+        kind = str(data.get("kind", "function"))
+        start, end = int(data.get("start_line", 1)), int(data.get("end_line", 1))
+        raw_sites = data.get("literal_return_sites", [])
+        truncated = data.get("literal_return_sites_truncated", False)
+        if (not isinstance(raw_sites, list) or len(raw_sites) > _LITERAL_RETURN_SITE_LIMIT
+                or type(truncated) is not bool
+                or (truncated and len(raw_sites) != _LITERAL_RETURN_SITE_LIMIT)
+                or (raw_sites and kind not in {"function", "async_function", "method"})):
+            raise ValueError("Invalid literal return site preview")
+        sites = tuple(AstLiteralReturnSite.from_dict(row) for row in raw_sites)
+        positions = [(site.start_line, site.start_col_utf8, site.end_line, site.end_col_utf8) for site in sites]
+        if (positions != sorted(set(positions))
+                or any(not start <= site.start_line <= site.end_line <= end for site in sites)):
+            raise ValueError("Invalid literal return site ownership or order")
         return cls(
             name=str(data.get("name", "")),
-            kind=str(data.get("kind", "function")),
-            start_line=int(data.get("start_line", 1)),
-            end_line=int(data.get("end_line", 1)),
+            kind=kind,
+            start_line=start,
+            end_line=end,
             body_sha256=str(data.get("body_sha256", "")),
             signature=str(data.get("signature", "")),
             docstring=str(data.get("docstring", "")),
+            literal_return_sites=sites,
+            literal_return_sites_truncated=truncated,
         )
 
 
@@ -69,6 +155,57 @@ def _compute_chunk_sha(lines: Sequence[str], start_1: int, end_1: int) -> str:
     return hashlib.sha256(chunk_text.encode("utf-8")).hexdigest()
 
 
+def _literal_return_site(node: ast.Return) -> AstLiteralReturnSite | None:
+    value_node = node.value
+    if value_node is None:
+        value = None
+    elif isinstance(value_node, ast.Constant):
+        value = value_node.value
+    elif (isinstance(value_node, ast.UnaryOp) and isinstance(value_node.op, (ast.UAdd, ast.USub))
+          and isinstance(value_node.operand, ast.Constant) and type(value_node.operand.value) in (int, float)):
+        value = value_node.operand.value
+        if isinstance(value_node.op, ast.USub):
+            value = -value
+    else:
+        return None
+    if value is None:
+        kind = "none"
+    elif value is Ellipsis:
+        kind = "ellipsis"
+    else:
+        kind = type(value).__name__
+        if kind not in _LITERAL_KINDS:
+            return None
+    if node.end_lineno is None or node.end_col_offset is None:
+        return None
+    recorded = _recordable_scalar(kind, value)
+    return AstLiteralReturnSite(kind, node.lineno, node.col_offset, node.end_lineno, node.end_col_offset,
+                                value_node is not None, recorded, value if recorded else None)
+
+
+def _owned_literal_return_sites(function: ast.FunctionDef | ast.AsyncFunctionDef
+                                ) -> tuple[tuple[AstLiteralReturnSite, ...], bool]:
+    """Bounded syntactic return-site preview; never infer reachability or result."""
+    sites: list[AstLiteralReturnSite] = []
+    stack: list[ast.AST] = list(reversed(function.body))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            # Their returns belong to another symbol, not the current function.
+            continue
+        if isinstance(node, ast.Return):
+            site = _literal_return_site(node)
+            if site is not None:
+                if len(sites) == _LITERAL_RETURN_SITE_LIMIT:
+                    return tuple(sites), True
+                sites.append(site)
+            continue
+        # Returns are statements; no need to traverse expression/lambda trees.
+        stack.extend(reversed([child for child in ast.iter_child_nodes(node)
+                               if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case))]))
+    return tuple(sites), False
+
+
 def _extract_python_symbols(source: str) -> list[AstSymbolChunk]:
     """Parse Python AST and extract classes, functions, and methods."""
     lines = source.splitlines()
@@ -92,6 +229,7 @@ def _extract_python_symbols(source: str) -> list[AstSymbolChunk]:
             sig = f"{node.name}({', '.join(args)})"
             
             body_sha = _compute_chunk_sha(lines, start, end)
+            sites, sites_truncated = _owned_literal_return_sites(node)
             symbols.append(AstSymbolChunk(
                 name=fn_name,
                 kind=kind,
@@ -100,6 +238,8 @@ def _extract_python_symbols(source: str) -> list[AstSymbolChunk]:
                 body_sha256=body_sha,
                 signature=sig,
                 docstring=doc[:200],
+                literal_return_sites=sites,
+                literal_return_sites_truncated=sites_truncated,
             ))
 
             # Inner functions

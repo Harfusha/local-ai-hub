@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from src.local_ai_hub.preprocess_ast import (
     AstSymbolChunk,
     diff_ast_symbols,
@@ -87,6 +89,8 @@ def test_grounded_file_card_accepts_only_locally_attached_ast_chunks(monkeypatch
     grounded = preprocessor._ground_card_data(raw.copy(), "proc.py", source)
 
     assert grounded["ast_symbol_chunks"][0]["name"] == "process"
+    assert grounded["ast_symbol_chunks"][0]["literal_return_sites"][0]["value"] == 42
+    assert grounded["epistemic_class"] == "llm_draft"
     monkeypatch.setattr(preprocessor, "_content_card_key", lambda _hash: "generated-card")
     stored = {"content_hash": "source-hash", "card_key": "generated-card", "model": "prep:3b",
               "card_json": json.dumps(grounded)}
@@ -148,3 +152,133 @@ def test_grounded_dense_card_skips_unpublished_serialization(monkeypatch):
     assert grounded["ast_symbol_chunks"] == [original(chunk) for chunk in chunks[:64]]
     assert grounded["symbols"] == sorted({"repeated", *(f"late_{i:04d}" for i in range(31))})
     assert grounded["epistemic_class"] == "llm_draft"
+
+def _statement_text(source, site):
+    lines = source.splitlines(keepends=True)
+    first, last = site.start_line - 1, site.end_line - 1
+    if first == last:
+        return lines[first].encode("utf-8")[site.start_col_utf8:site.end_col_utf8].decode("utf-8")
+    return (lines[first].encode("utf-8")[site.start_col_utf8:]
+            + b"".join(line.encode("utf-8") for line in lines[first + 1:last])
+            + lines[last].encode("utf-8")[:site.end_col_utf8]).decode("utf-8")
+
+
+def test_literal_return_sites_belong_to_owning_parsed_symbol_not_other_scopes():
+    source = '''def outer(flag):
+    """return 999"""
+    # return 888
+    if flag:
+        return -17
+    def inner():
+        return "Café"
+    class Hidden:
+        def method(self):
+            return 999
+    try:
+        return 2.5
+    finally:
+        if flag:
+            return False
+    return None
+def bare():
+    return
+class C:
+    async def actual(self):
+        return 7
+def unicode_prefix(): name = "Café"; return 17
+'''
+    chunks = {chunk.name: chunk for chunk in extract_ast_symbol_chunks("fixture.py", source)}
+    outer = chunks["outer"]
+    assert [site.value for site in outer.literal_return_sites] == [-17, 2.5, False, None]
+    assert [_statement_text(source, site) for site in outer.literal_return_sites] == [
+        "return -17", "return 2.5", "return False", "return None",
+    ]
+    assert all(site.explicit_value for site in outer.literal_return_sites)
+    inner = chunks["outer.inner"].literal_return_sites[0]
+    assert inner.literal_kind == "str" and not inner.value_recorded
+    assert _statement_text(source, inner) == 'return "Café"'
+    assert not chunks["bare"].literal_return_sites[0].explicit_value
+    assert chunks["bare"].literal_return_sites[0].value_recorded
+    assert chunks["C.actual"].literal_return_sites[0].value == 7
+    assert not chunks["C"].literal_return_sites
+    assert _statement_text(source, chunks["unicode_prefix"].literal_return_sites[0]) == "return 17"
+    # The existing symbol extractor does not publish this nested class; never attribute
+    # its method to outer, even though its return is syntactically present.
+    assert "outer.Hidden.method" not in chunks
+    assert "unconditional" not in outer.to_dict()
+
+
+def test_literal_return_sites_omit_raw_text_and_nonexact_json_numbers():
+    source = '''def literals(flag):
+    if flag == 1: return "synthetic Café"
+    if flag == 2: return b"synthetic bytes"
+    if flag == 3: return 9007199254740992
+    if flag == 4: return 1e309
+    if flag == 5: return 1j
+    if flag == 6: return ...
+    return (
+        +17
+    )
+'''
+    chunk = extract_ast_symbol_chunks("literals.py", source)[0]
+    sites = chunk.to_dict()["literal_return_sites"]
+    assert [row["literal_kind"] for row in sites] == ["str", "bytes", "int", "float", "complex", "ellipsis", "int"]
+    assert all("value" not in row for row in sites[:-1])
+    assert sites[-1]["value"] == 17
+    assert _statement_text(source, chunk.literal_return_sites[-1]) == "return (\n        +17\n    )"
+    encoded = json.dumps(chunk.to_dict(), allow_nan=False)
+    assert "synthetic Café" not in encoded and "synthetic bytes" not in encoded
+    assert AstSymbolChunk.from_dict(json.loads(encoded)) == chunk
+
+
+def test_dynamic_returns_comment_text_parse_failure_and_nonpython_do_not_create_literal_sites():
+    source = '''def dynamic(value, flag):
+    """return 17"""
+    # return 33
+    if flag: return value
+    if flag: return call()
+    if flag: return 1 + 2
+    if flag: return f"{value}"
+    return [1, 2]
+'''
+    for path, text in [("fixture.py", source), ("broken.py", "def broken(:\n    return 17"),
+                       ("fixture.js", "function test() { return 17; }")]:
+        chunks = extract_ast_symbol_chunks(path, text)
+        assert chunks
+        assert all(not c.literal_return_sites and "literal_return_sites" not in c.to_dict() for c in chunks)
+
+
+def test_literal_return_site_preview_is_bounded_and_legacy_serialization_unchanged():
+    source = "def choose(x):\n" + "\n".join(f"    if x == {i}: return {i}" for i in range(10))
+    chunk = extract_ast_symbol_chunks("choose.py", source)[0]
+    assert len(chunk.literal_return_sites) == 8
+    assert [site.value for site in chunk.literal_return_sites] == list(range(8))
+    assert chunk.literal_return_sites_truncated is True
+    assert chunk.to_dict()["literal_return_sites_truncated"] is True
+    assert AstSymbolChunk.from_dict(json.loads(json.dumps(chunk.to_dict()))) == chunk
+    legacy = AstSymbolChunk("unchanged", "function", 1, 1, "digest")
+    assert set(legacy.to_dict()) == {"name", "kind", "start_line", "end_line",
+                                    "body_sha256", "signature", "docstring"}
+    assert AstSymbolChunk.from_dict(legacy.to_dict()) == legacy
+
+
+def test_literal_return_site_deserialization_rejects_malformed_or_wrong_owner():
+    import copy
+
+    chunk = extract_ast_symbol_chunks("fixture.py", "def f():\n    return 17")[0]
+    valid = chunk.to_dict()
+    for change in (
+        {"start_line": True}, {"start_line": 99, "end_line": 99},
+        {"literal_kind": "str", "value": "raw text"}, {"literal_kind": "bool", "value": 1},
+    ):
+        invalid = copy.deepcopy(valid)
+        invalid["literal_return_sites"][0].update(change)
+        with pytest.raises(ValueError):
+            AstSymbolChunk.from_dict(invalid)
+    duplicate = copy.deepcopy(valid)
+    duplicate["literal_return_sites"].append(duplicate["literal_return_sites"][0])
+    with pytest.raises(ValueError):
+        AstSymbolChunk.from_dict(duplicate)
+    wrong = {**valid, "kind": "class"}
+    with pytest.raises(ValueError):
+        AstSymbolChunk.from_dict(wrong)

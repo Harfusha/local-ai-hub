@@ -65,11 +65,70 @@ def _compact_source_lines(source: str) -> dict[int, str]:
     return lines
 
 
-def _expand_compact_file_card(data: Any, source_lines: dict[int, str]) -> dict[str, Any] | None:
+def _compact_slice_is_complete(slice_result: dict[str, Any], source_lines: dict[int, str],
+                               requested_end: int) -> bool:
+    """A short, untruncated line-1 slice proves EOF; an equal cap does not."""
+    start, end = slice_result.get("start_line"), slice_result.get("end_line")
+    return (slice_result.get("truncated") is False
+            and type(start) is int and start == 1
+            and type(end) is int and type(requested_end) is int and 0 < end < requested_end
+            and len(source_lines) == end and list(source_lines) == list(range(1, end + 1)))
+
+
+def _python_code_token_lines(source_lines: dict[int, str]) -> set[int] | None:
+    """Line IDs with non-comment, non-docstring Python tokens; not behavior proof."""
+    import ast
+    import io
+    import tokenize
+
+    if not source_lines or list(source_lines) != list(range(1, len(source_lines) + 1)):
+        return None
+    source = "\n".join(source_lines.values())
+    try:
+        tree = ast.parse(source)
+        docstrings: list[tuple[tuple[int, int], tuple[int, int]]] = []
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+                first = node.body[0]
+                if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+                        and isinstance(first.value.value, str)):
+                    if first.end_lineno is None or first.end_col_offset is None:
+                        return None
+                    docstrings.append(((first.lineno, first.col_offset),
+                                       (first.end_lineno, first.end_col_offset)))
+
+        def byte_position(position: tuple[int, int]) -> tuple[int, int]:
+            # tokenize columns are characters; AST columns are UTF-8 bytes.
+            line, column = position
+            return line, len(source_lines[line][:column].encode("utf-8"))
+
+        ignored = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT,
+                   tokenize.DEDENT, tokenize.ENDMARKER, tokenize.ENCODING}
+        code_lines: set[int] = set()
+        for token in tokenize.generate_tokens(io.StringIO(source).readline):
+            if token.type == tokenize.ERRORTOKEN:
+                return None
+            if token.type in ignored or (token.type == tokenize.OP and token.string == ";"):
+                continue
+            start, end = byte_position(token.start), byte_position(token.end)
+            if any(doc_start <= start and end <= doc_end for doc_start, doc_end in docstrings):
+                continue
+            code_lines.update(range(token.start[0], token.end[0] + 1))
+        return code_lines
+    except (SyntaxError, ValueError, RecursionError, tokenize.TokenError, KeyError):
+        return None
+
+
+def _expand_compact_file_card(data: Any, source_lines: dict[int, str], *,
+                              source_path: str | None = None,
+                              complete_source: bool = False) -> dict[str, Any] | None:
     """Map model line IDs to exact source quotes; all interpretations stay drafts."""
     if not isinstance(data, dict) or set(data) - {"purpose", "business_rules", "process_flow"}:
         return None
     raw_source = "\n".join(source_lines.values())
+    code_lines = (_python_code_token_lines(source_lines)
+                  if complete_source is True and isinstance(source_path, str)
+                  and source_path.lower().endswith(".py") and data.get("business_rules") else None)
 
     def claim(value: Any, field: str, *, flow: bool = False) -> dict[str, str] | None:
         if not isinstance(value, dict) or set(value) != ({"text", "start_line", "end_line", "flow"} if flow else {"text", "start_line", "end_line"}):
@@ -78,6 +137,9 @@ def _expand_compact_file_card(data: Any, source_lines: dict[int, str]) -> dict[s
         if (not isinstance(text, str) or not text.strip() or len(text) > 500 or text.strip() in raw_source
                 or type(start) is not int or type(end) is not int or start < 1 or end < start or end - start >= 500
                 or any(n not in source_lines for n in range(start, end + 1))):
+            return None
+        if (field == "business_rules" and code_lines is not None
+                and not any(n in code_lines for n in range(start, end + 1))):
             return None
         from .ollama import RepetitionWatchdog
         if RepetitionWatchdog(max_repeat=3).push(text):
@@ -3073,8 +3135,9 @@ class PreprocessCardsMixin(PreprocessState):
                     with self._stats_lock:
                         self._stats["file_card_failures"] = self._stats.get("file_card_failures", 0) + 1
                 continue
+            latest_line_cap = int(self.cfg.get("file_card_max_lines", 900))
             latest = self.repo_tools.file_slice(
-                root, str(item["path"]), 1, int(self.cfg.get("file_card_max_lines", 900)),
+                root, str(item["path"]), 1, latest_line_cap,
                 int(self.cfg.get("file_card_max_chars", 18000)),
             )
             if not latest.get("success") or str(latest.get("file_sha256") or "") != source_hash:
@@ -3084,7 +3147,10 @@ class PreprocessCardsMixin(PreprocessState):
             latest_source = str(latest.get("text") or "")
             if compact:
                 source_lines = _compact_source_lines(latest_source)
-                expanded = _expand_compact_file_card(generated.get("data"), source_lines)
+                expanded = _expand_compact_file_card(
+                    generated.get("data"), source_lines, source_path=str(item["path"]),
+                    complete_source=_compact_slice_is_complete(latest, source_lines, latest_line_cap),
+                )
                 if not self._valid_enriched_file_card(expanded):
                     self._finish_file_card_enrichment(
                         claim, success=False,

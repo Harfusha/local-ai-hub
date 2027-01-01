@@ -8,7 +8,8 @@ import pytest
 from local_ai_hub.basalt_profiles import MINICPM_MODEL, MINICPM_PROFILE
 from local_ai_hub.basalt_routes import configured_basalt_routes
 from local_ai_hub.preprocess import ProjectPreprocessor
-from local_ai_hub.preprocess_cards import _compact_source_lines, _expand_compact_file_card
+from local_ai_hub.preprocess_cards import (_compact_slice_is_complete, _compact_source_lines,
+                                           _expand_compact_file_card)
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.operational_mode import set_operational_mode
 
@@ -46,6 +47,60 @@ def test_truncated_and_noncontiguous_source_not_accepted():
     assert _compact_source_lines("1: first\n1: duplicate") == {}
 
 
+def test_compact_python_comment_rule_requires_code_token_in_complete_source():
+    source = _compact_source_lines('1: def eligible(mode):\n2:     return mode == "READY"\n3:     # Straße')
+    purpose = {"text": "Report whether the mode permits the action", "start_line": 1, "end_line": 2}
+    good = {"text": "Requires the READY mode", "start_line": 2, "end_line": 2}
+    bad = {"text": "Returns the written spelling", "start_line": 3, "end_line": 3}
+    data = {"purpose": purpose, "business_rules": [good, bad]}
+    complete = {"start_line": 1, "end_line": 3, "truncated": False}
+    assert _compact_slice_is_complete(complete, source, 4)
+    expanded = _expand_compact_file_card(data, source, source_path="fixture.py", complete_source=True)
+    assert expanded["business_rules"] == [good["text"]]
+    assert expanded["evidence"] == [
+        {"field": "purpose", "value": purpose["text"], "quote": 'def eligible(mode):\n    return mode == "READY"'},
+        {"field": "business_rules", "value": good["text"], "quote": '    return mode == "READY"'},
+    ]
+    assert "epistemic_class" not in expanded and "confidence" not in expanded
+    # Incomplete/ambiguous slices and non-Python paths retain the previous provenance contract.
+    for partial, cap in ((complete, 3), ({**complete, "truncated": True}, 4),
+                         ({**complete, "start_line": 2}, 4), ({"end_line": 3}, 4)):
+        assert not _compact_slice_is_complete(partial, source, cap)
+        assert _expand_compact_file_card(data, source, source_path="fixture.py",
+                                         complete_source=False)["business_rules"] == [good["text"], bad["text"]]
+    assert _expand_compact_file_card(data, source, source_path="fixture.md",
+                                     complete_source=True)["business_rules"] == [good["text"], bad["text"]]
+
+
+def test_python_docstring_only_rules_removed_but_documentation_and_inline_code_retained():
+    source = _compact_source_lines('1: """Module note."""\n2: def f():\n3:     ("""Café\n4:     details\n5:     """);\n6:     return 17  # inline note')
+    data = {"purpose": {"text": "Describes the module", "start_line": 1, "end_line": 1},
+            "business_rules": [
+                {"text": "Module returns a note", "start_line": 1, "end_line": 1},
+                {"text": "Returns café details", "start_line": 3, "end_line": 5},
+                {"text": "Returns seventeen", "start_line": 6, "end_line": 6},
+            ]}
+    expanded = _expand_compact_file_card(data, source, source_path="fixture.py", complete_source=True)
+    assert expanded["purpose"] == data["purpose"]["text"]
+    assert expanded["business_rules"] == ["Returns seventeen"]
+    assert expanded["evidence"][0]["quote"] == '"""Module note."""'
+    assert expanded["evidence"][1]["quote"] == "    return 17  # inline note"
+
+
+@pytest.mark.parametrize("source, span", [
+    ('1: def f():\n2:     ("Café"); return 17', (2, 2)),
+    ('1: value = """literal\n2: # not a comment token\n3: """', (2, 2)),
+    ('1: def incomplete(\n2: # unknown parse', (2, 2)),
+])
+def test_python_code_or_unknown_parse_does_not_infer_absent_support(source, span):
+    lines = _compact_source_lines(source)
+    purpose = {"text": "Describes a source construct", "start_line": 1, "end_line": 1}
+    rule = {"text": "A draft behavior claim", "start_line": span[0], "end_line": span[1]}
+    result = _expand_compact_file_card({"purpose": purpose, "business_rules": [rule]}, lines,
+                                       source_path="fixture.py", complete_source=True)
+    assert result["business_rules"] == [rule["text"]]
+
+
 def test_optional_flow_validates_structure_without_upgrading_provenance():
     flow = {"entry": "check", "steps": [
         {"id": "check", "title": "Check availability", "kind": "action"},
@@ -65,7 +120,8 @@ def test_optional_flow_validates_structure_without_upgrading_provenance():
 def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_path, monkeypatch, valid, warm):
     root, state = tmp_path / "project", tmp_path / "state"
     root.mkdir()
-    raw = b"def can_book(limit, used):\n    return used < limit\n"
+    raw = "def can_book(limit, used):\n    return used < limit\n    # Straße\n".encode("utf-8")
+    proposed_rules = [RULE, {"text": "Returns the written spelling", "start_line": 3, "end_line": 3}]
     (root / "slot.py").write_bytes(raw)
     set_operational_mode(state, "active")
     model = "qwen3.5:4b-q4_K_M"
@@ -94,11 +150,11 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
         requests.extend(tasks)
         return [{"success": True, "model": model, "data": {
             "purpose": PURPOSE if valid else {**PURPOSE, "end_line": 99},
-            "business_rules": [RULE]}} for task in tasks]
+            "business_rules": proposed_rules}} for task in tasks]
     gpu = SimpleNamespace(enabled=True, ready=lambda: True, model=model, generate_many=generate_many, cpu_fallback_enabled=False)
     def generate(prompt, system, schema, max_tokens, source, **_kwargs):
         requests.append({"prompt": prompt, "system": system, "schema": schema})
-        return {"success": True, "model": model, "data": {"purpose": PURPOSE, "business_rules": [RULE]}}
+        return {"success": True, "model": model, "data": {"purpose": PURPOSE, "business_rules": proposed_rules}}
     gpu.generate = generate
     def generate_warm(logical, prompt, system, max_tokens, temperature, **kwargs):
         assert logical == alias and kwargs["resident_basalt_only"] is True
@@ -131,7 +187,7 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
         if warm == "unknown":
             return {"success": False, "outcome_unknown": True, "error_code": "gpu_outcome_unknown"}
         return {"success": True, "model": alias, "text": json.dumps({
-            "purpose": PURPOSE if valid else {**PURPOSE, "end_line": 99}, "business_rules": [RULE]})}
+            "purpose": PURPOSE if valid else {**PURPOSE, "end_line": 99}, "business_rules": proposed_rules})}
     services = SimpleNamespace(_battery_context_budget_factor=lambda: 1.0, _generate=generate_warm)
     hint_calls = []
     def resident_hint(model):
