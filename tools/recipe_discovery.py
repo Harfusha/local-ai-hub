@@ -467,6 +467,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="stage a signed local recipe without smoke or activation")
     mode.add_argument("--preprocessing-settings", metavar="JSON",
                       help="preview, apply or roll back a qualified preprocessing settings projection")
+    mode.add_argument("--vision-settings", metavar="JSON",
+                      help="preview, apply or roll back a qualified managed vision settings projection")
     mode.add_argument("--plan-qualified-install", metavar="ROLE",
                       help="select a signed qualified recipe using local hardware, without installing")
     mode.add_argument("--plan-experiments", metavar="JSON",
@@ -494,7 +496,8 @@ def main(argv: list[str] | None = None) -> int:
         args.tune_plan is not None, args.export_qualified_version is not None, args.import_qualified is not None,
         args.probe_staged_runtime is not None, args.preview_nomic_config is not None,
         args.review_nomic is not None, args.plan_qualified_install is not None, args.plan_experiments is not None,
-        args.preprocessing_settings is not None, args.nomic_settings is not None, args.stage_qualified_install is not None,
+        args.preprocessing_settings is not None, args.vision_settings is not None,
+        args.nomic_settings is not None, args.stage_qualified_install is not None,
     )):
         parser.error("--probe-request is only valid for discovery planning")
     try:
@@ -545,6 +548,41 @@ def main(argv: list[str] | None = None) -> int:
                 staging_authorized=args.authorize_staging, downloads_authorized=args.authorize_artifact_downloads,
                 trusted_public_keys=tuple(args.trusted_public_key), selection_policy=request.get("selection_policy"),
             )
+        elif args.vision_settings is not None:
+            if not args.state_dir or not args.config_path:
+                parser.error("--state-dir and --config-path are required with --vision-settings")
+            from local_ai_hub.recipe_vision_activation import (
+                apply_vision_activation, preview_vision_activation, rollback_vision_activation,
+            )
+            request_path = Path(args.vision_settings)
+            if request_path.stat().st_size > 65536:
+                raise ValueError("qualified_vision_request_too_large")
+            request = json.loads(request_path.read_text(encoding="utf-8"))
+            if not isinstance(request, dict):
+                raise ValueError("qualified_vision_request_invalid")
+            action = request.pop("action", None)
+            config_path, state = Path(args.config_path), Path(args.state_dir)
+            if action == "preview":
+                required = {"expected_plan_sha256", "stage_receipt_sha256", "smoke_receipt_sha256", "vram_budget_mib"}
+                if set(request) != required:
+                    raise ValueError("qualified_vision_request_invalid")
+                result = preview_vision_activation(config_path, state, **request)
+            elif action == "apply":
+                required = {"expected_plan_sha256", "stage_receipt_sha256", "smoke_receipt_sha256",
+                            "vram_budget_mib", "expected_projection_sha256"}
+                if set(request) != required:
+                    raise ValueError("qualified_vision_request_invalid")
+                projection_sha256 = request.pop("expected_projection_sha256")
+                result = apply_vision_activation(
+                    config_path, state, expected_projection_sha256=projection_sha256,
+                    settings_write_authorized=args.authorize_settings_write, **request,
+                )
+            elif action == "rollback" and set(request) == {"receipt"} and isinstance(request["receipt"], dict):
+                result = rollback_vision_activation(
+                    config_path, request["receipt"], settings_write_authorized=args.authorize_settings_write,
+                )
+            else:
+                raise ValueError("qualified_vision_request_invalid")
         elif args.preprocessing_settings is not None:
             if not args.state_dir or not args.config_path:
                 parser.error("--state-dir and --config-path are required with --preprocessing-settings")

@@ -466,3 +466,13 @@ def test_cli_rejects_non_object_candidate_with_usage_error():
 
     assert result.returncode == 2
     assert "candidate and spec are required" in result.stderr
+
+
+def test_vision_settings_cli_requires_configuration_and_state_paths(tmp_path: Path):
+    request = tmp_path / "vision.json"
+    request.write_text(json.dumps({"action": "preview"}), encoding="utf-8")
+
+    result = _run("--vision-settings", str(request))
+
+    assert result.returncode == 2
+    assert "--state-dir and --config-path are required with --vision-settings" in result.stderr

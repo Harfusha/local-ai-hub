@@ -420,3 +420,18 @@ this action cannot install, activate or promote a model. The desktop CPU recipe
 panel offers an Embedding mode with the same reviewed request file and explicit
 confirmation. An uncertain request
 must be checked in the journal before any further attempt.
+
+## Qualified managed vision settings
+
+The vision settings route requires an existing staged CUDA stock pack and a
+verified one-shot staged smoke receipt. Preview checks the signed plan and
+stage receipts, exact runtime closure files and runtime marker, model/projector
+identity, VRAM budget and route conflicts. It does not start a model. Use
+`python tools/recipe_discovery.py --vision-settings request.json --config-path
+<absolute-config> --state-dir <absolute-state-dir>`. The JSON request uses
+`action: preview` with `expected_plan_sha256`, `stage_receipt_sha256`,
+`smoke_receipt_sha256` and `vram_budget_mib`. Apply requires
+`expected_projection_sha256` from preview and `--authorize-settings-write`.
+Rollback requires the returned settings receipt and the same explicit flag.
+This writes a pending managed route; it does not prove a running owner or
+activate inference. Runtime load and ownership evidence remain separate gates.

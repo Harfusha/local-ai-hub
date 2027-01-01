@@ -1873,6 +1873,12 @@ class HTTPPostRoutesMixin:
                     result = handle_preprocessing_settings(self, payload)
                     status, body = services_module._api_result_http_response(result)
                     self._send(status, body); return
+                if type(payload.get("action")) is str and payload["action"] == "qualified_vision_settings":
+                    from .recipe_vision_settings_http import handle_vision_settings
+
+                    result = handle_vision_settings(self, payload)
+                    status, body = services_module._api_result_http_response(result)
+                    self._send(status, body); return
                 if type(payload.get("action")) is str and payload["action"] == "smoke_staged_stock_recipe":
                     from .recipe_staged_stock_smoke_http import handle_staged_stock_smoke
 
