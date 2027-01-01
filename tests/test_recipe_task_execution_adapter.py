@@ -27,6 +27,27 @@ def _spec() -> dict:
     }
 
 
+@pytest.mark.parametrize("provenance, accepted", [
+    ({"model_sha256": "a" * 64, "declared_revision": "rev-1"}, True),
+    ({"model_sha256": "d" * 64, "declared_revision": "rev-1"}, False),
+    ({"model_sha256": "a" * 64, "declared_revision": "other"}, False),
+    ({"model_sha256": "a" * 64}, False),
+])
+def test_owned_run_rejects_mismatched_model_provenance(monkeypatch, provenance, accepted):
+    candidate, spec = _candidate(), _spec()
+    identity = canonical_experiment_identity(candidate, spec)
+    adapter = RecipeTaskExecutionAdapter()
+    result = {"recipe_experiment_id": identity, "candidate_provenance": provenance}
+    adapter._last_run = (identity, result, adapter._run_digest(result))
+    monkeypatch.setattr("local_ai_hub.task_qualification.evaluate_task_qualification",
+                        lambda run, reviewed: {})
+    if accepted:
+        assert adapter.inspect_owned_run(candidate, spec, identity, result)["trusted_measurements"] == []
+    else:
+        with pytest.raises(ValueError, match="recipe_task_model_provenance_mismatch"):
+            adapter.inspect_owned_run(candidate, spec, identity, result)
+
+
 def test_adapter_reports_exact_missing_owned_evidence_services():
     adapter = RecipeTaskExecutionAdapter()
 

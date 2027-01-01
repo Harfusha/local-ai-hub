@@ -123,6 +123,13 @@ class RecipeTaskExecutionAdapter:
                 or not self.is_owned_run(experiment_id, result)
                 or result.get("recipe_experiment_id") != experiment_id):
             raise ValueError("recipe_task_run_origin_unverified")
+        provenance = result.get("candidate_provenance")
+        if provenance is not None:
+            model = candidate["model_identity"]
+            if (not isinstance(provenance, Mapping)
+                    or provenance.get("model_sha256") != model.get("sha256")
+                    or provenance.get("declared_revision") != model.get("revision")):
+                raise ValueError("recipe_task_model_provenance_mismatch")
         evaluation = evaluate_task_qualification(result, reviewed=False)
         return {
             "experiment_id": experiment_id,
