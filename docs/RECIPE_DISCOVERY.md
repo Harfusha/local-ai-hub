@@ -35,6 +35,22 @@ and fails if it is unavailable. CLI selection requires `--state-dir`; imported
 bundles additionally require an explicitly trusted public key. Selection and
 runtime syntax inspection remain advisory and never authorize activation.
 
+## Paired embedding comparison
+
+CLI `--input` and `POST /api/recipe-discovery` accept a request containing only
+`embedding_comparison`. Its fields are `arms` (baseline and candidate, each
+with candidate and spec), `dataset_json` (the exact UTF-8 held-out dataset text),
+`hardware_sha256` and `quality_floor`. Both specs must bind the same dataset,
+seed and `embedding-heldout-retrieval-v1` methodology with metric `ndcg_at_10`.
+The response contains the comparison identity and ordered steps. Planning does
+not open a runtime or authorize execution.
+
+The Python benchmark requires an admitted embedding owner and a recipe store.
+It evaluates each arm in its own embedding space, checks identity and cleanup,
+records unreviewed observations and rejects duplicate attempts. A failed baseline
+quality floor stops the candidate. Native receipt verification, repeated quality
+review and publication remain separate requirements.
+
 ## Interfaces
 
 - CLI planning: `python tools/recipe_discovery.py --input request.json`

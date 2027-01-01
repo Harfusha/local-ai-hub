@@ -23,6 +23,11 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         raise ValueError(f"cannot read JSON input: {exc}") from exc
     if not isinstance(value, dict):
         raise ValueError("input must be a JSON object")
+    if "embedding_comparison" in value:
+        from local_ai_hub.recipe_embedding_benchmark import plan_recipe_embedding_comparison
+        if set(value) != {"embedding_comparison"}:
+            raise ValueError("recipe_embedding_request_invalid")
+        return plan_recipe_embedding_comparison(value["embedding_comparison"])
     hardware = value.get("hardware")
     detected_hardware = None
     if hardware is None:

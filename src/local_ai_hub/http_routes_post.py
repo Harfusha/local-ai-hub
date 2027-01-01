@@ -81,6 +81,11 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
     """Build a discovery plan from supplied or locally detected hardware."""
     if not isinstance(payload, dict):
         raise ValueError("recipe discovery payload must be an object")
+    if "embedding_comparison" in payload:
+        from .recipe_embedding_benchmark import plan_recipe_embedding_comparison
+        if set(payload) != {"embedding_comparison"}:
+            raise ValueError("recipe_embedding_request_invalid")
+        return plan_recipe_embedding_comparison(payload["embedding_comparison"])
     if "local_qualified_preprocessing_preview" in payload:
         required = {"local_qualified_preprocessing_preview", "verify_local_files", "expected_plan_sha256",
                     "install_receipt_sha256", "memory_limit_mib"}
