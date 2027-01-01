@@ -1,6 +1,7 @@
 """Fresh-install staging of trusted stock recipes. Never starts a runtime."""
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import sys
@@ -29,7 +30,33 @@ def fresh_stock_staging_request(config: dict, install_dir: Path, *, allow_downlo
     state = configured_state_dir(config, create=False)
     if not state.is_absolute() or state.resolve() != state:
         raise ValueError("qualified_setup_state_invalid")
-    return {"state": state, "models_root": root, "trusted_public_keys": tuple(keys)}
+    from .background_gpu import preprocessing_model_roots
+    roots = [root, *preprocessing_model_roots(config)]
+    return {"state": state, "models_root": root, "trusted_public_keys": tuple(keys),
+            "source_roots": tuple(roots)}
+
+
+def _existing_stock_artifact_paths(profile_id: str, roots: tuple[Path, ...]) -> dict[str, str]:
+    from .selected_pack_installer import compose_portable_stock_pack
+
+    paths = {}
+    for member in compose_portable_stock_pack(profile_id).members:
+        if member.kind != "model":
+            continue
+        for root in roots:
+            path = root / member.name
+            try:
+                if (not path.is_absolute() or path.resolve(strict=True) != path or not path.is_file()
+                        or path.stat().st_size != member.size_bytes):
+                    continue
+                with path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if digest == member.sha256:
+                    paths[f"{member.kind}:{member.name}"] = str(path)
+                    break
+            except OSError:
+                continue
+    return paths
 
 
 def stage_fresh_stock_recipes(request: dict) -> dict:
@@ -48,8 +75,9 @@ def stage_fresh_stock_recipes(request: dict) -> dict:
                 raise
             results[role] = {"status": "no_qualified_compatible_recipe"}
             continue
+        existing = _existing_stock_artifact_paths(local["plan"]["profile_id"], request.get("source_roots", (root,)))
         results[role] = stage_local_qualified_stock_recipe(
-            state, role, expected_plan_sha256=local["plan"]["plan_sha256"],
+            state, role, expected_plan_sha256=local["plan"]["plan_sha256"], artifact_paths=existing or None,
             artifact_store_root=root / ".hub-cas", model_root=root, runtime_root=state / "runtime",
             staging_authorized=True, downloads_authorized=True, trusted_public_keys=keys,
         )
