@@ -895,10 +895,24 @@ class RAGSearchMixin(RAGIndexMixin):
                             "SELECT value FROM rag_meta WHERE key='chunk_fts_path_rows_version'"
                         ).fetchone()
                         if version and version[0] == "1":
-                            bounds = con.execute(
-                                "SELECT min(fts_rowid),max(fts_rowid) FROM chunk_fts_path_rows WHERE workspace=?",
-                                (workspace,),
+                            # The map is keyed by (workspace, path, fts_rowid), so
+                            # MIN/MAX alone scans every path even for a missing term.
+                            # Only use hit bounds when the entire posting list fits.
+                            # Both routes still rank and filter within this snapshot.
+                            hits = con.execute(
+                                "SELECT min(rowid),max(rowid),count(*) FROM "
+                                "(SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ? LIMIT 65)",
+                                (fts_expr,),
                             ).fetchone()
+                            if bounded and _search_limit_reached(deadline, cancel_event):
+                                raise RAGFTSDeadlineExceeded("RAG FTS5 search exceeded its budget")
+                            if hits[2] <= 64:
+                                bounds = hits[:2]
+                            else:
+                                bounds = con.execute(
+                                    "SELECT min(fts_rowid),max(fts_rowid) FROM chunk_fts_path_rows WHERE workspace=?",
+                                    (workspace,),
+                                ).fetchone()
                     except sqlite3.Error:
                         if _search_limit_reached(deadline, cancel_event):
                             raise
@@ -915,6 +929,8 @@ class RAGSearchMixin(RAGIndexMixin):
                            ORDER BY chunk_fts.rank LIMIT ?""",
                         (workspace, *space_params, fts_expr, *rowid_params, limit),
                     ).fetchall()
+                if bounded and _search_limit_reached(deadline, cancel_event):
+                    raise RAGFTSDeadlineExceeded("RAG FTS5 search exceeded its budget")
                 candidates = [
                     {
                         "path": r[0], "chunk_no": r[1], "text": r[2], "content_hash": r[3],

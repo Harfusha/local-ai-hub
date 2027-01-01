@@ -169,3 +169,92 @@ def test_unscoped_fts_bounds_preserve_interleaved_results_and_snapshot(tmp_path)
         writer.commit()
         current = search._search_fts_candidates("GraphRAG repository_id tenant", "target", embedding_space="space")
         assert current == legacy
+
+
+@pytest.mark.parametrize("match_count", [0, 1, 64, 65, 200])
+def test_unscoped_fts_sparse_matches_avoid_scanning_workspace_map(tmp_path, match_count):
+    database = tmp_path / "sparse.sqlite3"
+    with closing(sqlite3.connect(database)) as con:
+        con.executescript("""
+            CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT);
+            INSERT INTO rag_meta VALUES('chunk_fts_path_rows_version','1');
+            CREATE TABLE chunks(workspace TEXT,path TEXT,chunk_no INTEGER,text TEXT,content_hash TEXT,
+                embedding_space TEXT, PRIMARY KEY(workspace,path,chunk_no));
+            CREATE VIRTUAL TABLE chunk_fts USING fts5(workspace UNINDEXED,path UNINDEXED,chunk_no UNINDEXED,text);
+            CREATE TABLE chunk_fts_path_rows(fts_rowid INTEGER PRIMARY KEY,workspace TEXT,path TEXT);
+            CREATE INDEX idx_map ON chunk_fts_path_rows(workspace,path,fts_rowid);
+        """)
+        rows = [("target", str(i), 0, "noise", "hash", "space") for i in range(5000)]
+        for i in range(match_count):
+            rows.insert(i * 20, (
+                "foreign" if i % 7 == 1 else "target", f"match/{i}", 0,
+                "rare " + "extra " * (i % 5), f"hash-{i}", "other" if i % 7 == 2 else "space",
+            ))
+        con.executemany("INSERT INTO chunks VALUES(?,?,?,?,?,?)", rows)
+        con.execute("INSERT INTO chunk_fts SELECT workspace,path,chunk_no,text FROM chunks")
+        con.execute("INSERT INTO chunk_fts_path_rows SELECT rowid,workspace,path FROM chunk_fts")
+        con.commit()
+
+    class Search(RAGSearchMixin):
+        steps = 0
+
+        def _connect(self):
+            con = sqlite3.connect(database)
+
+            def progress():
+                self.steps += 1
+                return 0
+
+            con.set_progress_handler(progress, 100)
+            return con
+
+    def search():
+        return store._search_fts_candidates(
+            "rare", "target", limit=200, embedding_space="space", excluded_paths={"match/3"},
+        )
+
+    store = Search()
+    mapped = search()
+    steps = store.steps
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("DELETE FROM rag_meta")
+        con.commit()
+    assert mapped == search()
+    assert {row["path"] for row in mapped["candidates"]} == {
+        f"match/{i}" for i in range(match_count) if i % 7 not in (1, 2) and i != 3
+    }
+    if match_count <= 64:
+        # Even with 5000 unrelated paths, work scales with the sparse hits.
+        assert steps < 100
+
+
+@pytest.mark.parametrize("query", ["missing", "needle"])
+def test_short_fts_read_observes_cancellation_before_publishing(query):
+    from threading import Event
+
+    cancelled = Event()
+
+    class Search(RAGSearchMixin):
+        def _connect(self):
+            con = sqlite3.connect(":memory:")
+            con.executescript("""
+                CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT);
+                INSERT INTO rag_meta VALUES('chunk_fts_path_rows_version','1');
+                CREATE TABLE chunks(workspace TEXT,path TEXT,chunk_no INTEGER,text TEXT,content_hash TEXT);
+                CREATE VIRTUAL TABLE chunk_fts USING fts5(workspace UNINDEXED,path UNINDEXED,chunk_no UNINDEXED,text);
+                CREATE TABLE chunk_fts_path_rows(fts_rowid INTEGER PRIMARY KEY,workspace TEXT,path TEXT);
+                INSERT INTO chunks VALUES('w','a',0,'needle','hash');
+                INSERT INTO chunk_fts VALUES('w','a',0,'needle');
+                INSERT INTO chunk_fts_path_rows VALUES(1,'w','a');
+            """)
+
+            def cancel_on_match(sql):
+                if "chunk_fts MATCH" in sql:
+                    cancelled.set()
+
+            con.set_trace_callback(cancel_on_match)
+            return con
+
+    with pytest.raises(TimeoutError, match="FTS5"):
+        Search()._search_fts_candidates(query, "w", cancel_event=cancelled)
+    assert cancelled.is_set()
