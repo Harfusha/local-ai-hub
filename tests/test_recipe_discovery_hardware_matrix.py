@@ -158,3 +158,46 @@ def test_unknown_hardware_does_not_infer_backends_or_select_unqualified_candidat
     assert "candidate_not_qualified" in reasons
     assert "missing_capability:accelerator:npu" in reasons
     assert "missing_capability:backend:npu-qualified" in reasons
+
+
+
+@pytest.mark.parametrize(
+    "capabilities,expected_candidate,other_candidate",
+    [
+        (
+            ["os:linux", "cpu:x86_64", "cpu:avx2", "backend:cpu-qualified"],
+            "x86-avx2",
+            "arm-neon",
+        ),
+        (
+            ["os:linux", "cpu:arm64", "cpu:neon", "backend:cpu-qualified"],
+            "arm-neon",
+            "x86-avx2",
+        ),
+    ],
+)
+def test_supported_cpu_architecture_selects_compatible_qualified_recipe(
+    capabilities: list[str], expected_candidate: str, other_candidate: str
+):
+    candidates = [
+        _candidate(
+            "x86-avx2",
+            requires=["os:linux", "cpu:x86_64", "cpu:avx2", "backend:cpu-qualified"],
+        ),
+        _candidate(
+            "arm-neon",
+            requires=["os:linux", "cpu:arm64", "cpu:neon", "backend:cpu-qualified"],
+        ),
+    ]
+
+    plan = build_recipe_discovery_plan(
+        hardware={"capabilities": capabilities, "available_resources": {"ram_gib": 32}},
+        candidates=candidates,
+        role="inference",
+    )
+
+    assert plan["baseline"]["candidate_id"] == expected_candidate
+    assert plan["baseline"]["activation_authorized"] is False
+    rejected = {row["candidate_id"]: row["reasons"] for row in plan["rejected_candidates"]}
+    assert other_candidate in rejected
+    assert any(reason.startswith("missing_capability:cpu:") for reason in rejected[other_candidate])
