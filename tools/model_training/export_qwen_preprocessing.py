@@ -59,6 +59,13 @@ def export_qwen_preprocessing(*, base: Path, adapter: Path, receipt: Path, recei
     if not isinstance(training, dict):
         raise ValueError("invalid Qwen training settings")
     data_class = training.get("data_class", run.get("data_class"))
+    if data_class not in ("synthetic-fixture", "operator-reviewed-local"):
+        raise ValueError("run manifest does not identify the selected Qwen Q4 target")
+    from .teacher_evidence_identity import teacher_evidence_identity, validate_teacher_evidence_identity
+
+    evidence = validate_teacher_evidence_identity(record.get("teacher_evidence_identity"), data_class)
+    if evidence != teacher_evidence_identity(training.get("teacher_quality"), data_class):
+        raise ValueError("Qwen teacher evidence differs from run manifest")
     if (not isinstance(run, dict) or not isinstance(target, dict)
             or run.get("task_type") != "preprocessing_sft" or target.get("model_family") != "qwen3.5-4b"
             or target.get("deployment_quantization") != "Q4_K_M"
@@ -96,6 +103,7 @@ def export_qwen_preprocessing(*, base: Path, adapter: Path, receipt: Path, recei
     if converter_source_digest(converter) != converter_source_sha256:
         raise ValueError("converter source identity changed")
     manifest = {"schema": "qwen_preprocessing_q4_export.v1", "data_class": data_class,
+                "teacher_evidence_identity": evidence,
                 "base_model_revision": record["base_revision"],
                 "base_tree_sha256": base_tree_sha256, "adapter_sha256": actual_adapter,
                 "training_receipt_sha256": receipt_sha256, "run_manifest_sha256": record["run_manifest_sha256"],

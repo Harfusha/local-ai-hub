@@ -117,6 +117,7 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
     if input_pins is not None and hashlib.sha256(manifest_bytes).hexdigest() != input_pins["manifest"]:
         raise ValueError("training manifest changed")
     config = load_run_manifest(manifest_path, manifest_bytes=manifest_bytes)
+    teacher_evidence = None
     if config["task_type"] == "preprocessing_sft":
         if config.get("backend", "transformers_lora") != "transformers_lora":
             raise ValueError("preprocessing SFT requires the selected Transformers backend")
@@ -129,7 +130,8 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
             from .shared_training_service import _require_teacher_quality
 
             approved = read_pinned_json(Path(approved_manifest_path), config["approved_manifest_sha256"])
-            _require_teacher_quality({"training": {**training, "data_class": "operator-reviewed-local"}}, approved)
+            teacher_evidence = _require_teacher_quality(
+                {"training": {**training, "data_class": "operator-reviewed-local"}}, approved)
         verified["manifest"] = hashlib.sha256(manifest_bytes).hexdigest()
         if input_pins is not None and any(input_pins.get(key) != value for key, value in verified.items()):
             raise ValueError("preprocessing input pins differ from approved data")
@@ -442,6 +444,8 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
     if config["task_type"] == "preprocessing_sft":
         from .artifact_identity import artifact_sha256_map
         record["adapter_sha256"] = artifact_sha256_map(output_dir)
+        record["teacher_evidence_identity"] = teacher_evidence
+        record["training"].pop("teacher_quality", None)
     (output_dir / "training_run.json").write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     del model, tokenizer, optimizer, train_rows, encoded
     gc.collect()

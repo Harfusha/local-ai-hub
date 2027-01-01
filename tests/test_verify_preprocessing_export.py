@@ -74,6 +74,29 @@ def test_rejects_wrong_receipt_and_model(export):
         verify_preprocessing_export(**args)
 
 
+def test_export_requires_path_free_reviewed_teacher_identity(export):
+    args, manifest, _, _ = export
+    path = args["directory"] / "manifest.json"
+    manifest["data_class"] = "operator-reviewed-local"
+    identity = {"schema": "teacher-evidence-identity-v1", "teacher_model": "fixture/teacher",
+                "teacher_revision": "fixture-revision",
+                **{key: "a" * 64 for key in ("gold_sha256", "policy_sha256", "evaluation_sha256", "review_sha256")}}
+
+    def check(value):
+        manifest["teacher_evidence_identity"] = value
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        return verify_preprocessing_export(**{**args, "manifest_sha256": sha256_file(path)})
+
+    with pytest.raises(ValueError, match="teacher evidence"):
+        check(None)
+    with pytest.raises(ValueError, match="teacher evidence"):
+        check({**identity, "review_path": "private/path"})
+    assert check(identity)["teacher_evidence_identity"] == identity
+    manifest["data_class"] = "synthetic-fixture"
+    with pytest.raises(ValueError, match="synthetic evidence"):
+        check(identity)
+
+
 def test_rejects_path_escape(export, tmp_path):
     args, _, _, _ = export
     with pytest.raises(ValueError, match="inside the model store"):

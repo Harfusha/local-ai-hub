@@ -14,6 +14,7 @@ import tempfile
 
 from tools.model_training.nomic_training_runner import _tree_fingerprint
 from tools.model_training.gguf_inspect import verify_gguf_quantization
+from tools.model_training.teacher_evidence_identity import validate_teacher_evidence_identity
 
 MODEL_STORE = Path("C:/AI/models")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -85,6 +86,9 @@ def verify_nomic_q5_export(*, directory: Path, manifest_sha256: str,
             or not _SHA.fullmatch(checkpoint_tree_sha256)
             or manifest.get("checkpoint_tree_sha256") != checkpoint_tree_sha256):
         raise ValueError("export manifest does not match the requested checkpoint contract")
+    if "teacher_evidence_identity" not in manifest:
+        raise ValueError("export lacks teacher evidence identity")
+    validate_teacher_evidence_identity(manifest["teacher_evidence_identity"], manifest.get("data_class"))
     _pinned(model_path, manifest.get("gguf_sha256", ""))
     if model_path.stat().st_size != manifest.get("gguf_bytes"):
         raise ValueError("GGUF size differs from manifest")
@@ -118,6 +122,9 @@ def export_nomic_q5(*, checkpoint: Path, receipt: Path, receipt_sha256: str,
             or not _REVISION.fullmatch(record["base_model_revision"])
             or record.get("deploy_dimension") != 256 or record.get("activated") is not False):
         raise ValueError("receipt is not an inactive 256D Nomic training run")
+    if "teacher_evidence_identity" not in record:
+        raise ValueError("training receipt lacks teacher evidence identity")
+    evidence_identity = validate_teacher_evidence_identity(record["teacher_evidence_identity"], record.get("data_class"))
     tree_hash, count = _tree_fingerprint(checkpoint)
     if tree_hash != record.get("model_tree_sha256") or count != record.get("model_file_count"):
         raise ValueError("checkpoint differs from training receipt")
@@ -129,6 +136,7 @@ def export_nomic_q5(*, checkpoint: Path, receipt: Path, receipt_sha256: str,
         raise ValueError("converter source identity changed")
     manifest = {
         "schema": "nomic_q5_export.v1", "base_model": record["base_model"],
+        "data_class": record["data_class"], "teacher_evidence_identity": evidence_identity,
         "base_model_revision": record["base_model_revision"], "deploy_dimension": 256,
         "dimension_verified": False,
         "checkpoint_tree_sha256": tree_hash, "training_receipt_sha256": receipt_sha256,

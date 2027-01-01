@@ -47,10 +47,11 @@ def train_gemma_qat(*, base: Path, base_sha256: str, base_revision: str, approve
     approved_manifest = read_pinned_json(approved, approved_sha256)
     validate_pipeline_manifest(approved_manifest, task_type="preprocessing")
     validate_preprocessing_data_class(approved_manifest, data_class)
+    teacher_evidence = None
     if data_class == "operator-reviewed-local":
         from .shared_training_service import _require_teacher_quality
 
-        _require_teacher_quality({"training": {"data_class": data_class, "teacher_quality": teacher_quality}},
+        teacher_evidence = _require_teacher_quality({"training": {"data_class": data_class, "teacher_quality": teacher_quality}},
                                  approved_manifest)
     rows = export_preprocessing_sft_rows(approved_manifest)
     groups, sources = {}, {}
@@ -68,7 +69,8 @@ def train_gemma_qat(*, base: Path, base_sha256: str, base_revision: str, approve
                     learning_rate=learning_rate, accumulation=accumulation, max_length=max_length, seed=seed,
                     trainer_sha256=sha256_file(Path(__file__)), qat_sha256=sha256_file(Path(__file__).with_name("gemma_qat.py")),
                     checkpoint_sha256=sha256_file(Path(__file__).with_name("epoch_checkpoint.py")),
-                    exporter_sha256=sha256_file(Path(__file__).with_name("pipeline_export.py")))
+                    exporter_sha256=sha256_file(Path(__file__).with_name("pipeline_export.py")),
+                    teacher_evidence_identity=teacher_evidence)
     if output.exists() and (resume_from is None or any(p.name != ".checkpoints" for p in output.iterdir())):
         raise ValueError("output must be new or contain only resumable checkpoints")
     if admitted(dict(settings)) is not True:

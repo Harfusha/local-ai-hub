@@ -23,7 +23,7 @@ QWEN_TRAINER = "preprocessing_qwen_shared"
 GEMMA_TRAINER = "preprocessing_gemma_qat"
 
 
-def _require_teacher_quality(manifest: dict, approved: dict, *, task: str = "preprocessing") -> None:
+def _require_teacher_quality(manifest: dict, approved: dict, *, task: str = "preprocessing") -> dict | None:
     training = manifest["training"]
     if training.get("data_class") != "operator-reviewed-local":
         return
@@ -78,6 +78,18 @@ def _require_teacher_quality(manifest: dict, approved: dict, *, task: str = "pre
         raise ValueError("invalid operator teacher review timestamp") from exc
     if reviewed_at.tzinfo is None:
         raise ValueError("operator teacher review requires timezone")
+    from .teacher_evidence_identity import teacher_evidence_identity
+
+    return teacher_evidence_identity(quality, "operator-reviewed-local")
+
+
+def _verify_teacher_receipt(receipt: dict, data_class: str, quality) -> None:
+    from .teacher_evidence_identity import teacher_evidence_identity, validate_teacher_evidence_identity
+
+    expected = teacher_evidence_identity(quality, data_class)
+    actual = validate_teacher_evidence_identity(receipt.get("teacher_evidence_identity"), data_class)
+    if actual != expected or (data_class == "operator-reviewed-local" and receipt.get("data_class") != data_class):
+        raise ValueError("completed teacher evidence identity changed")
 
 
 def _decision_teacher_preflight(job: dict, approved: dict, role: str, quality: dict | None) -> None:
@@ -258,6 +270,7 @@ def verify_completed_nomic_job(job: dict, model_store: Path) -> None:
             or receipt.get("dataset_sha256") != dataset_sha
             or receipt.get("base_model_revision") != manifest["base_model_revision"]):
         raise ValueError("completed Nomic receipt identity changed")
+    _verify_teacher_receipt(receipt, manifest.get("data_class"), recipe.get("teacher_quality"))
     digest, count = _tree_fingerprint(model)
     if digest != receipt.get("model_tree_sha256") or count != receipt.get("model_file_count"):
         raise ValueError("completed Nomic model fingerprint changed")
@@ -294,6 +307,12 @@ def verify_completed_qwen_job(job: dict, model_store: Path) -> None:
             or receipt.get("train_sha256") != pins["train"]
             or receipt.get("evaluation_sha256") != pins["evaluation"]):
         raise ValueError("completed Qwen receipt identity changed")
+    training = config["training"]
+    receipt_training = receipt.get("training", {})
+    if not isinstance(receipt_training, dict):
+        raise ValueError("completed Qwen training settings invalid")
+    _verify_teacher_receipt({**receipt, "data_class": receipt_training.get("data_class")},
+                            training["data_class"], training.get("teacher_quality"))
     with (output / "training_run.json").open("rb") as stream:
         raw = stream.read(2 * 1024 * 1024 + 1)
     if len(raw) > 2 * 1024 * 1024 or json.loads(raw) != receipt:
@@ -318,6 +337,7 @@ class SharedTrainingService:
         self.decision_outputs = {}
         self._teacher_checks = {}
         quality_by_role = json.loads(json.dumps(decision_teacher_quality or {}, allow_nan=False))
+        self._decision_teacher_quality = quality_by_role
 
         def guard(trainer, check):
             original = self.orchestrator._trainers[trainer]
@@ -398,6 +418,7 @@ class SharedTrainingService:
                 or sha256_file(artifact) != checkpoint.get("artifact_sha256")):
             raise ValueError("completed Decision artifact identity changed")
         receipt = read_pinned_json(report, checkpoint.get("report_sha256", ""))
+        _verify_teacher_receipt(receipt, receipt.get("data_class"), self._decision_teacher_quality.get(role))
         if (receipt.get("dataset_manifest_sha256") != digest
                 or receipt.get("artifact_sha256") != checkpoint["artifact_sha256"]
                 or receipt.get("role") != role or receipt.get("qualification") != "training_only_not_qualified"
@@ -440,7 +461,10 @@ class SharedTrainingService:
                 manifest = read_pinned_json(Path(recipe["run_manifest_path"]), job["manifest_sha256"])
                 target, training = manifest["preprocessing_target"], manifest["training"]
                 output = _within(Path(manifest["output_dir"]), self.model_store)
-                verify_gemma_receipt(job["checkpoint"], output=output,
+                from .teacher_evidence_identity import teacher_evidence_identity
+
+                teacher_evidence = teacher_evidence_identity(training.get("teacher_quality"), training["data_class"])
+                verify_gemma_receipt(job["checkpoint"], output=output, teacher_evidence=teacher_evidence,
                     approved_sha256=manifest["approved_manifest_sha256"],
                     base_sha256=target["base_snapshot_sha256"], base_revision=target["base_model_revision"],
                     data_class=training["data_class"],

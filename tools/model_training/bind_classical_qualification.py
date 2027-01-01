@@ -47,6 +47,12 @@ def bind(manifest: dict, training_path: Path, artifact_path: Path, baseline_path
             or training.get("qualification") != "training_only_not_qualified"
             or training.get("activation") != "not_performed"):
         raise ValueError("training receipt does not match artifact and approved manifest")
+    from .teacher_evidence_identity import validate_teacher_evidence_identity
+    teacher_evidence = validate_teacher_evidence_identity(training.get("teacher_evidence_identity"), training.get("data_class"))
+    if evidence_class == "operator-reviewed-local" and training.get("data_class") != evidence_class:
+        raise ValueError("reviewed qualification requires reviewed training evidence")
+    if evidence_class == "synthetic-fixture" and training.get("data_class") != evidence_class:
+        raise ValueError("synthetic qualification requires synthetic training evidence")
     model = LinearDecisionModel.from_dict(json.loads(artifact_bytes))
     for split, filename in config["splits"].items():
         split_rows = [json.loads(line) for line in (config_path.parent / filename).read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -83,7 +89,7 @@ def bind(manifest: dict, training_path: Path, artifact_path: Path, baseline_path
         "training_run_sha256": hashlib.sha256(training_path.read_bytes()).hexdigest(),
         "candidate_artifact_bundle_sha256": artifact_bundle_sha256({artifact_path.name: artifact_hash}),
         "trainer": "decision_classical", "dataset_manifest_sha256": manifest["sha256"],
-        "evidence_class": evidence_class,
+        "evidence_class": evidence_class, "teacher_evidence_identity": teacher_evidence,
     })
     result["activation_eligible"] = (evidence_class == "operator-reviewed-local"
                                      and result["recommendation"] == "shadow_candidate"

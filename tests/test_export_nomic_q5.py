@@ -24,6 +24,7 @@ def inputs(tmp_path):
     digest, count = _tree_fingerprint(checkpoint)
     receipt = run / "training_receipt.json"
     receipt.write_text(json.dumps({"task_type": "embedding_nomic_contrastive",
+        "data_class": "synthetic-fixture", "teacher_evidence_identity": None,
         "base_model": "nomic-ai/nomic-embed-text-v2-moe", "base_model_revision": "a" * 40,
         "deploy_dimension": 256, "activated": False, "model_tree_sha256": digest,
         "model_file_count": count}), encoding="utf-8")
@@ -59,12 +60,21 @@ def test_plan_and_export_are_unqualified(inputs, monkeypatch):
     result = export_nomic_q5(**inputs, execute=True)
     assert result["status"] == "exported_unqualified"
     assert result["qualified"] is False and result["activated"] is False
+    assert result["data_class"] == "synthetic-fixture"
+    assert result["teacher_evidence_identity"] is None
     assert result["gguf_sha256"] == sha(inputs["output"] / "model-Q5_K_M.gguf")
     assert len(calls) == 2 and calls[1][-1] == "Q5_K_M"
     assert json.loads((inputs["output"] / "manifest.json").read_text()) == result
     verification = dict(directory=inputs["output"], manifest_sha256=sha(inputs["output"] / "manifest.json"),
                         checkpoint_tree_sha256=result["checkpoint_tree_sha256"], model_store=inputs["model_store"])
     assert verify_nomic_q5_export(**verification) == result
+    manifest_path = inputs["output"] / "manifest.json"
+    original = manifest_path.read_bytes()
+    invalid = {**result, "data_class": "operator-reviewed-local"}
+    manifest_path.write_text(json.dumps(invalid), encoding="utf-8")
+    with pytest.raises(ValueError, match="teacher evidence identity"):
+        verify_nomic_q5_export(**{**verification, "manifest_sha256": sha(manifest_path)})
+    manifest_path.write_bytes(original)
     with pytest.raises(ValueError, match="checkpoint contract"):
         verify_nomic_q5_export(**{**verification, "checkpoint_tree_sha256": "0" * 64})
     (inputs["output"] / "model-Q5_K_M.gguf").write_bytes(b"GGUFmodified")
@@ -85,6 +95,30 @@ def test_rejects_changed_checkpoint_and_tool(inputs):
     inputs["converter"].write_bytes(b"changed")
     inputs["checkpoint"].joinpath("weights.fixture").write_bytes(b"synthetic checkpoint")
     with pytest.raises(ValueError, match="pinned file"):
+        export_nomic_q5(**inputs)
+
+
+def test_reviewed_evidence_is_bound_and_invalid_identity_is_rejected(inputs):
+    identity = {"schema": "teacher-evidence-identity-v1", "teacher_model": "fixture/teacher",
+                "teacher_revision": "a" * 40, "gold_sha256": "1" * 64,
+                "policy_sha256": "2" * 64, "evaluation_sha256": "3" * 64,
+                "review_sha256": "4" * 64}
+    receipt = json.loads(inputs["receipt"].read_text(encoding="utf-8"))
+    receipt.update(data_class="operator-reviewed-local", teacher_evidence_identity=identity)
+    inputs["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    inputs["receipt_sha256"] = sha(inputs["receipt"])
+    plan = export_nomic_q5(**inputs)
+    assert plan["teacher_evidence_identity"] == identity
+    assert plan["data_class"] == "operator-reviewed-local"
+    receipt["teacher_evidence_identity"]["review_path"] = "private"
+    inputs["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    inputs["receipt_sha256"] = sha(inputs["receipt"])
+    with pytest.raises(ValueError, match="teacher evidence identity"):
+        export_nomic_q5(**inputs)
+    del receipt["teacher_evidence_identity"]
+    inputs["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    inputs["receipt_sha256"] = sha(inputs["receipt"])
+    with pytest.raises(ValueError, match="lacks teacher evidence identity"):
         export_nomic_q5(**inputs)
 
 

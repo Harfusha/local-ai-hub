@@ -59,6 +59,9 @@ def train_selected(manifest, role, limits, output_dir, *, seed=17, include_tfidf
     from .train_decision_classical import _canonical, _sha256
     if _sha256(_canonical(artifact)) != digests[winner]:
         raise ValueError("selected candidate changed during final fit")
+    if (report.get("data_class") != selection["data_class"]
+            or report.get("teacher_evidence_identity") != selection["teacher_evidence_identity"]):
+        raise ValueError("selected candidate teacher evidence changed during final fit")
     report["candidate_selection"] = selection
     report["selection_policy"] = {"role": role, "seed": seed, "limits": dict(limits),
                                   "include_tfidf": include_tfidf}

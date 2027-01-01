@@ -83,6 +83,14 @@ def register_preprocessing_sft_trainer(
         receipt = train(manifest_path, allow_model_download=False, **options)
         if not isinstance(receipt, Mapping) or receipt.get("task_type") != "preprocessing_sft":
             raise ValueError("trainer did not return a preprocessing_sft receipt")
+        training = run_manifest.get("training") or {}
+        data_class = training.get("data_class", run_manifest.get("data_class"))
+        if data_class == "operator-reviewed-local":
+            from .teacher_evidence_identity import teacher_evidence_identity, validate_teacher_evidence_identity
+
+            actual = validate_teacher_evidence_identity(receipt.get("teacher_evidence_identity"), data_class)
+            if actual != teacher_evidence_identity(training.get("teacher_quality"), data_class):
+                raise ValueError("Qwen teacher evidence differs from run manifest")
         if _sha256(manifest_path) != expected:
             raise ValueError("training run manifest changed while trainer was running")
         return {

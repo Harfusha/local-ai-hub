@@ -10,7 +10,7 @@ from .train_decision_classical import _canonical
 from .train_selected_decision import train_selected
 
 
-def _contract(manifest, *, role, output_dir, output_root, limits, seed=17, include_tfidf=False, include_stumps=False, include_mlp=False, include_hybrid=False):
+def _contract(manifest, *, role, output_dir, output_root, limits, seed=17, include_tfidf=False, include_stumps=False, include_mlp=False, include_hybrid=False, teacher_quality=None):
     digest = _decision_manifest_identity(manifest, role=role)
     if type(seed) is not int or seed < 0 or type(include_tfidf) is not bool or type(include_stumps) is not bool or type(include_mlp) is not bool or type(include_hybrid) is not bool:
         raise ValueError("invalid selection settings")
@@ -24,7 +24,13 @@ def _contract(manifest, *, role, output_dir, output_root, limits, seed=17, inclu
         policy["include_mlp"] = True
     if include_hybrid:
         policy["include_hybrid"] = True
+    from .decision_training_admission import decision_training_admission
+    from .teacher_evidence_identity import teacher_evidence_identity
+    data_class = decision_training_admission(manifest, role, teacher_quality)
+    evidence = teacher_evidence_identity(teacher_quality, data_class)
     binding = {"policy": policy, "output": str(destination)}
+    if evidence is not None:
+        binding["teacher_evidence_identity"] = evidence
     policy_sha = hashlib.sha256(_canonical(binding)).hexdigest()
     recipe = {"trainer": f"decision_selected:{role}", "kind": "decision_selected",
               "role": role, "seed": seed, "policy_sha256": policy_sha}
@@ -35,7 +41,11 @@ def register_selected_decision(orchestrator, *, manifest, teacher_quality=None, 
     """Keep approved rows in the worker, never in the durable job recipe."""
     snapshot = json.loads(_canonical(manifest))
     quality_snapshot = json.loads(_canonical(teacher_quality))
-    digest, recipe, policy, destination, root = _contract(snapshot, **settings)
+    digest, recipe, policy, destination, root = _contract(snapshot, teacher_quality=quality_snapshot, **settings)
+    from .decision_training_admission import decision_training_admission
+    from .teacher_evidence_identity import teacher_evidence_identity
+    data_class = decision_training_admission(snapshot, policy["role"], quality_snapshot)
+    evidence = teacher_evidence_identity(quality_snapshot, data_class)
 
     def run(job):
         if job.get("manifest_sha256") != digest or job.get("recipe") != recipe:
@@ -60,7 +70,8 @@ def register_selected_decision(orchestrator, *, manifest, teacher_quality=None, 
         report_bytes = report.read_bytes()
         receipt = json.loads(report_bytes)
         artifact_sha = hashlib.sha256(raw).hexdigest()
-        if (receipt.get("selection_policy") != policy or receipt.get("dataset_manifest_sha256") != digest
+        if (receipt.get("data_class") != data_class or receipt.get("teacher_evidence_identity") != evidence
+                or receipt.get("selection_policy") != policy or receipt.get("dataset_manifest_sha256") != digest
                 or receipt.get("artifact_sha256") != artifact_sha or receipt.get("role") != policy["role"]
                 or receipt.get("qualification") != "training_only_not_qualified"
                 or receipt.get("activation") != "not_performed"
@@ -77,5 +88,5 @@ def register_selected_decision(orchestrator, *, manifest, teacher_quality=None, 
 
 
 def enqueue_selected_decision(orchestrator, job_id, *, manifest, **settings):
-    digest, recipe, _, _, _ = _contract(manifest, **settings)
+    digest, recipe, *_ = _contract(manifest, **settings)
     return orchestrator.enqueue(job_id, recipe, digest)

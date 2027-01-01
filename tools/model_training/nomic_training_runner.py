@@ -318,6 +318,9 @@ def make_local_nomic_trainer(
         _require_teacher_quality({"training": {"data_class": manifest.get("data_class"),
                                                "teacher_quality": teacher_quality}},
                                  approved, task="embedding")
+        from .teacher_evidence_identity import teacher_evidence_identity
+
+        evidence_identity = teacher_evidence_identity(teacher_quality, manifest.get("data_class"))
         revision = manifest["base_model_revision"]
         model_path = snapshots / revision
         if not _inside(model_path, store) or not model_path.is_dir():
@@ -437,6 +440,8 @@ def make_local_nomic_trainer(
         model_hash, model_files = _tree_fingerprint(partial_dir / "final_model")
         receipt = {
             "task_type": "embedding_nomic_contrastive",
+            "data_class": manifest.get("data_class"),
+            "teacher_evidence_identity": evidence_identity,
             "run_manifest_sha256": manifest_sha,
             "dataset_sha256": manifest["dataset_input"]["sha256"],
             "base_model": _MODEL_ID,

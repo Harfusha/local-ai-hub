@@ -29,7 +29,9 @@ def select(manifest, role, candidates, limits):
     rows = [row for row in manifest["examples"] if row["split"] == "dev"]
     if not rows or manifest.get("task_type") != role:
         raise ValueError("matching development split required")
+    from .teacher_evidence_identity import validate_teacher_evidence_identity
     results = []
+    evidence_binding = None
     for item in candidates:
         path = Path(item["artifact"])
         with path.open("rb") as stream:
@@ -41,6 +43,12 @@ def select(manifest, role, candidates, limits):
         if (receipt.get("role") != role or receipt.get("dataset_manifest_sha256") != digest
                 or receipt.get("artifact_sha256") != digest_artifact or receipt.get("qualification") != "training_only_not_qualified"):
             raise ValueError("candidate training receipt mismatch")
+        identity = validate_teacher_evidence_identity(receipt.get("teacher_evidence_identity"), receipt.get("data_class"))
+        binding = (receipt["data_class"], identity)
+        if evidence_binding is None:
+            evidence_binding = binding
+        elif binding != evidence_binding:
+            raise ValueError("candidate teacher evidence mismatch")
         model = LinearDecisionModel.from_dict(json.loads(raw))
         if model.role != role or set(model.options) != set(options) or len(model.options) != len(options):
             raise ValueError("candidate role or options mismatch")
@@ -74,6 +82,8 @@ def select(manifest, role, candidates, limits):
     winner = max(eligible, key=lambda i: (results[i]["metrics"]["macro_f1"], results[i]["metrics"]["coverage"],
                                          -results[i]["metrics"]["false_accept_rate"], -i)) if eligible else None
     return {"role": role, "dataset_manifest_sha256": digest, "split": "dev", "results": results,
+            "data_class": evidence_binding[0] if evidence_binding else None,
+            "teacher_evidence_identity": evidence_binding[1] if evidence_binding else None,
             "selected_index": winner, "qualification": "not_performed", "activation": "not_performed"}
 
 

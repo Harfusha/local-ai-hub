@@ -492,6 +492,8 @@ def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17, ev
         raise ValueError("seed must be a non-negative integer")
     from tools.model_training.decision_training_admission import decision_training_admission
     data_class = decision_training_admission(manifest, role, teacher_quality)
+    from tools.model_training.teacher_evidence_identity import teacher_evidence_identity
+    teacher_evidence = teacher_evidence_identity(teacher_quality, data_class)
     rows, options, dataset_sha = _validated_rows(manifest, role)
     splits = {name: [row for row in rows if row["split"] == name] for name in _SPLITS}
     l2, grouped_validation = _grouped_regularization(splits["train"], options, seed)
@@ -508,7 +510,7 @@ def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17, ev
         "min_probability": min_probability, "min_margin": dev["min_margin"],
     }
     report = {
-        "schema_version": 1, "data_class": data_class, "role": role, "dataset_manifest_sha256": dataset_sha,
+        "schema_version": 1, "data_class": data_class, "teacher_evidence_identity": teacher_evidence, "role": role, "dataset_manifest_sha256": dataset_sha,
         "recipe": {"algorithm": "sparse-multinomial-logistic-sgd", "epochs": 400,
                    "learning_rate": rate, "l2": l2, "class_weighting": weighting},
         "grouped_validation": grouped_validation,

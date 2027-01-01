@@ -96,8 +96,11 @@ Pass `--teacher-quality` to the typed or selected Decision CLI, or
 `teacher_quality` to the Python training API. The Nomic native runner accepts
 the same argument. Qwen reads the evidence from the pinned run manifest.
 Gemma accepts `teacher_quality` in its Python entry point and shared job recipe.
-All paths require the exact approved manifest. Synthetic results remain
-unqualified and cannot be promoted.
+All paths require the exact approved manifest. Reviewed training receipts and
+exports carry a path-free `teacher_evidence_identity` with teacher, gold,
+policy, evaluation and review pins. Completed-job reuse checks it against the
+reviewed job. This identity records provenance and grants no authorization.
+Synthetic results remain unqualified and cannot be promoted.
 
 ## Teacher queue selection
 

@@ -54,6 +54,9 @@ def export_gemma_qat(*, base: Path, adapter: Path, receipt: Path, receipt_sha256
             or record.get("identity", {}).get("base_model") != "google/gemma-4-E2B-it"):
         raise ValueError("receipt is not an inactive Gemma QAT run")
     identity = record["identity"]
+    from .teacher_evidence_identity import validate_teacher_evidence_identity
+
+    evidence = validate_teacher_evidence_identity(identity.get("teacher_evidence_identity"), identity.get("data_class"))
     if base_snapshot_digest(base) != identity.get("base_sha256"):
         raise ValueError("base snapshot differs from training receipt")
     _pinned(adapter / "qat_adapter.safetensors", record.get("adapter_sha256", ""))
@@ -72,7 +75,7 @@ def export_gemma_qat(*, base: Path, adapter: Path, receipt: Path, receipt_sha256
         raise ValueError("converter source identity changed")
     manifest = {"schema": "gemma_qat_q4_export.v1", "training_receipt_sha256": receipt_sha256,
                 "base_revision": identity.get("base_revision"), "base_sha256": identity["base_sha256"],
-                "data_class": identity.get("data_class"),
+                "data_class": identity.get("data_class"), "teacher_evidence_identity": evidence,
                 "adapter_sha256": record["adapter_sha256"], "adapter_config_sha256": record["adapter_config_sha256"],
                 "converter_sha256": converter_sha256, "converter_source_sha256": converter_source_sha256,
                 "quantizer_sha256": quantizer_sha256,

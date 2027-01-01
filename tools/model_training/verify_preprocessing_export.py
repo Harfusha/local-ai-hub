@@ -75,6 +75,9 @@ def verify_preprocessing_export(*, directory: Path, target: str, manifest_sha256
             or manifest.get("training_receipt_sha256") != training_receipt_sha256
             or type(manifest.get(revision_key)) is not str or not _REVISION.fullmatch(manifest[revision_key])):
         raise ValueError("export manifest does not match the requested training contract")
+    from .teacher_evidence_identity import validate_teacher_evidence_identity
+
+    validate_teacher_evidence_identity(manifest.get("teacher_evidence_identity"), manifest["data_class"])
     base_key = "base_tree_sha256" if target == "qwen35_4b_q4_dflash2" else "base_sha256"
     if any(type(manifest.get(key)) is not str or not _SHA.fullmatch(manifest[key])
            for key in (base_key, "converter_sha256", "converter_source_sha256", "quantizer_sha256")):

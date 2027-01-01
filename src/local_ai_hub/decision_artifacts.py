@@ -47,7 +47,7 @@ def _cached_qualification(path: str, qualification_sha256: str, role: str,
     report = json.loads(raw)
     if not isinstance(report, dict):
         raise ValueError("qualification report must be an object")
-    _qualified(report, role, artifact_sha256, contract_version)
+    _qualified(report, role, artifact_sha256, contract_version, allow_legacy=True)
 
 
 def clear_decision_model_cache() -> None:
@@ -288,14 +288,23 @@ def _json(path: Path, max_bytes: int) -> dict[str, Any]:
     return value
 
 
-def _valid_qualification_provenance(value: Any) -> bool:
+def _valid_qualification_provenance(value: Any, *, allow_legacy: bool = False) -> bool:
     if not isinstance(value, Mapping) or value.get("evidence_class") != "operator-reviewed-local":
         return False
     hashes = {"training_run_sha256", "candidate_artifact_bundle_sha256",
               "baseline_report_sha256", "candidate_report_sha256"}
-    if set(value) == hashes | {"trainer", "dataset_manifest_sha256", "evidence_class"}:
+    classical_keys = hashes | {"trainer", "dataset_manifest_sha256", "evidence_class"}
+    if set(value) in (classical_keys, classical_keys | {"teacher_evidence_identity"}):
         hashes.add("dataset_manifest_sha256")
         identity_ok = value["trainer"] == "decision_classical"
+        if "teacher_evidence_identity" in value:
+            from .teacher_evidence_identity import validate_teacher_evidence_identity
+            try:
+                validate_teacher_evidence_identity(value["teacher_evidence_identity"], value["evidence_class"])
+            except ValueError:
+                return False
+        elif not allow_legacy:
+            return False
     elif set(value) == hashes | {"base_model", "base_revision", "evidence_class"}:
         identity_ok = all(isinstance(value[key], str) and value[key].strip()
                           for key in ("base_model", "base_revision"))
@@ -304,7 +313,7 @@ def _valid_qualification_provenance(value: Any) -> bool:
     return bool(identity_ok and all(isinstance(value[key], str) and _SHA.fullmatch(value[key]) for key in hashes))
 
 
-def _qualified(report: Mapping[str, Any], role: str, artifact_sha: str, contract_version: str) -> None:
+def _qualified(report: Mapping[str, Any], role: str, artifact_sha: str, contract_version: str, *, allow_legacy: bool = False) -> None:
     """Check a complete content-bound receipt; this is not a signature check.
 
     A local SHA-256 receipt detects accidental or post-qualification changes. It
@@ -342,7 +351,7 @@ def _qualified(report: Mapping[str, Any], role: str, artifact_sha: str, contract
             or not isinstance(thresholds, Mapping) or not thresholds
             or not isinstance(checks, Mapping) or set(checks) != set(thresholds)
             or any(value is not True for value in checks.values())
-            or not _valid_qualification_provenance(provenance)
+            or not _valid_qualification_provenance(provenance, allow_legacy=allow_legacy)
             or not decision_promotion_ready(report)
             or not _paired_case_receipt(baseline, candidate, dataset)
             or not _receipt_metrics_match(baseline)
