@@ -123,6 +123,13 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
         from .preprocessing_training_inputs import preprocessing_training_pins
 
         verified = preprocessing_training_pins(config, approved_manifest_path)
+        training = config.get("training") or {}
+        if training.get("data_class", config.get("data_class")) == "operator-reviewed-local":
+            from .artifact_identity import read_pinned_json
+            from .shared_training_service import _require_teacher_quality
+
+            approved = read_pinned_json(Path(approved_manifest_path), config["approved_manifest_sha256"])
+            _require_teacher_quality({"training": {**training, "data_class": "operator-reviewed-local"}}, approved)
         verified["manifest"] = hashlib.sha256(manifest_bytes).hexdigest()
         if input_pins is not None and any(input_pins.get(key) != value for key, value in verified.items()):
             raise ValueError("preprocessing input pins differ from approved data")

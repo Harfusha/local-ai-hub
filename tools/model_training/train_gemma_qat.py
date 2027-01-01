@@ -35,6 +35,7 @@ def train_gemma_qat(*, base: Path, base_sha256: str, base_revision: str, approve
                     learning_rate: float, accumulation: int, max_length: int, seed: int,
                     data_class: str, admitted: Callable[[dict], bool], resume_from: Path | None = None,
                     model_store: Path = MODEL_STORE,
+                    teacher_quality: dict | None = None,
                     epoch_callback: Callable[[Path, int], None] | None = None) -> dict:
     """Caller owns GPU admission. This function never downloads or activates."""
     validate_qat_settings(base_revision=base_revision, rank=rank, alpha=alpha, epochs=epochs,
@@ -46,6 +47,11 @@ def train_gemma_qat(*, base: Path, base_sha256: str, base_revision: str, approve
     approved_manifest = read_pinned_json(approved, approved_sha256)
     validate_pipeline_manifest(approved_manifest, task_type="preprocessing")
     validate_preprocessing_data_class(approved_manifest, data_class)
+    if data_class == "operator-reviewed-local":
+        from .shared_training_service import _require_teacher_quality
+
+        _require_teacher_quality({"training": {"data_class": data_class, "teacher_quality": teacher_quality}},
+                                 approved_manifest)
     rows = export_preprocessing_sft_rows(approved_manifest)
     groups, sources = {}, {}
     for split, examples in rows.items():
@@ -188,6 +194,7 @@ def register_gemma_qat_trainer(orchestrator, *, admitted: Callable[[dict], bool]
         saved = job.get("checkpoint") or {}
         resume_path = saved.get("checkpoint_path") or recipe.get("resume_from")
         receipt = train_gemma_qat(base=Path(manifest["base_model"]), base_sha256=target["base_snapshot_sha256"],
+            teacher_quality=training.get("teacher_quality"),
             base_revision=target["base_model_revision"], approved=Path(recipe["approved_manifest_path"]),
             approved_sha256=manifest["approved_manifest_sha256"], output=Path(manifest["output_dir"]),
             rank=training["rank"], alpha=training["alpha"], epochs=training["epochs"],
