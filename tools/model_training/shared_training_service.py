@@ -104,7 +104,8 @@ def enqueue_shared_preprocessing(orchestrator, job_id: str, *, target: str, mani
 class SharedTrainingService:
     """Explicitly composed workers. The operator owns all resource admission."""
     def __init__(self, state_path: Path, *, admit: Callable[[dict], bool],
-                 decision_specs: tuple[dict, ...] = (), model_store: Path = MODEL_STORE,
+                 decision_specs: tuple[dict, ...] = (), decision_selection_specs: tuple[dict, ...] = (),
+                 model_store: Path = MODEL_STORE,
                  nomic_device: str = "cpu"):
         if not callable(admit):
             raise ValueError("resource admission callback required")
@@ -112,6 +113,10 @@ class SharedTrainingService:
         self.orchestrator = TrainingOrchestrator(ModelPipelineStore(state_path))
         for spec in decision_specs:
             register_classical_decision_trainer(self.orchestrator, **spec)
+        if decision_selection_specs:
+            from .selected_decision_adapter import register_selected_decision
+            for spec in decision_selection_specs:
+                register_selected_decision(self.orchestrator, **spec)
         register_nomic_contrastive_trainer(self.orchestrator, device=nomic_device, model_store_root=model_store,
             gpu_admission_check=lambda: self.admit({"phase": "gpu", "trainer": "embedding_nomic_contrastive"}) is True)
         register_gemma_qat_trainer(self.orchestrator,

@@ -12,7 +12,15 @@ directory. `--include-tfidf` also trains the text candidate and requires
 authorized text bound into each reviewed example. The command compares
 candidates on dev, evaluates only the selected candidate on test, and writes
 an inactive, unqualified artifact and report. If no candidate meets the dev
-limits, it writes no artifact. Independent qualification remains required. Nomic defaults to CPU.
+limits, it writes no artifact. Independent qualification remains required.
+
+For durable jobs, pass `decision_selection_specs` to `SharedTrainingService`.
+Each spec contains `manifest`, `role`, `output_root`, `output_dir`, `limits`
+and optional `seed` and `include_tfidf`. Queue the same spec with
+`enqueue_selected_decision` from `selected_decision_adapter`. The output
+directory is published after training completes. Reuse checks the artifact
+and report against the bound policy and manifest. Resource admission remains
+the service owner's responsibility. Nomic defaults to CPU.
 
 Use the existing Decision and Nomic enqueue helpers for those roles. For
 preprocessing, use `enqueue_shared_preprocessing` with the exact run manifest,

@@ -40,6 +40,8 @@ def train_selected(manifest, role, limits, output_dir, *, seed=17, include_tfidf
     if _sha256(_canonical(artifact)) != digests[winner]:
         raise ValueError("selected candidate changed during final fit")
     report["candidate_selection"] = selection
+    report["selection_policy"] = {"role": role, "seed": seed, "limits": dict(limits),
+                                  "include_tfidf": include_tfidf}
     write_artifact(artifact_path, artifact)
     write_report(report_path, report)
     return {"selection": selection, "written": True}
