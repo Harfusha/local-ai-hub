@@ -130,6 +130,32 @@ def test_no_baseline_when_all_measured_candidates_fail_floor():
     assert result["baseline"] is None
 
 
+def test_recommendation_binds_exact_catalog_variant_only():
+    from local_ai_hub.recipe_discovery import _scheduled_experiment_identity
+
+    option = {"id": "threads-2", "parameters": {"threads": 2}}
+    item = {**candidate("preferred"),
+            "model_identity": {"id": "model", "revision": "r", "sha256": "a" * 64},
+            "runtime_identity": {"id": "runtime", "version": "v", "closure_sha256": "b" * 64},
+            "capability_predicates": {"requires": ["cpu"]}, "experiment_options": [option]}
+    suite = {"suite_id": "suite", "data_sha256": "c" * 64, "seed": 0,
+             "methodology": {"id": "quality-v1"}, "quality_floor": 0.9}
+    identity, kind, _ = _scheduled_experiment_identity(item, option, role="embedding", benchmark_suite=suite)
+    assert kind == "recipe_experiment_store_v1"
+    observed = {**measurement("preferred", 0.95, 10), "experiment_id": identity, "stable_repeated_runs": True}
+    def discover(row):
+        return build_recipe_discovery_plan(hardware={"capabilities": {"cpu": True}}, candidates=[item],
+                                           role="embedding", measurements=[row], trusted_measurements=True,
+                                           benchmark_suite=suite)
+
+    binding = discover(observed)["benchmark"]["recommendation"]["recipe_binding"]
+    assert binding["status"] == "canonical_experiment"
+    assert binding["recipe"] == {"threads": 2} and binding["spec"]["config"] == {"threads": 2}
+    assert binding["activation_authorized"] is False
+    unknown = discover({**observed, "experiment_id": "unknown"})["benchmark"]["recommendation"]["recipe_binding"]
+    assert unknown["status"] == "unbound_measurement" and "recipe" not in unknown
+
+
 def test_resource_recommendation_requires_measured_primary_metric():
     result = plan([{**measurement("preferred", 0.95, 10), "stable_repeated_runs": True}],
                   priority=["vram", "quality"], benchmark_suite={"quality_floor": 0.9})

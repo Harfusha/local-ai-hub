@@ -215,6 +215,43 @@ def _scheduled_experiment_identity(
     return _experiment_id(candidate, option), "plan_only_missing:" + ",".join(missing), None
 
 
+def _bind_recommended_recipe(
+    measurement: Mapping[str, Any] | None, candidates: Sequence[tuple[Mapping[str, Any], list[str]]],
+    *, role: str, benchmark_suite: Mapping[str, Any] | None, features: set[str],
+) -> dict[str, Any]:
+    """Bind advice to an exact catalog experiment before exposing a configuration."""
+    if measurement is None:
+        return {"status": "no_recommendation"}
+    for candidate, _ in candidates:
+        if candidate["id"] != measurement.get("candidate_id"):
+            continue
+        recipe = candidate.get("recipe", {})
+        options = candidate.get("experiment_options", ())
+        if not isinstance(recipe, Mapping) or not isinstance(options, (list, tuple)):
+            break
+        for option in ({"id": "baseline", "parameters": recipe}, *options):
+            if (not isinstance(option, Mapping) or not _text(option.get("id"))
+                    or not isinstance(option.get("parameters"), Mapping)):
+                continue
+            requires = _requirements(option.get("requires"))
+            if any(name not in features for name in requires):
+                continue
+            parameters = option["parameters"]
+            backends = [*requires, *(parameters.get(key) for key in
+                        ("backend", "backend_id", "device", "accelerator", "runtime"))]
+            if any(type(value) is str and "vulkan" in value.casefold() for value in backends):
+                continue
+            identity, kind, source = _scheduled_experiment_identity(
+                candidate, option, role=role, benchmark_suite=benchmark_suite,
+            )
+            if identity == measurement.get("experiment_id") and kind == "recipe_experiment_store_v1" and source:
+                return {"status": "canonical_experiment", "experiment_id": identity,
+                        "option_id": option["id"], "recipe": {**recipe, **parameters},
+                        "spec": source["spec"], "activation_authorized": False}
+        break
+    return {"status": "unbound_measurement", "activation_authorized": False}
+
+
 def _provenance(candidate: Mapping[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for field in (
@@ -617,6 +654,9 @@ def build_recipe_discovery_plan(
             "candidate_id", "experiment_id", "measurement_id", "measurement_ids", "aggregation", *_METRICS
         )} if recommended_metric else None,
         "activation_authorized": False,
+        "recipe_binding": _bind_recommended_recipe(
+            recommended_metric, compatible, role=role, benchmark_suite=benchmark_suite, features=features,
+        ),
     }
     def qualification_rank(item: tuple[Mapping[str, Any], list[str]]) -> tuple[int, int, int, str]:
         candidate, preferred = item
