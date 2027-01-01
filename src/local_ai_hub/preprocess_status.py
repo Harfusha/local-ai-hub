@@ -904,6 +904,29 @@ def calculate_speed_and_eta(
     return "batch in progress", "measuring…" if remaining is not None else "—", progress_age_seconds
 
 
+def _file_phase_percent(done: int, total: int) -> float:
+    """Keep the one-decimal wire convention except at false endpoints."""
+    if done <= 0:
+        return 0.0
+    if done >= total:
+        return 100.0
+    percent = (done / total) * 100
+    rounded = round(percent, 1)
+    if rounded == 0.0:
+        return max(math.nextafter(0.0, 1.0), percent)
+    if rounded == 100.0:
+        return min(math.nextafter(100.0, 0.0), percent)
+    return rounded
+
+
+def _progress_label(percent: float) -> str:
+    if 0 < percent < 0.1:
+        return "<0.1%"
+    if 99.9 < percent < 100:
+        return ">99.9%"
+    return f"{percent}%"
+
+
 def format_status_details(
     *,
     row: Any,
@@ -961,7 +984,7 @@ def format_status_details(
         waiting_reason = (
             f"Index complete; {pending_stub_cards} card enrichments remain"
             if pending_stub_cards
-            else "100% complete and up to date"
+            else "Index complete"
         )
     elif is_model_waiting:
         waiting_reason = "Waiting for preprocessing model or resources"
@@ -987,8 +1010,8 @@ def format_status_details(
             return f"{label} · progress unavailable"
         if total == 0:
             return f"{label} · no registered files"
-        percent = round((complete / total) * 100, 1)
-        return f"{label}: {complete}/{total} files ({percent}%)"
+        percent = _file_phase_percent(complete, total)
+        return f"{label}: {complete}/{total} files ({_progress_label(percent)})"
 
     active_detail = ""
     if status_str == "error":
@@ -997,7 +1020,7 @@ def format_status_details(
         active_detail = (
             f"Index complete · {pending_stub_cards} awaiting enrichment"
             if pending_stub_cards
-            else "100% ready · Real-time file sync"
+            else "Index complete"
         )
     elif is_paused_row:
         active_detail = "Project is paused"
@@ -1006,18 +1029,18 @@ def format_status_details(
     elif is_model_waiting:
         active_detail = (
             f"{waiting_reason}: {effective_file_cards}/{total_files} files "
-            f"({phase_pct}%) · {pending_stub_cards} awaiting enrichment"
+            f"({_progress_label(phase_pct)}) · {pending_stub_cards} awaiting enrichment"
         )
     elif is_scheduler_waiting:
         active_detail = (
             f"{waiting_reason}: RAG-synced files {rag_files}/{total_files} "
-            f"({phase_pct}%)"
+            f"({_progress_label(phase_pct)})"
         )
     elif phase_str == "inventory":
         # Existing file refs may belong to the previous inventory generation.
         active_detail = "Discovering file inventory · total unknown"
     elif phase_str == "hash":
-        active_detail = f"Hashing content: {hashed_files}/{total_files} files ({phase_pct}%)"
+        active_detail = f"Hashing content: {hashed_files}/{total_files} files ({_progress_label(phase_pct)})"
     elif phase_str == "code_index":
         active_detail = index_detail("AST symbol extraction", "code_indexed")
     elif phase_str == "deterministic":
@@ -1028,11 +1051,11 @@ def format_status_details(
         state = reported.strip() if isinstance(reported, str) and reported.strip() else "unknown"
         active_detail = f"Serena LSP project indexing ({state})"
     elif phase_str == "lexical":
-        active_detail = f"FTS5 full-text indexing: {source_count}/{total_files} files ({phase_pct}%)"
+        active_detail = f"FTS5 full-text indexing: {source_count}/{total_files} files ({_progress_label(phase_pct)})"
     elif phase_str == "rag":
-        active_detail = f"RAG-synced files: {rag_files}/{total_files} files ({phase_pct}%)"
+        active_detail = f"RAG-synced files: {rag_files}/{total_files} files ({_progress_label(phase_pct)})"
     elif phase_str == "files":
-        active_detail = f"Generating semantic cards: {effective_file_cards}/{total_files} files ({phase_pct}%)"
+        active_detail = f"Generating semantic cards: {effective_file_cards}/{total_files} files ({_progress_label(phase_pct)})"
         if pending_stub_cards:
             active_detail += f" · {pending_stub_cards} awaiting enrichment"
     elif phase_str == "modules":
@@ -1042,7 +1065,7 @@ def format_status_details(
     elif phase_str == "hot_queries":
         active_detail = "Pre-warming top query embeddings & capsules"
     else:
-        active_detail = f"Processing {phase_str} ({phase_pct}%)"
+        active_detail = f"Processing {phase_str} ({_progress_label(phase_pct)})"
 
     return (
         is_waiting_row,
@@ -1257,6 +1280,8 @@ def _derive_preprocess_status(
             # Global and paged status keep the original covering-index counts.
             source_counts, module_counts, project_card_counts = fetch_derived_index_counts(con, roots)
 
+        code_index_counts: dict[str, int]
+        deterministic_counts: dict[str, int]
         if light_status:
             # External index connections do not share the bounded registry read.
             # Their normal connection path can wait on writers or initialize WAL.
@@ -1411,7 +1436,7 @@ def _derive_preprocess_status(
                 phase_pct = 100.0
                 overall_progress = round((1.0 / total_phases) * 100, 1) if total_phases else 0.0
             elif phase_str == "hash" and total_files:
-                phase_pct = round((hashed_files / total_files) * 100, 1)
+                phase_pct = _file_phase_percent(hashed_files, total_files)
                 frac = phase_pct / 100.0
                 overall_progress = (
                     round(min(100.0, max(0.0, ((phase_index - 1 + frac) / total_phases) * 100)), 1)
@@ -1419,7 +1444,7 @@ def _derive_preprocess_status(
                     else 0.0
                 )
             elif phase_str == "code_index" and total_files:
-                phase_pct = round(min(100.0, (ci_count / total_files) * 100), 1)
+                phase_pct = _file_phase_percent(ci_count, total_files)
                 frac = phase_pct / 100.0
                 overall_progress = (
                     round(min(100.0, max(0.0, ((phase_index - 1 + frac) / total_phases) * 100)), 1)
@@ -1427,7 +1452,7 @@ def _derive_preprocess_status(
                     else 0.0
                 )
             elif phase_str == "deterministic" and total_files:
-                phase_pct = round(min(100.0, (det_count / total_files) * 100), 1)
+                phase_pct = _file_phase_percent(det_count, total_files)
                 frac = phase_pct / 100.0
                 overall_progress = (
                     round(min(100.0, max(0.0, ((phase_index - 1 + frac) / total_phases) * 100)), 1)
@@ -1444,7 +1469,7 @@ def _derive_preprocess_status(
                     else 0.0
                 )
             elif phase_str == "lexical" and total_files:
-                phase_pct = round(min(100.0, (source_count / total_files) * 100), 1)
+                phase_pct = _file_phase_percent(source_count, total_files)
                 frac = phase_pct / 100.0
                 overall_progress = (
                     round(min(100.0, max(0.0, ((phase_index - 1 + frac) / total_phases) * 100)), 1)
@@ -1452,7 +1477,7 @@ def _derive_preprocess_status(
                     else 0.0
                 )
             elif phase_str == "rag" and total_files:
-                phase_pct = round((rag_files / total_files) * 100, 1)
+                phase_pct = _file_phase_percent(rag_files, total_files)
                 frac = phase_pct / 100.0
                 overall_progress = (
                     round(min(100.0, max(0.0, ((phase_index - 1 + frac) / total_phases) * 100)), 1)
@@ -1460,7 +1485,7 @@ def _derive_preprocess_status(
                     else 0.0
                 )
             elif phase_str == "files" and total_files:
-                phase_pct = round((effective_file_cards / total_files) * 100, 1)
+                phase_pct = _file_phase_percent(effective_file_cards, total_files)
                 frac = phase_pct / 100.0
                 overall_progress = (
                     round(min(100.0, max(0.0, ((phase_index - 1 + frac) / total_phases) * 100)), 1)
@@ -1574,9 +1599,6 @@ def _derive_preprocess_status(
             if unknown_cards:
                 notice = f"{unknown_cards} card enrichment outcomes unknown"
                 if status_str == "complete":
-                    if not pending_stub_cards:
-                        active_detail = "Index complete · Real-time file sync"
-                        waiting_reason = "Index complete"
                     waiting_reason = f"{waiting_reason}; {notice}"
                 active_detail += f" · {notice}"
 
@@ -1586,13 +1608,6 @@ def _derive_preprocess_status(
                 active_detail += f" · {notice}"
 
             enrichment_state = _file_card_enrichment_state(pending_stub_cards, unknown_cards, terminal_cards)
-            projected_status = _projected_preprocess_status(status_str, enrichment_state)
-            if status_str == "complete" and (unknown_cards or terminal_cards):
-                # The index may be complete while enrichment remains unresolved.
-                # Never present the combined lifecycle as 100% ready.
-                active_detail = active_detail.replace("100% ready · Real-time file sync", "Index complete")
-                waiting_reason = waiting_reason.replace("100% complete and up to date", "Index complete")
-
             if isinstance(project_stats, dict):
                 changed_paths = project_stats.pop("changed_paths", None)
                 if isinstance(changed_paths, list):
@@ -1694,6 +1709,10 @@ def _derive_preprocess_status(
             # exception or override a more specific root/checkpoint diagnosis.
             if phase_str == "project" and status_str in {"error", "waiting"} and error_code in _PROJECT_FAILURE_DETAILS:
                 waiting_reason = active_detail = _PROJECT_FAILURE_DETAILS[error_code]
+            elif (status_str == "waiting" and not is_paused_row
+                  and phase_str in {"serena", "serena_optional"}
+                  and error_code == "external_index_background_deferred"):
+                waiting_reason = active_detail = "Serena indexing deferred by background scheduler"
 
             # Root availability and metadata-only worktree checks can replace
             # the persisted status. Recompute the public lifecycle projection

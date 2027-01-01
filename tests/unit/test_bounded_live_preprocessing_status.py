@@ -1,5 +1,7 @@
 import time
 
+import pytest
+
 from local_ai_hub import preprocess_project_page as pages
 from local_ai_hub.monotonic_deadline import MonotonicDeadline, current_deadline, deadline_scope
 
@@ -19,8 +21,9 @@ def page(offset, roots, total, revision=REVISION):
     }
 
 
-def test_reads_each_page_once_with_same_revision_and_deadline(monkeypatch, tmp_path):
-    roots = [str(tmp_path / str(i)) for i in range(10)]
+@pytest.mark.parametrize(("count", "sampling"), [(100, "page"), (101, "sequential_pages")])
+def test_reads_each_page_once_with_same_revision_and_deadline(monkeypatch, tmp_path, count, sampling):
+    roots = [str(tmp_path / str(i)) for i in range(count)]
     calls = []
 
     def read(_preprocessor, *, config, offset, limit, revision):
@@ -35,9 +38,13 @@ def test_reads_each_page_once_with_same_revision_and_deadline(monkeypatch, tmp_p
         )
     assert status == 200 and result["scope_complete"] is True
     assert [r["root"] for r in result["projects"]] == roots
-    assert result["status_counts"] == {"queued": 10}
-    assert result["activity_snapshot"]["sampling_scope"] == "sequential_pages"
-    assert calls == [(0, None, deadline), (8, REVISION, deadline)]
+    assert result["status_counts"] == {"queued": count}
+    assert result["activity_snapshot"]["sampling_scope"] == sampling
+    assert result["activity_snapshot"]["sampled_at"] == (0 if count == 100 else None)
+    expected = [(0, None, deadline)]
+    if count > 100:
+        expected.append((100, REVISION, deadline))
+    assert calls == expected
 
 
 def test_changed_page_discards_partial_data_without_retry(monkeypatch, tmp_path):

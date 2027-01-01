@@ -6,6 +6,12 @@ Use the active installation and its Python environment for operator commands. Th
 
 ## Changes during preprocessing
 
+“Index complete” describes the last completed pass. Check `content_coverage`
+separately for evidence of subsequent changes. File progress uses exact
+counts. Near either endpoint, the detail shows `<0.1%` or `>99.9%` and
+the numeric phase percentage keeps extra precision so a partial count
+cannot round to zero or completion.
+
 If a source disappears or becomes a directory while the Hub hashes files or updates the deterministic index, the current snapshot can no longer be published. The Hub queues a new inventory for the same project registration and records `source_path_missing`. If a batch also contains readable files, the Hub keeps their verified hashes. A temporary permission error alone follows the retry policy. It cannot mask a missing path in the same batch. A pending watcher request covers the missing path without an extra scan generation.
 
 When a code index batch processes fewer files than expected, the Hub checks the attempted paths against the inventory, including files that disappeared from the pending list. A confirmed change returns the project to inventory with `code_index_inventory_stale`. Unchanged files with no indexing progress and temporarily inaccessible paths retain a retry delay. Files deferred by the storage budget remain deferred.
@@ -24,7 +30,9 @@ capacity before reading the revision, after checking cached results and
 after Serena acquires the operation lock and detects the project language.
 A denied first launch preserves the previous revision and the open session.
 The project keeps its checkpoint and retries after 60 seconds with
-`external_index_background_deferred`. A recovery attempt also requires
+`external_index_background_deferred`. A waiting project reports “Serena
+indexing deferred by background scheduler” until the next attempt. This
+describes the last admission decision. A recovery attempt also requires
 fresh admission. If that retry is denied after a failed attempt, the first
 failure still counts and built-in processing continues. A matching ready revision
 can advance to modules without launching Serena again. Only an explicit
