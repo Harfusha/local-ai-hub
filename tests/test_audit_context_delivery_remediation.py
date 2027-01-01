@@ -108,3 +108,29 @@ def test_context_delivery_allocates_remaining_budget_to_useful_text():
 
     assert json_tokens(result["task_context"]["text"]) > budget // 6
     assert json_tokens(result) <= budget
+
+
+@pytest.mark.parametrize("pack_key", ["context_pack", "adaptive_context_pack"])
+def test_guarded_nested_context_preserves_existing_source_provenance(pack_key):
+    evidence = {
+        "evidence_id": "fixture-evidence",
+        "source": "indexed",
+        "path": "src/example.py",
+        "start_line": 12,
+        "end_line": 18,
+        "file_sha256": "a" * 64,
+    }
+    value = {
+        "success": True, "guarded": True,
+        pack_key: {
+            "success": True, "context_id": "fixture-context",
+            "repo_revision": "fixture-revision",
+            "evidence": [{**evidence, "text": "SOURCE_BODY_MUST_NOT_BE_INLINE",
+                          "raw_model_output": "RAW_MUST_NOT_BE_INLINE"}],
+        },
+    }
+    result = project(value, budget=3200)
+    assert result["success"] is True
+    assert result[pack_key]["evidence"] == [evidence]
+    assert result["provenance"]["evidence_ids"] == ["fixture-evidence"]
+    assert result["repo_revision"] == "fixture-revision"

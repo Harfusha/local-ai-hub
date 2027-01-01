@@ -69,7 +69,7 @@ def _context_pack_projection(value: Any, *, extra_fields: list[str] | None = Non
         nested_pack["evidence"] = [
             {
                 key: services_module._bound_context_json(item[key])
-                for key in ("evidence_id", "source")
+                for key in ("evidence_id", "path", "start_line", "end_line", "source", "file_sha256")
                 if key in item
             }
             for item in pack["evidence"]
