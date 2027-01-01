@@ -260,7 +260,8 @@ class ShadowServiceTests(unittest.TestCase):
 
         def runner(owner, **kwargs):
             cancel.set()
-            return {"success": True, "owner_receipt_verified": True,
+            return {"success": True, "candidate_only": True, "production_authorized": False,
+                    "activation_allowed": False, "full_coverage_verified": False, "owner_receipt_verified": True,
                     "index_path": "private-stage.sqlite3", "artifact_binding": binding}
 
         with patch.object(service_repository, "current_execution_budget", return_value=object()), \

@@ -528,6 +528,10 @@ class ServiceRepositoryMixin:
                         "candidate_only": True, "production_authorized": False, "qualified": False,
                         "activation_allowed": False, "terminal": True, "retryable": False}
             if (result is not None and result.get("success") is True
+                    and result.get("candidate_only") is True
+                    and result.get("production_authorized") is False
+                    and result.get("activation_allowed") is False
+                    and result.get("full_coverage_verified") is False
                     and result.get("owner_receipt_verified") is True
                     and type(result.get("index_path")) is str
                     and type(result.get("artifact_binding")) is dict):
