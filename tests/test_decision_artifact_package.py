@@ -9,6 +9,7 @@ import pytest
 
 from local_ai_hub.decision_artifact_package import build_decision_candidate_package, stage_decision_candidate
 from local_ai_hub.laya_decisions import allowed_decision_options
+from tools.model_training import package_decision_candidate
 
 
 def _package() -> bytes:
@@ -113,3 +114,28 @@ def test_existing_candidate_id_with_changed_file_is_not_overwritten(tmp_path, mo
     Path(staged["artifact_path"]).write_bytes(b"operator changed candidate")
     with pytest.raises(FileExistsError, match="conflicting files"):
         stage_decision_candidate(tmp_path, package, expected_sha256=digest)
+
+
+def test_package_cli_round_trip_and_refuses_overwrite(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("local_ai_hub.decision_artifact_package._qualified", lambda *args: None)
+    source = json.loads(_package())
+    members = {member["name"]: base64.b64decode(member["content_base64"]) for member in source["members"]}
+    candidate_path = tmp_path / "candidate.json"
+    qualification_path = tmp_path / "qualification.json"
+    output_path = tmp_path / "candidate-package.json"
+    candidate_path.write_bytes(members["candidate.json"])
+    qualification_path.write_bytes(members["qualification.json"])
+
+    args = ["--candidate", str(candidate_path), "--qualification", str(qualification_path), "--output", str(output_path)]
+    assert package_decision_candidate.main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert output_path.read_bytes() == _package()
+    assert report == {
+        "package_sha256": hashlib.sha256(_package()).hexdigest(),
+        "size_bytes": len(_package()),
+    }
+
+    with pytest.raises(SystemExit) as exc_info:
+        package_decision_candidate.main(args)
+    assert exc_info.value.code == 2
+    assert output_path.read_bytes() == _package()
