@@ -16,6 +16,17 @@ The JSON result contains aggregate split counts and identities only. Exit code
 read substantial local files. A successful preflight grants no resource
 admission, training, qualification or activation authority.
 
+## Synthetic Decision comparison
+
+`python -m tools.model_training.run_synthetic_decision_shadow --seed 17`
+trains typed and TF-IDF candidates sequentially for every registered role.
+Use `--roles context_budget model_route` to limit the run. The runner writes
+synthetic manifests and reports under `C:/AI/benchmarks/local-ai-hub` and
+unqualified artifacts under `C:/AI/models/local-ai-hub/experimental`.
+The saved manifests and artifact hashes identify the exact inputs and outputs.
+The generated fixture is deliberately easy and does not establish production
+quality. The runner predicts on dev only and never activates artifacts.
+
 ## Decision shadow benchmark
 
 `python -m tools.model_training.benchmark_decision_shadow --help` compares two
