@@ -54,11 +54,14 @@ def test_continuation_rejects_different_model_without_losing_conversation(servic
     assert service.continue_conversation({"conversation_id": cid, "task": "next", "model": "chosen"})["success"]
 
 
-def test_mcp_continuation_forwards_model(mcp_diagnostics_enabled):
+def test_mcp_continuation_forwards_model(mcp_diagnostics_enabled, monkeypatch):
     import asyncio
     from local_ai_hub import mcp_server
     from unittest.mock import patch
 
+    # This test exercises the feature-aware MCP dispatcher. The host config may
+    # omit text routes, so enable the task capability only for this test.
+    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     with patch("local_ai_hub.mcp_server.CLIENT.post", return_value={"success": True, "text": "answer"}) as post:
         response = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
             "action": "continue", "conversation_id": "conv_test", "task": "next", "model": "chosen",
