@@ -20,7 +20,14 @@ and optional `seed` and `include_tfidf`. Queue the same spec with
 `enqueue_selected_decision` from `selected_decision_adapter`. The output
 directory is published after training completes. Reuse checks the artifact
 and report against the bound policy and manifest. Resource admission remains
-the service owner's responsibility. Nomic defaults to CPU.
+the service owner's responsibility.
+
+The same job can be queued with `enqueue-decision` and run with
+`run-decision-cpu --allow-cpu-training` through the shared CLI. Both commands
+require the same absolute manifest, limits, output root and output directory,
+role, seed and optional `--include-tfidf` setting. The output root must be
+inside `C:/AI/models`. The queued policy and output identity are checked again
+at execution. A successful CPU job remains unqualified and inactive. Nomic defaults to CPU.
 
 Use the existing Decision and Nomic enqueue helpers for those roles. For
 preprocessing, use `enqueue_shared_preprocessing` with the exact run manifest,

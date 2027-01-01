@@ -5,6 +5,37 @@ from local_ai_hub.training_orchestrator import TrainingOrchestrator
 from tools.model_training import shared_training_cli as cli
 
 
+def test_selected_decision_cli_requires_permission_and_bound_policy(tmp_path, monkeypatch, capsys):
+    from test_decision_teacher_training import _synthetic_manifest
+
+    manifest = _synthetic_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    limits = tmp_path / "limits.json"
+    limits.write_text(json.dumps({"min_macro_f1": 0, "min_coverage": 0, "max_false_accept_rate": 1}),
+                      encoding="utf-8")
+    root = tmp_path / "models"
+    root.mkdir()
+    monkeypatch.setattr(cli, "MODEL_STORE", root)
+    base = ["--state-dir", str(tmp_path / "state")]
+    spec = ["selected", "--manifest", str(manifest_path), "--limits", str(limits),
+            "--role", "context_budget", "--output-root", str(root), "--output-dir", str(root / "candidate")]
+    assert cli.main(base + ["enqueue-decision", *spec]) == 0
+    capsys.readouterr()
+    assert cli.main(base + ["run-decision-cpu", *spec]) == 2
+    capsys.readouterr()
+    assert not (root / "candidate").exists()
+    assert cli.main(base + ["run-decision-cpu", *spec, "--seed", "99", "--allow-cpu-training"]) == 2
+    capsys.readouterr()
+    # Failed jobs require an explicit new enqueue after a mismatched policy.
+    assert cli.main(base + ["enqueue-decision", "valid", *spec[1:]]) == 0
+    capsys.readouterr()
+    assert cli.main(base + ["run-decision-cpu", "valid", *spec[1:], "--allow-cpu-training"]) == 0
+    output = capsys.readouterr().out
+    assert "complete" in output and str(manifest_path) not in output
+    assert (root / "candidate" / "decision.json").is_file()
+
+
 def test_status_is_redacted_and_cpu_run_requires_explicit_permission(tmp_path, capsys, monkeypatch):
     database = tmp_path / "model_training" / "pipeline.sqlite3"
     orchestrator = TrainingOrchestrator(ModelPipelineStore(database))
