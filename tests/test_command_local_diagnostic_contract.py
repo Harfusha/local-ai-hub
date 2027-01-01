@@ -451,3 +451,92 @@ def test_command_diagnostic_uses_primary_before_legacy_heavy(monkeypatch):
     services._synthesize_repair_patch("pytest", ".", failure)
     assert calls == ["primary"]
     assert failure["local_diagnostic"] == "Check output"
+
+
+class _DiagnosticArtifactsFixture:
+    def __init__(self):
+        self.rows = {}
+
+    def put(self, text, *, kind):
+        artifact_id = f"art_fixture_{len(self.rows)}"
+        self.rows[artifact_id] = {"success": True, "text": text, "kind": kind, "next_offset": None}
+        return artifact_id
+
+    def get(self, artifact_id, *, max_chars):
+        return self.rows[artifact_id]
+
+
+def _diagnostic_broker_fixture():
+    from local_ai_hub.command_diagnostics import CommandDiagnosticsMixin
+    from local_ai_hub.command_output import CommandOutputMixin
+    from local_ai_hub.command_repair import CommandRepairMixin
+
+    class Broker(CommandDiagnosticsMixin, CommandOutputMixin, CommandRepairMixin):
+        def __init__(self):
+            self.config = {"features": {"local_diagnostic_dispatch": True, "diagnostic_artifacts": False}}
+            self.artifacts = _DiagnosticArtifactsFixture()
+            self.inline_chars = 8192
+            self.calls = []
+            self.error_distiller = lambda payload, **kwargs: self.calls.append(payload) or "Review the failure."
+
+        def _tokens(self, command):
+            return ["fixture-runner"]
+
+    return Broker()
+
+
+def _compact_fixture(broker, root, stderr):
+    raw = {"success": False, "exit_code": 1, "stdout": "", "stderr": stderr,
+           "cache_hit": False, "coalesced": False, "repo_state": {"root": str(root)}}
+    # These are inert already-captured diagnostics; no command is executed.
+    expected = broker._extract_diagnostics(raw)
+    result = broker._compact(raw, "fixture-runner")
+    assert result["diagnostics"] == expected
+    assert result["stderr"] == stderr
+    # Match the existing optional command-run diagnostic dispatch guard.
+    evidence = broker._local_diagnostic_context(result, str(root))
+    if evidence is not None:
+        broker._distill_error_with_model({"summary": evidence["summary"], "exit_code": result["exit_code"]})
+    return result
+
+
+def test_exact_repeated_failure_uses_unique_retained_coordinates_without_model(tmp_path):
+    broker = _diagnostic_broker_fixture()
+    msg = "Error: unexpected result"
+    stderr = f"{msg}\nsample.py:42: {msg}\nsample.py:42: {msg}"
+    result = _compact_fixture(broker, tmp_path, stderr)
+    assert result["failure_summary"] == {"path": "sample.py", "line": 42, "message": msg}
+    assert result["preview"] == "sample.py:42: Error: unexpected result"
+    assert result["success"] is False
+    assert "diagnostic_context_artifact_id" not in result
+    assert broker.calls == []
+
+
+def test_unrelated_or_ambiguous_diagnostic_keeps_first_pathless_failure(tmp_path):
+    msg = "Error: unexpected result"
+    for stderr in (
+        f"{msg}\nsample.py:42: Error: different result",
+        f"{msg}\nsample.py:42: {msg}\nother.py:7: {msg}",
+        f"{msg}\nsample.py:42: {msg}\nsample.py:43: {msg}",
+        f"{msg}\nsample.py:0: {msg}",
+        f"{msg}\nsample.py:42: {msg}\nother.py:0: {msg}",
+        f"{msg}\nsample.py:42: error: unexpected result",
+        "Error: " + "x" * 493 + "\nsample.py:42: Error: " + "x" * 494,
+    ):
+        broker = _diagnostic_broker_fixture()
+        result = _compact_fixture(broker, tmp_path, stderr)
+        assert not result["failure_summary"]["path"]
+        assert result["diagnostic_context_artifact_id"]
+        assert len(broker.calls) == 1
+
+
+def test_diagnostic_keeps_original_located_failure_and_pathless_fallback(tmp_path):
+    msg = "Error: unexpected result"
+    broker = _diagnostic_broker_fixture()
+    result = _compact_fixture(broker, tmp_path, f"sample.py:42: {msg}\nother.py:7: {msg}")
+    assert result["failure_summary"] == {"path": "sample.py", "line": 42, "message": msg}
+    assert broker.calls == []
+    broker = _diagnostic_broker_fixture()
+    result = _compact_fixture(broker, tmp_path, msg)
+    assert result["failure_summary"] == {"path": "", "line": 0, "message": msg}
+    assert len(broker.calls) == 1

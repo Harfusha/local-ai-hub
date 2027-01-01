@@ -244,11 +244,32 @@ class CommandDiagnosticsMixin:
         diagnostics = list(result.get("diagnostics") or cls._extract_diagnostics(result, limit=1))
         if diagnostics:
             first = diagnostics[0]
-            return {
-                "path": str(first.get("path") or ""),
-                "line": int(first.get("line") or 0),
-                "message": str(first.get("message") or "").strip()[:500],
-            }
+            path = str(first.get("path") or "")
+            line = int(first.get("line") or 0)
+            message = str(first.get("message") or "").strip()[:500]
+            # A CLI may print the failure and then repeat that exact message
+            # with source coordinates. Reuse an unambiguous retained location
+            # instead of asking the model to interpret a pathless duplicate.
+            # A 500-character diagnostic may have been truncated by the
+            # extractor; never infer equality from a potentially clipped prefix.
+            if not path and line == 0 and 0 < len(message) < 500 and first.get("message") == message:
+                locations = set()
+                for diagnostic in diagnostics[1:]:
+                    if not isinstance(diagnostic, dict) or diagnostic.get("message") != message:
+                        continue
+                    candidate_path = diagnostic.get("path")
+                    candidate_line = diagnostic.get("line")
+                    if not candidate_path and candidate_line in (None, 0):
+                        continue
+                    if (not isinstance(candidate_path, str) or not candidate_path
+                            or candidate_path != candidate_path.strip()
+                            or type(candidate_line) is not int or candidate_line <= 0):
+                        break
+                    locations.add((candidate_path, candidate_line))
+                else:
+                    if len(locations) == 1:
+                        path, line = next(iter(locations))
+            return {"path": path, "line": line, "message": message}
         return {
             "path": "",
             "line": 0,
