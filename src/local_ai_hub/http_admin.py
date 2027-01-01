@@ -47,6 +47,17 @@ def _installed_hub_version() -> str | None:
         return None
 
 
+_HOLDOUT_RESULT_FIELDS = {
+    "success", "schema", "dataset_sha256", "operator_id", "held_out_claimed_by_operator",
+    "host_fingerprint", "model_digest", "backend", "device", "runtime_fingerprint",
+    "request_count", "requests", "total_elapsed_ms", "candidate_measurement",
+    "ranked_document_ids", "retrieval_metrics", "retrieval_metrics_by_query_language",
+    "retrieval_metrics_by_query_content_type", "retrieval_judgment_scope",
+    "cleanup_confirmed", "candidate_only", "production_authorized",
+    "qualification_receipt_issued", "activation_allowed",
+}
+
+
 def _valid_nomic_cpu_candidate_receipts(
     result: Any, *, expected_dataset_sha256: str, expected_manifest_sha256: str,
     expected_run_id: str, expected_count: int,
@@ -1396,6 +1407,21 @@ class HTTPAdminMixin:
                 usage = {k: after[k] - before[k] for k in ("auxiliary_calls", "auxiliary_input_tokens",
                                                               "physical_calls", "physical_input_tokens")}
                 if holdout_action:
+                    if result.get("success") is not True:
+                        # Keep only the service's typed refusal and lifecycle evidence.
+                        flags = {"operation_not_started", "request_not_sent", "terminal", "retryable",
+                                 "outcome_unknown", "cleanup_unconfirmed", "cleanup_confirmed", "cancelled",
+                                 "timed_out", "in_progress", "candidate_only", "production_authorized",
+                                 "qualification_receipt_issued", "activation_allowed"}
+                        if (result.get("success") is not False
+                                or type(result.get("error_code")) is not str
+                                or not re.fullmatch(r"[a-z0-9_]{1,128}", result["error_code"])
+                                or set(result) - flags - {"success", "error_code", "dataset_sha256"}
+                                or any(type(result[key]) is not bool for key in flags.intersection(result))
+                                or result.get("dataset_sha256", expected_dataset_sha) != expected_dataset_sha):
+                            return hold("nomic_holdout_result_unconfirmed", 503, uncertain=True)
+                        return {**result, "measurement_budget_usage": usage}
+
                     count = result.get("request_count")
                     requests = result.get("requests")
                     valid_requests = (type(count) is int and 80 <= count <= 160
@@ -1416,7 +1442,7 @@ class HTTPAdminMixin:
                                  if payload["device"] == "cpu" else row.get("cleanup_receipt_id") is None)
                             for row in requests)
                         and len({row.get("request_id") for row in requests if type(row) is dict}) == count)
-                    if result.get("success") is True and (not valid_requests
+                    if (not valid_requests or not result.keys() <= _HOLDOUT_RESULT_FIELDS
                             or usage["auxiliary_calls"] != count or usage["physical_calls"] != count
                             or usage["auxiliary_input_tokens"] != count * 512
                             or usage["physical_input_tokens"] != count * 512
@@ -1450,9 +1476,19 @@ class HTTPAdminMixin:
                             or result.get("qualification_receipt_issued") is not False
                             or result.get("activation_allowed") is not False
                             or result.get("model_digest") != NOMIC_Q5_SHA256
-                            or result.get("backend") != "llama_cpp" or result.get("device") != payload["device"]
-                            or "embeddings" in result):
+                            or result.get("backend") != "llama_cpp" or result.get("device") != payload["device"]):
                         return hold("nomic_holdout_result_unconfirmed", 503, uncertain=True)
+                    if not cpu_holdout:
+                        from .embedding_retrieval_eval import parse_heldout_retrieval_dataset
+                        from .nomic_candidate_measurements import validated_cuda_holdout_session
+
+                        try:
+                            dataset, digest = parse_heldout_retrieval_dataset(raw)
+                            session = validated_cuda_holdout_session(result, dataset, digest)
+                        except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+                            return hold("nomic_holdout_result_unconfirmed", 503, uncertain=True)
+                        if session["run_id"] != run_id:
+                            return hold("nomic_holdout_result_unconfirmed", 503, uncertain=True)
                     return {**result, "measurement_budget_usage": usage,
                             **({"recipe_experiment": recipe_summary} if recipe_summary is not None else {})}
                 if result.get("success") is True and (usage != {"auxiliary_calls": 80,

@@ -886,71 +886,9 @@ def _review_base(candidate_sha256: str | None = None, dataset_sha256: str | None
 
 
 def _holdout_request_identities(dataset, run_id):
-    from local_ai_hub.nomic_candidate_measurements import canonical_digest
-    from local_ai_hub.nomic_managed_preset import NomicHoldoutInputs
+    from local_ai_hub.nomic_candidate_measurements import holdout_request_identities
 
-    inputs = NomicHoldoutInputs()
-    expected = {}
-    for role, records, id_key in (("document", dataset.get("documents", []), "document_id"),
-                                  ("query", dataset.get("cases", []), "case_id")):
-        for record in records:
-            source = json.dumps({"role": role, "language": record["language"], "text": record["text"]},
-                                sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-            source_sha = hashlib.sha256(source).hexdigest()
-            request_id = hashlib.sha256(
-                f"{run_id}\0{role}\0{record[id_key]}\0{source_sha}".encode("utf-8")).hexdigest()
-            prefix = inputs.add(record["text"], query=role == "query", language=record["language"])
-            input_sha = canonical_digest([prefix])
-            expected[request_id] = (role, record["language"], input_sha)
-    return expected
-
-
-def _validated_cuda_session(result, dataset, digest):
-    """Replay the exact owner evidence, then bind it to the supplied document pool."""
-    from local_ai_hub.nomic_candidate_measurements import (
-        RUNTIME_ROSTER_SHA, canonical_digest, collect_candidate_session,
-    )
-    from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
-
-    measurement = result["candidate_measurement"]
-    packet = measurement["cuda_session"]
-    session = collect_candidate_session(**packet, now=datetime.now(timezone.utc).isoformat())
-    run_id = session["run_id"]
-    if (not re.fullmatch(r"[a-f0-9]{32}", run_id)
-            or result.get("run_id", run_id) != run_id or result.get("synthetic_only", False) is not False
-            or "cpu_terminal_receipt" in measurement or "cpu_runtime_receipt" in measurement
-            or type(result["request_count"]) is not int
-            or session["dataset_sha256"] != digest or result["model_digest"] != NOMIC_Q5_SHA256
-            or measurement["runtime_manifest_sha256"] != RUNTIME_ROSTER_SHA
-            or any(session[key] != result[key] for key in ("host_fingerprint", "runtime_fingerprint"))
-            or any(session[key] != measurement[key] for key in (
-                "owner_identity_sha256", "terminal_sha256", "observation_sha256",
-                "cold_load_ms", "peak_memory_bytes", "peak_memory_basis"))
-            or type(measurement["peak_memory_bytes"]) is not int
-            or not _finite_number(measurement["cold_load_ms"])):
-        raise ValueError("CUDA session identity mismatch")
-
-    expected = _holdout_request_identities(dataset, run_id)
-    if list(expected) != [row["request_id"] for row in session["requests"]]:
-        raise ValueError("CUDA request order mismatch")
-    counts = {(role, lang): 0 for role in ("document", "query") for lang in ("cs", "en")}
-    public = []
-    for row in session["requests"]:
-        role, language, input_sha = expected[row["request_id"]]
-        if (row["item_count"] != 1 or (row["role"], row["language"], row["input_sha256"])
-                != (role, language, input_sha)):
-            raise ValueError("CUDA request identity mismatch")
-        counts[role, language] += 1
-        public.append({
-            "request_id": row["request_id"], "role": role, "language": language,
-            "input_sha256": input_sha, "latency_ms": row["total_ms"],
-            "owner_identity_sha256": session["owner_identity_sha256"],
-            "runtime_fingerprint": session["runtime_fingerprint"],
-            "cleanup_confirmed": True, "cleanup_receipt_id": None,
-        })
-    if min(counts.values()) < 20 or canonical_digest(public) != canonical_digest(result["requests"]):
-        raise ValueError("CUDA public request evidence mismatch")
-    return session
+    return holdout_request_identities(dataset, run_id)
 
 
 def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
@@ -1249,9 +1187,10 @@ def _registered_nomic_report(result, raw_dataset):
                 or any(type(usage[key]) is not int or usage[key] != value for key, value in expected_usage.items())):
             raise ValueError("registered Nomic measurement budget mismatch")
     if cuda:
+        from local_ai_hub.nomic_candidate_measurements import validated_cuda_holdout_session
         from local_ai_hub.nomic_managed_preset import nomic_cuda_embedding_space
 
-        terminal = _validated_cuda_session(result, dataset, digest)
+        terminal = validated_cuda_holdout_session(result, dataset, digest)
         space = nomic_cuda_embedding_space(NOMIC_V2_MOE_MODEL)["embedding_space_id"]
         roster = measurement["runtime_manifest_sha256"]
     else:

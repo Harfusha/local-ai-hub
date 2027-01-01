@@ -138,8 +138,11 @@ cleanup digests, plus rankings and retrieval metrics. It contains no vectors
 or source text. The service submits the entire request set through one
 registered-owner workload and validates its observation and terminal receipt.
 CPU responses also require the original terminal digest with exact JSON types.
-An extra field in a public CPU request row, including input text, causes the
-handler to withhold the entire measurement and report an unconfirmed outcome.
+For CUDA, the HTTP handler and offline reviewer replay the same owner evidence
+against the ordered document and query inputs. An unexpected result field or
+extra public request field, including input text, causes the handler to withhold
+the measurement and report an unconfirmed outcome. Failure responses allow
+only the error code, dataset digest, lifecycle flags and call accounting.
 It remains candidate-only: the operator
 declarations are not independent provenance proof, and the action does not
 issue qualification, change model configuration, publish an embedding space,

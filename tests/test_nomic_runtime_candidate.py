@@ -1763,7 +1763,7 @@ class NomicCpuEgressReceiptTests(unittest.TestCase):
 
 
 class NomicMeasurementAdminTests(unittest.TestCase):
-    def admin_case(self, mode="ok"):
+    def admin_case(self, mode="ok", *, alter_holdout=None):
         import base64
         import hashlib
         from datetime import datetime, timedelta, timezone
@@ -1779,7 +1779,9 @@ class NomicMeasurementAdminTests(unittest.TestCase):
                    "approved_manifest_sha256": w.SYNTHETIC_MANIFEST_SHA,
                    "runtime_manifest_b64": base64.b64encode(raw).decode("ascii"),
                    "run_id": run_id, "valid_until": valid_until}
-        holdout_raw = b'{"schema":"embedding_retrieval_dataset.v1","fixture":true}'
+        from tests.test_nomic_holdout_adapter import _holdout_bytes
+        holdout_raw = _holdout_bytes()
+        session = {}
         if mode in ("holdout", "holdout_path", "holdout_digest"):
             payload = {"action":"evaluate_nomic_holdout_candidate", "model":MODEL, "confirm":True,
                 "device":"cuda:0", "dataset_path":r"C:\AI\benchmarks\heldout.json",
@@ -1856,12 +1858,14 @@ class NomicMeasurementAdminTests(unittest.TestCase):
             for _ in range(80):
                 with auxiliary_call(model=MODEL,kind="embedding",input_tokens=512):
                     pass
-            requests = [{"request_id":f"{index:064x}", "input_sha256":f"{index + 1:064x}",
-                         "role":"query" if index >= 40 else "document", "latency_ms":1.0,
+            import json
+            expected = adapter.holdout_request_identities(json.loads(raw_bytes), run_id)
+            requests = [{"request_id":key, "input_sha256":sha, "language":lang,
+                         "role":role, "latency_ms":1.0,
                          "owner_identity_sha256":"a"*64, "runtime_fingerprint":"c"*64,
                          "cleanup_confirmed":True, "cleanup_receipt_id":None}
-                        for index in range(80)]
-            return {"success":True, "schema":"nomic_embedding_retrieval_candidate.v1",
+                        for key, (role, lang, sha) in expected.items()]
+            report = {"success":True, "schema":"nomic_embedding_retrieval_candidate.v1",
                     "request_count":80, "requests":requests, "candidate_only":True,
                     "production_authorized":False, "qualification_receipt_issued":False,
                     "activation_allowed":False, "cleanup_confirmed":True,
@@ -1873,8 +1877,16 @@ class NomicMeasurementAdminTests(unittest.TestCase):
                     "candidate_measurement":{"peak_memory_bytes":1024,
                         "peak_memory_basis":"retained_windows_job_peak_memory_used_bytes",
                         "cold_load_ms":10.0,"observation_sha256":"d"*64,
-                        "terminal_sha256":"e"*64,
+                        "owner_identity_sha256":"a"*64, "runtime_manifest_sha256":digest,
+                        "cuda_session":{}, "terminal_sha256":"e"*64,
                         "provenance_status":"unverified_operator_assertion"}}
+            session.update(report["candidate_measurement"], run_id=run_id,
+                           dataset_sha256=report["dataset_sha256"], host_fingerprint=report["host_fingerprint"],
+                           runtime_fingerprint=report["runtime_fingerprint"],
+                           requests=[{**row, "item_count":1, "total_ms":1.0} for row in requests])
+            if alter_holdout:
+                alter_holdout(report)
+            return report
         app = SimpleNamespace(recovery=object(),async_jobs=Jobs(),scheduler=SimpleNamespace(status=status),
                               services=SimpleNamespace(probe_nomic_embedding_measurement_workload=measure,
                                   evaluate_nomic_embedding_candidate_holdout=evaluate_holdout))
@@ -1903,6 +1915,7 @@ class NomicMeasurementAdminTests(unittest.TestCase):
                     return io.BytesIO(holdout_raw)
                 def __eq__(self, other): return isinstance(other, FixturePath) and self.value == other.value
             patches.append(patch("pathlib.Path", FixturePath))
+            patches.append(patch.object(adapter, "collect_candidate_session", return_value=session))
         with ExitStack() as stack:
             for item in patches: stack.enter_context(item)
             result=HTTPAdminMixin._handle_nomic_measurement_action(handler,payload)
@@ -1944,6 +1957,43 @@ class NomicMeasurementAdminTests(unittest.TestCase):
             result,events=self.admin_case(mode)
             self.assertFalse(result["success"],result)
             self.assertNotIn("measure",events)
+
+    def test_holdout_egress_rejects_mixed_or_private_evidence(self):
+        for name, alter in {
+            "raw input": lambda r: r["requests"][0].update(text="fixture-private"),
+            "reordered": lambda r: r["requests"].reverse(),
+            "mismatched latency": lambda r: r["requests"][0].update(latency_ms=1.5),
+            "different run": lambda r: r.update(run_id="f" * 32),
+            "fallback": lambda r: r.update(fallback=True),
+            "partial": lambda r: r.update(partial=True),
+            "wrong host": lambda r: r.update(host_fingerprint="e" * 64),
+            "wrong observation": lambda r: r["candidate_measurement"].update(observation_sha256="b" * 64),
+            "private failure": lambda r: r.update(success=False, metadata={"text": "fixture-private"}),
+            "private vectors": lambda r: r.update(rankings_vectors=[[1.0]]),
+            "private success": lambda r: r.update(metadata={"text": "fixture-private"}),
+            "partial success": lambda r: r.update(success=1),
+        }.items():
+            with self.subTest(case=name):
+                result, events = self.admin_case("holdout", alter_holdout=alter)
+                self.assertEqual(events, ["begin", "measure", "end"])
+                self.assertIs(result.get("success"), False)
+                self.assertIs(result.get("outcome_unknown"), True)
+                self.assertNotIn("requests", result)
+                self.assertNotIn("candidate_measurement", result)
+                self.assertNotIn("fixture-private", str(result))
+
+    def test_holdout_typed_failure_survives_egress(self):
+        def fail(report):
+            report.clear()
+            report.update(success=False, error_code="nomic_holdout_candidate_cancelled",
+                          terminal=True, cancelled=True, retryable=False,
+                          candidate_only=True, production_authorized=False)
+
+        result, events = self.admin_case("holdout", alter_holdout=fail)
+        self.assertEqual(events, ["begin", "measure", "end"])
+        self.assertEqual(result["error_code"], "nomic_holdout_candidate_cancelled")
+        self.assertTrue(result["cancelled"])
+        self.assertNotIn("requests", result)
 
     def test_exclusive_resource_release_preserves_ordinary_reference_counts(self):
         from local_ai_hub.async_jobs import AsyncJobManager
