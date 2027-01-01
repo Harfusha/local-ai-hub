@@ -60,6 +60,48 @@ def job(tmp_path):
     return store, manifest, approved, splits
 
 
+def test_gemma_reused_job_rechecks_persisted_artifacts_after_restart(tmp_path):
+    from tools.model_training.shared_training_service import GEMMA_TRAINER
+
+    store = tmp_path / "models"
+    output = store / "result-output"
+    adapter = output / "result" / "adapter"
+    adapter.mkdir(parents=True)
+    (adapter / "qat_adapter.safetensors").write_bytes(b"synthetic adapter")
+    (adapter / "qat_config.json").write_text("{}", encoding="utf-8")
+    settings = {"rank": 2, "alpha": 4, "epochs": 1, "learning_rate": .001,
+                "accumulation": 1, "max_length": 16, "seed": 1}
+    training = {**settings, "gradient_accumulation_steps": settings["accumulation"], "data_class": "synthetic-fixture"}
+    training.pop("accumulation")
+    identity = {**settings, "base_model": "google/gemma-4-E2B-it", "base_sha256": "c" * 64,
+                "base_revision": "a" * 40, "approved_sha256": "b" * 64, "data_class": "synthetic-fixture"}
+    receipt = {"schema": "gemma_q4_0_qat_training.v1", "identity": identity, "qualified": False,
+               "activated": False, "holdout_used_for_training": False,
+               "adapter_sha256": sha256_file(adapter / "qat_adapter.safetensors"),
+               "adapter_config_sha256": sha256_file(adapter / "qat_config.json")}
+    (output / "result" / "training_receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+    manifest = tmp_path / "run.json"
+    manifest.write_text(json.dumps({"output_dir": str(output), "approved_manifest_sha256": "b" * 64,
+        "preprocessing_target": {"base_snapshot_sha256": "c" * 64, "base_model_revision": "a" * 40},
+        "training": training}), encoding="utf-8")
+    database = tmp_path / "pipeline.sqlite3"
+    service = SharedTrainingService(database, admit=lambda _: True, model_store=store)
+    service.orchestrator._trainers[GEMMA_TRAINER] = lambda _: receipt
+    service.orchestrator.enqueue("fixture", {"trainer": GEMMA_TRAINER, "run_manifest_path": str(manifest)},
+                                 sha256_file(manifest))
+    assert service.run("fixture")["state"] == "complete"
+    restarted = SharedTrainingService(database, admit=lambda _: False, model_store=store)
+    assert restarted.run("fixture")["reused"] is True
+    original = manifest.read_bytes()
+    manifest.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="identity mismatch"):
+        restarted.run("fixture")
+    manifest.write_bytes(original)
+    (adapter / "qat_config.json").write_text("changed", encoding="utf-8")
+    with pytest.raises(ValueError, match="adapter differs"):
+        restarted.run("fixture")
+
+
 def test_gemma_preflight_rejects_bad_recipe_before_queue(job):
     from tools.model_training.shared_training_service import validate_gemma_shared_job
 

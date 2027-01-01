@@ -177,4 +177,23 @@ class SharedTrainingService:
         self.orchestrator.register(QWEN_TRAINER, qwen)
 
     def run(self, job_id: str) -> dict:
-        return self.orchestrator.run(job_id, admit=lambda recipe: self.admit({"phase": "dispatch", "recipe": dict(recipe)}) is True)
+        result = self.orchestrator.run(
+            job_id, admit=lambda recipe: self.admit({"phase": "dispatch", "recipe": dict(recipe)}) is True)
+        if result.get("reused") is True:
+            job = self.orchestrator.store.get_job(job_id)
+            if job is not None and job["recipe"].get("trainer") == GEMMA_TRAINER:
+                from .gemma_qat_shared_adapter import verify_gemma_receipt
+
+                recipe = job["recipe"]
+                manifest = read_pinned_json(Path(recipe["run_manifest_path"]), job["manifest_sha256"])
+                target, training = manifest["preprocessing_target"], manifest["training"]
+                output = _within(Path(manifest["output_dir"]), self.model_store)
+                verify_gemma_receipt(job["checkpoint"], output=output,
+                    approved_sha256=manifest["approved_manifest_sha256"],
+                    base_sha256=target["base_snapshot_sha256"], base_revision=target["base_model_revision"],
+                    data_class=training["data_class"],
+                    settings={"rank": training["rank"], "alpha": training["alpha"], "epochs": training["epochs"],
+                              "learning_rate": training["learning_rate"],
+                              "accumulation": training["gradient_accumulation_steps"],
+                              "max_length": training["max_length"], "seed": training["seed"]})
+        return result
