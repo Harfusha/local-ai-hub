@@ -108,40 +108,43 @@ def stage_decision_candidate(state_dir: str | Path, package: bytes, *, expected_
     target = parent / candidate_id
     model_target = model_parent / candidate_id
     metadata = {"qualification.json": decoded["qualification.json"], "package.json": package}
-    if target.exists() or model_target.exists():
+    state_exists = target.exists() or target.is_symlink()
+    model_exists = model_target.exists() or model_target.is_symlink()
+    if state_exists:
         _verify_existing(root, target, metadata)
+    if model_exists:
         _verify_existing(model_store, model_target, {"candidate.json": decoded["candidate.json"]})
+    if state_exists and model_exists:
         return {"status": "candidate_staged", "candidate_id": candidate_id,
                 "role": role, "reused": True, "artifact_path": str(model_target / "candidate.json"),
                 "qualification_path": str(target / "qualification.json")}
+    if not model_exists:
+        _write_staged_directory(
+            model_store, model_parent, model_target,
+            {"candidate.json": decoded["candidate.json"]}, ".decision-model-",
+        )
+    if not state_exists:
+        _write_staged_directory(root, parent, target, metadata, ".decision-candidate-")
+    return {"status": "candidate_staged", "candidate_id": candidate_id,
+            "role": role, "reused": False, "artifact_path": str(model_target / "candidate.json"),
+            "qualification_path": str(target / "qualification.json")}
 
-    temporary = Path(tempfile.mkdtemp(prefix=".decision-candidate-", dir=parent))
-    model_temporary = Path(tempfile.mkdtemp(prefix=".decision-model-", dir=model_parent))
+
+def _write_staged_directory(root: Path, parent: Path, target: Path,
+                            files: dict[str, bytes], prefix: str) -> None:
+    temporary = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
     try:
         _check_no_links(root, temporary)
-        _check_no_links(model_store, model_temporary)
-        for name, content in metadata.items():
+        for name, content in files.items():
             path = temporary / name
             with path.open("xb") as stream:
                 stream.write(content)
                 stream.flush()
                 os.fsync(stream.fileno())
-        model_path = model_temporary / "candidate.json"
-        with model_path.open("xb") as stream:
-            stream.write(decoded["candidate.json"])
-            stream.flush()
-            os.fsync(stream.fileno())
         _check_no_links(root, target)
-        _check_no_links(model_store, model_target)
-        os.replace(model_temporary, model_target)
         os.replace(temporary, target)
-    except BaseException:
+    finally:
         shutil.rmtree(temporary, ignore_errors=True)
-        shutil.rmtree(model_temporary, ignore_errors=True)
-        raise
-    return {"status": "candidate_staged", "candidate_id": candidate_id,
-            "role": role, "reused": False, "artifact_path": str(model_target / "candidate.json"),
-            "qualification_path": str(target / "qualification.json")}
 
 
 def _decode_package(raw: bytes) -> dict[str, Any]:

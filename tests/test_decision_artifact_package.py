@@ -198,3 +198,36 @@ def test_stage_cli_requires_pinned_digest_and_does_not_activate(tmp_path, monkey
         stage_decision_candidate_cli.main([*args[:-1], "0" * 64])
     assert exc_info.value.code == 2
     assert not (tmp_path / "model_store" / "decision_ml" / "active.json").exists()
+
+
+def test_staging_recovers_after_only_model_store_rename_succeeds(tmp_path, monkeypatch):
+    import local_ai_hub.decision_artifact_package as package_module
+
+    monkeypatch.setattr("local_ai_hub.decision_artifact_package._qualified", lambda *args: None)
+    package = _package()
+    digest = hashlib.sha256(package).hexdigest()
+    model_target = tmp_path / "model_store" / "decision_ml" / "candidates" / digest
+    state_target = tmp_path / "model_training" / "decision-candidates" / digest
+    real_replace = package_module.os.replace
+    replace_calls = 0
+
+    def fail_second_rename(source, destination):
+        nonlocal replace_calls
+        replace_calls += 1
+        if replace_calls == 2:
+            raise OSError("synthetic interruption between independent stores")
+        return real_replace(source, destination)
+
+    monkeypatch.setattr(package_module.os, "replace", fail_second_rename)
+    with pytest.raises(OSError, match="synthetic interruption"):
+        stage_decision_candidate(tmp_path, package, expected_sha256=digest)
+    assert (model_target / "candidate.json").is_file()
+    assert not state_target.exists()
+
+    monkeypatch.setattr(package_module.os, "replace", real_replace)
+    recovered = stage_decision_candidate(tmp_path, package, expected_sha256=digest)
+    assert recovered["status"] == "candidate_staged"
+    assert recovered["reused"] is False
+    assert (model_target / "candidate.json").is_file()
+    assert (state_target / "package.json").read_bytes() == package
+    assert stage_decision_candidate(tmp_path, package, expected_sha256=digest)["reused"] is True
