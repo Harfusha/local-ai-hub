@@ -181,8 +181,17 @@ class AppStatusMixin:
     def _model_training_pipeline_status(self) -> dict[str, Any]:
         """Expose aggregate durable state without implying jobs or capture are active."""
         capture = getattr(self, "config", {}).get("training_capture", {})
-        teacher = capture.get("teacher", {}) if isinstance(capture, dict) else {}
+        capture = capture if isinstance(capture, dict) else {}
+        teacher = capture.get("teacher", {})
         teacher = teacher if isinstance(teacher, dict) else {}
+        personal_roots = capture.get("personal_roots", [])
+        personal_code_roots = capture.get("personal_code_roots", [])
+        capture_configuration = {
+            "enabled": capture.get("enabled") is True,
+            "mode": capture.get("mode") if capture.get("mode") in ("metadata", "personal") else "metadata",
+            "personal_root_count": len(personal_roots) if isinstance(personal_roots, list) else 0,
+            "personal_code_root_count": len(personal_code_roots) if isinstance(personal_code_roots, list) else 0,
+        }
         by_task = teacher.get("by_task")
         if teacher.get("enabled") is not True:
             teacher_route = {"status": "disabled", "tasks": []}
@@ -222,7 +231,7 @@ class AppStatusMixin:
         except Exception as exc:
             review = {"status": "unavailable", "error_type": type(exc).__name__}
         return {"storage_status": "available", **summary, "role_review": review,
-                "teacher_route": teacher_route}
+                "teacher_route": teacher_route, "capture_configuration": capture_configuration}
 
     def _agent_state_summary(self) -> dict[str, Any]:
         state = getattr(self, "agent_state", None)

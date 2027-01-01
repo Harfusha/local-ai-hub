@@ -10,6 +10,9 @@ def test_pipeline_status_reports_real_empty_store_counts(tmp_path):
 
     result = app._model_training_pipeline_status()
     assert result.pop("teacher_route") == {"status": "disabled", "tasks": []}
+    assert result.pop("capture_configuration") == {
+        "enabled": False, "mode": "metadata", "personal_root_count": 0, "personal_code_root_count": 0,
+    }
     review = result.pop("role_review")
     assert review["status"] == "available" and review["qualification"] == "not_assessed"
     assert all(role == {"stages": {}, "groups_by_stage": {}, "approved_groups": 0,
@@ -38,14 +41,24 @@ def test_pipeline_status_reports_real_empty_store_counts(tmp_path):
 def test_pipeline_status_exposes_teacher_route_readiness_without_model_identity(tmp_path):
     app = AppStatusMixin()
     app.model_pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
-    app.config = {"training_capture": {"teacher": {
+    app.config = {"training_capture": {
         "enabled": True,
-        "by_task": {"embedding": {"model": "private-model-tag", "revision": "a" * 64}},
-    }}}
+        "mode": "personal",
+        "personal_roots": ["C:/private/project"],
+        "personal_code_roots": [],
+        "teacher": {
+            "enabled": True,
+            "by_task": {"embedding": {"model": "private-model-tag", "revision": "a" * 64}},
+        },
+    }}
 
     result = app._model_training_pipeline_status()
     assert result["teacher_route"] == {"status": "configured", "tasks": ["embedding"]}
+    assert result["capture_configuration"] == {
+        "enabled": True, "mode": "personal", "personal_root_count": 1, "personal_code_root_count": 0,
+    }
     assert "private-model-tag" not in repr(result)
+    assert "C:/private/project" not in repr(result)
 
 
 def test_pipeline_status_reports_missing_enabled_teacher_route(tmp_path):
@@ -89,6 +102,9 @@ def test_pipeline_status_reports_persisted_counts_without_samples(tmp_path):
     assert result == {
         "storage_status": "available",
         "teacher_route": {"status": "disabled", "tasks": []},
+        "capture_configuration": {
+            "enabled": False, "mode": "metadata", "personal_root_count": 0, "personal_code_root_count": 0,
+        },
         "example_count": 1,
         "by_stage": {"raw": 0, "normalized": 1, "candidate": 0, "approved": 0, "rejected": 0},
         "by_task_type": {"decision": 1, "retrieval": 1},
