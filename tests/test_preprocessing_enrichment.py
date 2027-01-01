@@ -3467,6 +3467,59 @@ def test_preprocessing_fallback_shares_primary_call_budget(tmp_path):
         prep.close()
 
 
+@pytest.mark.parametrize("operator_call_limit", [None, 2])
+def test_scheduled_hierarchical_preprocessing_accounts_for_refiner_and_target(tmp_path, operator_call_limit):
+    from local_ai_hub.request_budget import current_execution_budget
+
+    prep, root, digest, provisional_key = _provisional_enrichment_fixture(tmp_path, None)
+    prep.cfg.update(cascade_enabled=True, hierarchical_semantic_enabled=True,
+                    draft_model="draft-fixture", refiner_model="refiner-fixture",
+                    file_card_output_tokens=3072)
+    if operator_call_limit is not None:
+        prep.config["execution_budget"] = {"limits": {"max_model_calls": operator_call_limit}}
+    calls = []
+
+    def generate(model, prompt, system, schema, max_tokens, source, **kwargs):
+        ledger = current_execution_budget()
+        assert ledger is not None
+        ticket = ledger.reserve(model, 20, max_tokens)
+        ticket.complete(input_tokens=20, output_tokens=max_tokens, confirmed=True)
+        calls.append((model, source, max_tokens))
+        if source != "preprocess:file-card":
+            # Advisory stages need not produce a usable hint. Their physical
+            # attempt is still charged and must not consume the target's slot.
+            return {"success": False, "model": model, "error_code": "invalid_preprocess_json"}
+        card = _enriched_card("class Existing:")
+        card["symbols"] = ["Existing"]
+        return {"success": True, "model": model, "data": card}
+
+    prep._run_background_generate = generate
+    try:
+        assert prep._role_graph().hierarchical
+        assert prep._role_graph().fallback_models == ()
+        prep._step_file_card({"root": str(root), "phase": "file_card_enrichment"})
+        expected = [("draft-fixture", "preprocess:draft-card", 384),
+                    ("refiner-fixture", "preprocess:refiner-card", 512)]
+        if operator_call_limit is None:
+            expected.append(("configured-model", "preprocess:file-card", 3072))
+        assert calls == expected
+        assert current_execution_budget() is None
+        with closing(prep._connect()) as con:
+            row = con.execute(
+                "SELECT f.card_key,c.model FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=?",
+                (str(root),),
+            ).fetchone()
+            status = con.execute(
+                "SELECT status FROM file_card_enrichment WHERE content_hash=?", (digest,),
+            ).fetchone()[0]
+        if operator_call_limit is None:
+            assert row[1] == "configured-model" and status == "complete"
+        else:
+            assert row[0] == provisional_key and status != "complete"
+    finally:
+        prep.close()
+
+
 def test_foreground_arrival_yields_remaining_cards_and_resumes_without_repeating_prefix(tmp_path):
     prep, root, _digest, _provisional_key = _provisional_enrichment_fixture(tmp_path, None)
     source = b"class Second:\n    pass\n"

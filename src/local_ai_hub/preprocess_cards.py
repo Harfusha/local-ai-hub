@@ -2609,6 +2609,7 @@ class PreprocessCardsMixin(PreprocessState):
                                                        "format": task["schema"]})
                     draft_call = int(bool(draft_model and task.get("draft_prompt")))
                     refiner_call = int(bool(refiner_model and draft_call))
+                    stage_calls = draft_call + refiner_call
                     if draft_call:
                         draft_input = model_input_tokens({"prompt": task["draft_prompt"], "system": task["draft_system"],
                                                           "format": task["schema"]})
@@ -2618,14 +2619,14 @@ class PreprocessCardsMixin(PreprocessState):
                     limits = {
                         "timeout_seconds": min(float(self.cfg.get("background_request_timeout_seconds", 300)),
                                                float(self.config.get("server", {}).get("request_timeout_seconds", 300))),
-                        "max_model_calls": call_limit + draft_call,
+                        "max_model_calls": call_limit + stage_calls,
                         **self._scheduled_input_limits(packed_input,
                             [background_model, *candidates, draft_model, refiner_model, warm_model if warm_available else ""],
-                            call_limit + draft_call, source=str(task["source"]), max_tokens=int(task["max_tokens"]),
+                            call_limit + stage_calls, source=str(task["source"]), max_tokens=int(task["max_tokens"]),
                             resident_context=warm_context if type(warm_context) is int else None),
-                        "max_output_tokens": int(task["max_tokens"]) * call_limit + (384 if draft_call else 0),
+                        "max_output_tokens": int(task["max_tokens"]) * call_limit + 384 * draft_call + 512 * refiner_call,
                         "max_retries": max(0, call_limit - 1),
-                        "max_model_switches": max(0, call_limit - 1) + draft_call,
+                        "max_model_switches": max(0, call_limit - 1) + stage_calls,
                     }
                     operator_limits = self.config.get("execution_budget", {}).get("limits", {})
                     for name, value in operator_limits.items():
