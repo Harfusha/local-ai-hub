@@ -45,7 +45,7 @@ def test_tfidf_candidate_trains_loads_and_binds_on_synthetic_data(tmp_path):
             rows.append({"record_id": key, "group_id": key, "split": split, "task_types": ["context_budget"],
                          "sample": {"role": "context_budget", "input": {"features": {"size": len(rows) + 1}, "text": text},
                                     "allowed_options": ["compact", "expanded", "standard"], "contract_version": "v1",
-                                    "provenance": {"source": "synthetic"}},
+                                     "provenance": {"source": "synthetic-fixture"}},
                          "events": [{"stage": "approved", "reviewer": "fixture", "reason": "fixture", "label": label}]})
     manifest = {"schema_version": 1, "task_type": "context_budget", "examples": rows}
     manifest["sha256"] = hashlib.sha256(json.dumps(manifest, ensure_ascii=False, sort_keys=True,
@@ -88,7 +88,7 @@ def test_selection_replays_each_development_legal_mask(tmp_path, monkeypatch):
 
     manifest = _manifest()
     for i, row in enumerate(manifest["examples"]):
-        row["sample"]["provenance"]["source"] = "synthetic"
+        row["sample"]["provenance"]["source"] = "synthetic-fixture"
         if i % 2:
             row["sample"]["allowed_options"].append("extended")
     manifest["sha256"] = _sha256(_canonical({k: v for k, v in manifest.items() if k != "sha256"}))
