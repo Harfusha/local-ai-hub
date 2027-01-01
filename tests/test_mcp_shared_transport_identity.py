@@ -49,6 +49,7 @@ def _identity_namespace(ambient):
     namespace = {
         "_SHARED_HTTP_TRANSPORT": False, "shared_http_bootstrap_active": shared_http_bootstrap_active,
         "_STATIC_SURFACE_RECEIPT": None, "_STATIC_SURFACE_FEATURES": None, "_STATIC_SURFACE_ATTEMPTED": False,
+        "_STATIC_RECONNECT_REVISION": None,
         "os": types.SimpleNamespace(environ=ambient), "ClientRegistry": ClientRegistry,
         "HubClient": FakeClient, "_MCPHubClientAdapter": lambda client: client,
     }
@@ -192,6 +193,20 @@ def test_supervisor_imports_mcp_under_explicit_bootstrap_without_environment_cha
     assert fake._mcp_http.port == 12345
     assert not shared_http_bootstrap_active()
     assert dict(os.environ) == before
+
+
+def test_missing_sdk_cannot_begin_http_transport_binding(monkeypatch):
+    from local_ai_hub import mcp_server
+    from local_ai_hub.mcp_http import HTTPMCPDependencyError
+
+    placeholder = mcp_server._MissingMCP("fixture")
+    monkeypatch.setattr(mcp_server, "mcp", placeholder)
+    monkeypatch.setattr(mcp_server, "prepare_shared_http_transport",
+                        lambda: pytest.fail("unavailable SDK changed transport binding"))
+    with pytest.raises(HTTPMCPDependencyError, match="mcp>=1.29.0"):
+        create_app()
+    with pytest.raises(HTTPMCPDependencyError, match="mcp>=1.29.0"):
+        create_app(server=placeholder)
 
 
 def test_default_http_app_import_and_binding_use_explicit_bootstrap():

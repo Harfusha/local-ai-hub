@@ -214,15 +214,22 @@ class HTTPMCPDependencyError(RuntimeError):
 
 def create_app(*, server=None):
     """Expose the same MCP tools without creating a server for every client."""
+    prepare_transport = None
     if server is None:
         from .mcp_transport_identity import shared_http_bootstrap
 
         with shared_http_bootstrap():
             from . import mcp_server
 
-        mcp_server.prepare_shared_http_transport()
         server = mcp_server.mcp
+        prepare_transport = mcp_server.prepare_shared_http_transport
 
+    # An import-safe placeholder can exist when a transitive SDK dependency
+    # failed to load. Do not switch a client to HTTP before checking it.
+    if getattr(server, "settings", None) is None or not callable(getattr(server, "streamable_http_app", None)):
+        raise HTTPMCPDependencyError("HTTP MCP requires mcp>=1.29.0 and its runtime dependencies")
+    if prepare_transport is not None:
+        prepare_transport()
     server.settings.stateless_http = False
     server.settings.json_response = True
     app = server.streamable_http_app()
