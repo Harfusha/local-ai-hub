@@ -282,9 +282,10 @@ resource-gated native smoke; the preprocessing path can separately apply
 settings under explicit authorization. These routes consume the selected
 stock recipe and do not consume `ModelReleaseBundle` CAS receipts.
 
-A source adapter binds an already parsed `preprocessing` bundle preset to an
-exact qualified stock plan, portable manifest, model-member roster, runtime
-revision, and current route digest. The preset hardware fingerprint records
+A source adapter binds an already parsed bundle preset for an explicitly
+mapped `preprocessing`, `embedding`, or `vision` role to an exact qualified
+stock plan, portable manifest, model-member roster, runtime revision, and
+current route digest. The preset hardware fingerprint records
 the producing inventory. When target inventory fingerprint differs, binding
 requires the locally recomputed qualified plan to carry signed portable
 requirements and static hardware evidence that satisfy those requirements.
@@ -301,13 +302,16 @@ pinned manifest. Fine-tuned releases also carry training_kind=fine_tuned and
 the SHA-256 of their exact training manifest; bundle schema v2 rejects missing
 or malformed training identity. Legacy v1 bundles without these fields remain
 readable with provenance marked as unspecified.
-The bundle adapter does not download or register. Other bundle roles remain
-unsupported until their stock-role mapping is explicitly defined.
+The bundle adapter does not download or register. Role mapping uses
+`preprocessing.model` for preprocessing and `models.embedding` or `models.vision`
+for the other mapped roles. Each role still needs an exact qualified stock
+plan and matching manifest; candidate or partial-quality profiles do not gain
+qualification through a bundle binding.
 The CLI route is
 `tools/recipe_discovery.py --stage-bundle-qualified-stock-recipe REQUEST
 --state-dir STATE --config-path CONFIG --authorize-staging`. Its bounded JSON
-request supplies the manifest path and digest, preprocessing preset ID, exact
-plan digest, artifact-store/model/runtime roots, and optional exact artifact
+request supplies the manifest path and digest, bundle preset ID and role,
+exact plan digest, artifact-store/model/runtime roots, and optional exact artifact
 paths or selection policy. Missing artifact downloads require the separate
 `--authorize-artifact-downloads` flag. The runtime closure stays in its
 separately pinned portable manifest. Keep package staging, qualification,
