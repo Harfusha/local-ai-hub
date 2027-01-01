@@ -134,6 +134,10 @@ def test_qualified_private_publish_stages_only_redacted_allowlisted_files(tmp_pa
     monkeypatch.setitem(sys.modules, "huggingface_hub", hf_module)
     monkeypatch.setattr(publish_hf, "resolve_hf_token", lambda token: "stub-token")
 
+    with pytest.raises(ValueError, match="publication approval visibility must be public"):
+        publish_run_to_hf(run_dir, "org/candidate", private=False, dry_run=True)
+    assert captured == {}
+
     result = publish_run_to_hf(run_dir, "org/candidate")
 
     assert result["success"] is True
