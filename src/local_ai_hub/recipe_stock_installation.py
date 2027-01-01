@@ -168,8 +168,21 @@ def plan_local_qualified_stock_installation(
                     actual.append(normalized)
             except PortablePackError:
                 continue
+    ceiling = {"ram_mib": ram // (1024 * 1024)}
+    # A global VRAM ceiling is valid only for one unambiguously matched
+    # physical device. Shared or unclassified memory is never dedicated VRAM.
+    indices = {match.get("inventory_index") for match in accelerator_compatibility.values()
+               if match.get("status") == "compatible" and type(match.get("inventory_index")) is int}
+    gpus = inventory.get("gpus") if isinstance(inventory, Mapping) else None
+    if len(indices) == 1 and isinstance(gpus, list):
+        index = next(iter(indices))
+        gpu = gpus[index] if 0 <= index < len(gpus) else None
+        if isinstance(gpu, Mapping) and gpu.get("integrated") is False:
+            vram = gpu.get("vram_mb")
+            if type(vram) is int and vram > 0:
+                ceiling.update(vram_mib=vram, vram_gib=vram / 1024)
     plan = plan_qualified_stock_installation(
-        state_dir, role, hardware=hardware, hardware_ceiling={"ram_mib": ram // (1024 * 1024)},
+        state_dir, role, hardware=hardware, hardware_ceiling=ceiling,
         actual_capabilities=actual, trusted_public_keys=trusted_public_keys, selection_policy=selection_policy,
     )
     return {"plan": plan, "hardware_evidence": hardware,

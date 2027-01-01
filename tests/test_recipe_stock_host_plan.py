@@ -137,6 +137,27 @@ def test_local_plan_uses_ceiling_and_never_invents_gpu_attestation(tmp_path, mon
     assert result["accelerator_attestation"] == "not_established"
 
 
+@pytest.mark.parametrize(("integrated", "vram", "expected"), [
+    (False, 16384, 16384), (True, 16384, None), (None, 16384, None),
+    (False, None, None), (False, True, None), (False, 0, None),
+])
+def test_local_plan_uses_only_matched_dedicated_vram_ceiling(tmp_path, monkeypatch, integrated, vram, expected):
+    gpu = {"vendor": "nvidia", "backend": "cuda", "compute_cap": 12.0, "driver": "591.44",
+           "integrated": integrated, "vram_mb": vram, "vram_free_mb": 10}
+    inventory = {"platform": "win32", "arch": "AMD64", "gpus": [gpu]}
+    seen = {}
+    monkeypatch.setattr(installation, "plan_qualified_stock_installation",
+                        lambda *args, **kwargs: seen.update(kwargs) or {})
+    installation.plan_local_qualified_stock_installation(
+        tmp_path, "embedding", hardware_detector=snapshot, inventory_detector=lambda: inventory,
+    )
+    ceiling = seen["hardware_ceiling"]
+    assert ceiling["ram_mib"] == 32768
+    assert ceiling.get("vram_mib") == expected
+    assert ceiling.get("vram_gib") == (expected / 1024 if expected else None)
+    assert seen["hardware"]["available_resources"]["ram_mib"] == 1024
+
+
 @pytest.mark.parametrize("gpu_count,expected_cuda", [(1, True), (2, False)])
 def test_local_plan_normalizes_only_unambiguous_cuda_inventory(tmp_path, monkeypatch, gpu_count, expected_cuda):
     seen = {}
