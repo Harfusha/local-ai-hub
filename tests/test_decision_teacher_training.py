@@ -19,6 +19,19 @@ def _resign(manifest):
     ).encode()).hexdigest()
 
 
+@pytest.mark.parametrize("role", ["redundant_step", "model_route"])
+def test_synthetic_role_uses_registered_options(tmp_path, role):
+    from local_ai_hub.laya_decisions import allowed_decision_options
+
+    manifest = _synthetic_manifest(tmp_path, role=role)
+    assert manifest["task_type"] == role
+    options = allowed_decision_options(role)
+    assert all(set(row["sample"]["allowed_options"]) == options for row in manifest["examples"])
+    artifact, report = train_manifest(manifest, role=role)
+    assert set(artifact["options"]) == options
+    assert report["activation"] == "not_performed"
+
+
 def test_reviewed_decisions_train_without_activation(tmp_path):
     manifest = _synthetic_manifest(tmp_path)
     artifact, report = train_manifest(manifest, role="context_budget")

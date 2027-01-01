@@ -11,22 +11,32 @@ from pathlib import Path
 import tempfile
 import time
 
+from local_ai_hub.laya_decisions import DecisionCategory, allowed_decision_options
 from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.teacher_adjudication import adjudicate_review
 from local_ai_hub.teacher_review_queue import prepare_review, review_status, run_review
 from local_ai_hub.training_teacher_worker import TeacherQueueWorker
 
 
-def synthetic_manifest(tmp_path, *, include_text=False):
+def synthetic_manifest(tmp_path, *, include_text=False, role=None):
+    """Build fixture-only reviewed examples, optionally using the full role contract."""
+    legacy_fixture = role is None
+    options = sorted(allowed_decision_options(role)) if role is not None else ["compact", "standard"]
+    role = role or "context_budget"
     store = ModelPipelineStore(tmp_path / "synthetic.sqlite3")
     for index in range(48):
         group = hashlib.sha256(f"synthetic-repo-{index}".encode()).hexdigest()
-        selected = None if index % 5 == 0 else ("compact" if index % 2 else "standard")
+        if index % 5 == 0:
+            selected = None
+        elif legacy_fixture:
+            selected = "compact" if index % 2 else "standard"
+        else:
+            selected = options[(index - index // 5 - 1) % len(options)]
         sample = {
-            "task_types": ["context_budget"], "role": "context_budget",
+            "task_types": [role], "role": role,
             "contract_version": "decision-fixture-v1", "group_id": group,
             "provenance": {"source": "synthetic-fixture", "repository_sha256": group},
-            "allowed_options": ["compact", "standard"],
+            "allowed_options": options,
             "input": {"features": {"tokens": 500 + index * 10,
                                     "pressure": "uncertain" if selected is None else selected}},
         }
@@ -50,12 +60,14 @@ def synthetic_manifest(tmp_path, *, include_text=False):
         adjudicate_review(store, queue["queue_id"], "secondary", "r2", handle["primary_sha256"],
                           expected_revision=revision, decision="primary", reviewer="fixture-human",
                           reason="Synthetic fixture checked.", human_confirmed=True)
-    return store.build_manifest(task_type="context_budget")
+    return store.build_manifest(task_type=role)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=17)
+    parser.add_argument("--role", choices=[category.value for category in DecisionCategory],
+                        help="Use the full registered option set for this role")
     parser.add_argument("--manifest-output", type=Path, help="New synthetic manifest under C:/AI/benchmarks")
     args = parser.parse_args()
     if args.manifest_output is not None:
@@ -67,7 +79,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="synthetic-decision-") as directory:
         root = Path(directory)
-        manifest = synthetic_manifest(root, include_text=True)
+        manifest = synthetic_manifest(root, include_text=True, role=args.role)
         manifest_file_sha256 = None
         if args.manifest_output is not None:
             raw = json.dumps(manifest, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8")
@@ -76,14 +88,14 @@ def main():
                 stream.write(raw)
             manifest_file_sha256 = hashlib.sha256(raw).hexdigest()
         started = time.perf_counter()
-        train_selected(manifest, "context_budget",
+        train_selected(manifest, manifest["task_type"],
                        {"min_macro_f1": 0, "min_coverage": 0, "max_false_accept_rate": 1},
                        root / "candidate", seed=args.seed, include_tfidf=True,
                        include_stumps=True, include_mlp=True, include_hybrid=True)
         report = json.loads((root / "candidate" / "training.json").read_text(encoding="utf-8"))
         print(json.dumps({"scope": "synthetic_cpu_unqualified",
                           "fixture_note": "Features and text intentionally correlate with synthetic labels.",
-                          "seed": args.seed, "elapsed_seconds": time.perf_counter() - started,
+                          "role": manifest["task_type"], "seed": args.seed, "elapsed_seconds": time.perf_counter() - started,
                           "manifest_sha256": manifest["sha256"], "manifest_file_sha256": manifest_file_sha256,
                           "artifact_sha256": report["artifact_sha256"],
                           "selection": report["candidate_selection"], "test": report["test"],
