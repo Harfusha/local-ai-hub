@@ -10,6 +10,7 @@ import pytest
 
 from local_ai_hub import service_repository
 from local_ai_hub.nomic_candidate_measurements import RUNTIME_ROSTER_SHA
+from local_ai_hub.nomic_retrieval_config import nomic_cuda_runtime_fingerprint
 
 
 def _holdout_bytes(per_language=20) -> bytes:
@@ -179,6 +180,7 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
         receipt = {
             "model": NOMIC_V2_MOE_MODEL, "model_digest": NOMIC_Q5_SHA256,
             "engine_sha256": NOMIC_CUDA_ENGINE_SHA256, "build_info": NOMIC_CUDA_BUILD,
+            "runtime_fingerprint": nomic_cuda_runtime_fingerprint(),
             "device": "CUDA0", "alias": "fixture", "gpu_identity": "d" * 64,
             "native_process_identity": [123, 456], "reservation_generation": "e" * 32,
             "embedding_execution_protocol": NOMIC_OWNED_EXECUTION_PROTOCOL,

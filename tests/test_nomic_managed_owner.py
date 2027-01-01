@@ -15,6 +15,7 @@ import hashlib
 
 from local_ai_hub import nomic_managed_owner as m
 from local_ai_hub.nomic_managed_preset import NomicManagedPreset
+from local_ai_hub.nomic_retrieval_config import nomic_cuda_runtime_fingerprint
 
 
 def test_cpu_capacity_lease_is_scheduler_fenced_and_cleanup_gated():
@@ -903,6 +904,7 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
             "model": NOMIC_V2_MOE_MODEL, "alias": o.preset.alias,
             "model_digest": m.NOMIC_Q5_SHA256, "engine_sha256": m.NOMIC_CUDA_ENGINE_SHA256,
             "build_info": "stock " + m.NOMIC_CUDA_BUILD, "device": "CUDA0",
+            "runtime_fingerprint": nomic_cuda_runtime_fingerprint(),
             "gpu_identity": "6" * 64, "native_process_identity": (proc.pid, 91),
             "reservation_generation": o.lease.generation,
             "embedding_input_protocol": nomic_input_protocol_id(256),
@@ -1396,6 +1398,7 @@ def _candidate_shadow_owner_for_test(startup_receipt, *, cleanup=True):
         try:
             yield owner
         finally:
+            owner._receipt = None  # Real owner.close() clears the active observation.
             owner.cleanup_event.set()
             owner._job_closed = cleanup
             owner._marker_cleaned = cleanup
@@ -1426,13 +1429,17 @@ def test_candidate_shadow_session_owner_receipt_issued_only_after_cleanup():
         assert active_owner is owner
         assert owner.candidate_shadow_terminal_receipt() is None
         assert not owner.cleanup_event.is_set()
+        startup = dict(active_owner._receipt)
 
+    assert owner._receipt is None
     receipt = owner.candidate_shadow_terminal_receipt()
     assert isinstance(receipt, m.NomicShadowTerminalReceipt)
     assert receipt.schema == "hub-nomic-shadow-terminal-owner-receipt/1"
     assert receipt.cleanup_confirmed is True
     assert receipt.device == "cuda:0"
     assert receipt.native_process_identity == (4321, 987654321)
+    assert startup["candidate_shadow_session_id"] == receipt.session_id
+    assert receipt.startup_receipt_sha256 == m._receipt_sha256(startup)
     assert owner.cleanup_event.is_set()
 
 

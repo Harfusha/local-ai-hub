@@ -22,6 +22,8 @@ from local_ai_hub.nomic_retrieval_config import (
     nomic_cpu_owner_config,
     nomic_cpu_retrieval_space_id,
     nomic_cpu_runtime_fingerprint,
+    nomic_shadow_candidate_identity,
+    nomic_shadow_candidate_space_id,
     parse_nomic_cpu_runtime_receipt,
     _digest,
 )
@@ -644,3 +646,90 @@ def test_unchanged_namespace_can_connect(monkeypatch):
     legacy = rag_storage.RAGStorageMixin(cfg)
     assert legacy._connect() is connection
     assert ("connect", "rag.sqlite3") in events
+
+
+def _shadow_candidate_receipts(device="cuda:0", runtime="a" * 64):
+    owner = {
+        "model": NOMIC_V2_MOE_MODEL,
+        "model_digest": NOMIC_Q5_SHA256,
+        "device": "cpu" if device == "cpu" else "CUDA0",
+        "runtime_fingerprint": runtime,
+        "native_process_identity": (4321, 987654321),
+        "candidate_shadow_session_id": "b" * 32,
+    }
+    terminal = {
+        "schema": "hub-nomic-shadow-terminal-owner-receipt/1",
+        "session_id": "b" * 32,
+        "startup_receipt_sha256": _digest(owner),
+        "runtime_fingerprint": runtime,
+        "model_digest": NOMIC_Q5_SHA256,
+        "device": device,
+        "native_process_identity": owner["native_process_identity"],
+        "terminal_ns": 123456789,
+        "cleanup_confirmed": True,
+    }
+    return owner, terminal
+
+
+@pytest.mark.parametrize(("device", "runtime"), [
+    ("cpu", "a" * 64),
+    ("cuda:0", "b" * 64),
+])
+def test_nomic_shadow_candidate_identity_binds_exact_closed_owner_receipt(device, runtime):
+    owner, terminal = _shadow_candidate_receipts(device, runtime)
+
+    identity = nomic_shadow_candidate_identity(owner, terminal)
+
+    assert identity["schema"] == "hub-nomic-candidate-shadow-identity/1"
+    assert identity["model"] == NOMIC_V2_MOE_MODEL
+    assert identity["model_sha256"] == NOMIC_Q5_SHA256
+    assert identity["device"] == device
+    assert identity["runtime_fingerprint"] == runtime
+    assert identity["owner_session_id"] == terminal["session_id"]
+    assert identity["owner_startup_receipt_sha256"] == _digest(owner)
+    assert identity["embedding_space_id"] == nomic_shadow_candidate_space_id(device, runtime)
+    assert identity["candidate_only"] is True
+    assert identity["production_authorized"] is False
+
+
+@pytest.mark.parametrize("drift", [
+    "schema", "model", "runtime", "session", "startup_sha", "cleanup",
+    "terminal_timestamp", "device", "native_process_identity",
+])
+def test_nomic_shadow_candidate_identity_rejects_one_factor_terminal_drift(drift):
+    owner, terminal = _shadow_candidate_receipts()
+    if drift == "schema":
+        terminal["schema"] = "hub-nomic-shadow-terminal-owner-receipt/0"
+    elif drift == "model":
+        terminal["model_digest"] = "0" * 64
+    elif drift == "runtime":
+        terminal["runtime_fingerprint"] = "0" * 64
+    elif drift == "session":
+        terminal["session_id"] = "c" * 32
+    elif drift == "startup_sha":
+        terminal["startup_receipt_sha256"] = "0" * 64
+    elif drift == "cleanup":
+        terminal["cleanup_confirmed"] = False
+    elif drift == "terminal_timestamp":
+        terminal["terminal_ns"] = 0
+    elif drift == "device":
+        terminal["device"] = "CUDA0"
+    elif drift == "native_process_identity":
+        terminal["native_process_identity"] = (4322, 987654321)
+    else:
+        raise AssertionError(drift)
+
+    with pytest.raises(ValueError):
+        nomic_shadow_candidate_identity(owner, terminal)
+
+
+def test_nomic_shadow_candidate_space_id_is_stable_and_rejects_noncanonical_identity():
+    runtime = "c" * 64
+    assert nomic_shadow_candidate_space_id("cpu", runtime) == nomic_shadow_candidate_space_id("cpu", runtime)
+    assert nomic_shadow_candidate_space_id("cpu", runtime) != nomic_shadow_candidate_space_id("cuda:0", runtime)
+    assert nomic_shadow_candidate_space_id("cuda:0", runtime) != nomic_shadow_candidate_space_id(
+        "cuda:0", "d" * 64
+    )
+    for device, fingerprint in [("CPU", runtime), ("cuda0", runtime), ("cuda:0", "bad")]:
+        with pytest.raises(ValueError):
+            nomic_shadow_candidate_space_id(device, fingerprint)

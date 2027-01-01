@@ -86,6 +86,93 @@ def _check(old, new, route=_route):
         candidate_fingerprint=CANDIDATE, space=SPACE, document_route=route)
 
 
+def _install_final_standalone_map(old, new):
+    from local_ai_hub.rag_workspaces import _original_document_source_id
+
+    path = "manual:note"
+    root_digest = "f" * 64
+    raw = "original standalone body"
+    indexed = b"Title: note\nContent:\noriginal standalone body"
+    source_id = _original_document_source_id(root_digest, WORKSPACE, path)
+    raw_digest = hashlib.sha256(raw.encode()).hexdigest()
+    input_digest = hashlib.sha256(indexed).hexdigest()
+    updated_ns = 123456789
+    for con, route_id in ((old, "legacy-route"), (new, RAGIndexMixin._document_route_id(_route("en")))):
+        source_hash = hashlib.sha1(indexed, usedforsecurity=False).hexdigest()
+        content_hash = _fragment_hash(indexed.decode())
+        con.execute("UPDATE files SET source_hash=?,content_hash=? WHERE workspace=? AND path=?",
+                    (source_hash, stable_hash({"content_hash": source_hash, "language": "en",
+                                               "route_id": route_id}), WORKSPACE, path))
+        con.execute("UPDATE rag_documents SET content_hash=?,route_id=? WHERE workspace=? AND path=?",
+                    (content_hash, route_id, WORKSPACE, path))
+    old.execute("""CREATE TABLE rag_original_sources(
+        workspace TEXT,path TEXT,root_path_sha256 TEXT,source_id TEXT,generation INTEGER,
+        raw_content_sha256 TEXT,indexed_input_sha256 TEXT,title TEXT,metadata_json TEXT,
+        raw_content TEXT,content_bytes INTEGER,updated_at_ns INTEGER)""")
+    old.execute("INSERT INTO rag_original_sources VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (WORKSPACE, path, root_digest, source_id, 4, raw_digest, input_digest, "note",
+                 "{}", raw, len(raw.encode()), updated_ns))
+    new.execute("""CREATE TABLE nomic_shadow_final_source_map(
+        candidate_workspace TEXT,candidate_path TEXT,original_workspace TEXT,root_path_sha256 TEXT,
+        source_id TEXT,generation INTEGER,raw_content_sha256 TEXT,indexed_input_sha256 TEXT,
+        content_bytes INTEGER,updated_at_ns INTEGER,candidate_content_hash TEXT)""")
+    new.execute("INSERT INTO nomic_shadow_final_source_map VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (WORKSPACE, path, WORKSPACE, root_digest, source_id, 4, raw_digest,
+                 input_digest, len(raw.encode()), updated_ns, input_digest))
+    old.commit()
+    new.commit()
+    return {(WORKSPACE, path): raw}
+
+
+def test_final_source_map_accepts_original_standalone_path():
+    with closing(_db(False)) as old, closing(_db(True)) as new:
+        source_snapshot = _install_final_standalone_map(old, new)
+        result = nomic_shadow_coverage._standalone_candidate_coverage(old, new, source_snapshot)
+        assert result == {"status": "verified", "source_count": 1, "candidate_count": 1}
+        full = _check(old, new)
+        assert full["coverage_verified"] is True
+        assert full["activation_allowed"] is False
+
+
+def test_final_source_map_accepts_standalone_alongside_project_owned_documents():
+    with closing(_db(False)) as old, closing(_db(True)) as new:
+        source_snapshot = _install_final_standalone_map(old, new)
+        old.execute("INSERT INTO rag_documents VALUES(?,?,?,?,?)",
+                    (WORKSPACE, "a.py", "1" * 40, "en", "legacy-route"))
+        new.execute("INSERT INTO rag_documents VALUES(?,?,?,?,?)",
+                    (WORKSPACE, "a.py", "1" * 40, "en",
+                     RAGIndexMixin._document_route_id(_route("en"))))
+        new.commit()
+        old.commit()
+        result = nomic_shadow_coverage._standalone_candidate_coverage(old, new, source_snapshot)
+        assert result == {"status": "verified", "source_count": 1, "candidate_count": 1}
+        # A project-owned row must not be counted as an unmapped standalone;
+        # the unchanged full verifier still rejects this deliberately invalid
+        # overlap between `rag_documents` and `project_file_owners`.
+        with pytest.raises(ValueError):
+            _check(old, new)
+
+
+def test_final_source_map_rejects_relabelled_path_and_extra_map_row():
+    with closing(_db(False)) as old, closing(_db(True)) as new:
+        source_snapshot = _install_final_standalone_map(old, new)
+        new.execute("UPDATE nomic_shadow_final_source_map SET candidate_path='manual:other'")
+        new.commit()
+        result = nomic_shadow_coverage._standalone_candidate_coverage(old, new, source_snapshot)
+        assert result["status"] == "mismatch"
+
+    with closing(_db(False)) as old, closing(_db(True)) as new:
+        source_snapshot = _install_final_standalone_map(old, new)
+        new.execute("""INSERT INTO nomic_shadow_final_source_map
+            SELECT candidate_workspace,'doc:unmapped',original_workspace,root_path_sha256,
+                   'ragdoc:' || ?,generation,raw_content_sha256,indexed_input_sha256,
+                   content_bytes,updated_at_ns,candidate_content_hash
+              FROM nomic_shadow_final_source_map LIMIT 1""", ("9" * 64,))
+        new.commit()
+        result = nomic_shadow_coverage._standalone_candidate_coverage(old, new, source_snapshot)
+        assert result["status"] == "mismatch"
+
+
 def test_same_sources_allow_different_nomic_chunk_counts_no_activation():
     with closing(_db(False)) as old, closing(_db(True)) as new:
         before = (list(old.iterdump()), list(new.iterdump()))

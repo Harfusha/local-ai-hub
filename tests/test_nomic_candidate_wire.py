@@ -17,6 +17,7 @@ from local_ai_hub.nomic_candidate_observer import RetainedCandidateMeasurement, 
 from local_ai_hub.nomic_candidate_measurements import MeasurementHold
 from local_ai_hub.nomic_managed_preset import NomicManagedPreset
 from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id, truncate_and_normalize_vector
+from local_ai_hub.nomic_retrieval_config import nomic_cuda_runtime_fingerprint
 
 
 def _fixture(wire, mode=None):
@@ -36,7 +37,8 @@ def _fixture(wire, mode=None):
     owner._bound_operation = lambda deadline, stop: (deadline, stop, None)
     owner._receipt = {"model": NOMIC_V2_MOE_MODEL, "alias": owner.preset.alias, "device": "CUDA0",
         "model_digest": m.NOMIC_Q5_SHA256, "engine_sha256": m.NOMIC_CUDA_ENGINE_SHA256,
-        "build_info": "stock " + m.NOMIC_CUDA_BUILD, "gpu_identity": "1"*64,
+        "build_info": "stock " + m.NOMIC_CUDA_BUILD,
+        "runtime_fingerprint": nomic_cuda_runtime_fingerprint(), "gpu_identity": "1"*64,
         "native_process_identity": (20, 91), "reservation_generation": "2"*32,
         "embedding_execution_protocol": m.NOMIC_OWNED_EXECUTION_PROTOCOL,
         "embedding_input_protocol": nomic_input_protocol_id(256),
@@ -146,7 +148,8 @@ def test_wire_comparison_terminal_separates_runtime_fingerprint(monkeypatch):
         workload.started_at = (now-timedelta(seconds=10)).isoformat()
         receipt = {"model":NOMIC_V2_MOE_MODEL,"alias":"synthetic","device":"CUDA0",
             "model_digest":m.NOMIC_Q5_SHA256,"engine_sha256":m.NOMIC_CUDA_ENGINE_SHA256,
-            "build_info":"stock "+m.NOMIC_CUDA_BUILD,"gpu_identity":"6"*64,
+            "build_info":"stock "+m.NOMIC_CUDA_BUILD,"runtime_fingerprint":nomic_cuda_runtime_fingerprint(),
+            "gpu_identity":"6"*64,
             "native_process_identity":(20,91),"reservation_generation":"7"*32,
             "embedding_execution_protocol":m.NOMIC_OWNED_EXECUTION_PROTOCOL,
             "embedding_input_protocol":nomic_input_protocol_id(256),"embedding_dimension":256,
