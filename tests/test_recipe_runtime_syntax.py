@@ -28,6 +28,30 @@ def fixture():
     return candidates, observation, plan
 
 
+def test_tuning_combination_gets_bound_syntax_only():
+    from local_ai_hub.recipe_candidate_store import canonical_experiment_identity
+
+    candidates, observation, plan = fixture()
+    candidate = next(c for c in candidates if c["id"] == observation["profile_id"])
+    observation["advertised_options"] = ["--flash-attn", "--cache-type-k"]
+    observation["command_template"] = ["server", "--flash-attn", "auto", "--cache-type-k", "f16"]
+    spec = {"role": "preprocessing", "workload": {"suite_id": "test", "data_sha256": "c" * 64},
+            "seed": 0, "methodology": {"id": "test"}, "config": {"flash_attention": "on", "cache_type_k": "q8_0"}}
+    identity = canonical_experiment_identity(candidate, spec)
+    proposal = {"experiment_id": identity, "scheduler_input": {"candidate": candidate, "spec": spec},
+                "execution_authorized": False}
+    invalid = {**proposal, "experiment_id": "0" * 64}
+    tuning = {"proposals": [proposal, invalid]}
+    plan["tuning"] = tuning
+    plan["tuning_by_candidate"] = [{"candidate_id": candidate["id"], "tuning": tuning}]
+    attach_stock_runtime_syntax(plan, candidates, observation)
+    assert proposal["command_template"] == ["server", "--flash-attn", "on", "--cache-type-k", "q8_0"]
+    assert proposal["runtime_command_state"] == "syntax_only"
+    assert proposal["execution_authorized"] is False
+    assert proposal["device_placement_verified"] is False
+    assert invalid["command_template"] is None and invalid["runtime_command_state"] == "unavailable"
+
+
 @pytest.mark.parametrize("reasons,group", [
     (["candidate_not_qualified"], "alternatives"),
     (["candidate_not_qualified", "missing_capability:cpu"], "capability_evidence_gaps"),

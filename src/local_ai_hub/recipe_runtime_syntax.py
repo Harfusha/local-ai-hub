@@ -137,6 +137,45 @@ def attach_stock_runtime_syntax(
     baseline_valid = (observation.get("command_error") is None
                       and isinstance(baseline_command, list) and bool(baseline_command)
                       and all(type(arg) is str for arg in baseline_command))
+    # Tuning proposals are separate from discovery's initial schedule. Bind
+    # their exact identities to the same probed command, including combinations.
+    from .recipe_candidate_store import canonical_experiment_identity
+    from .recipe_stock_command import catalog_recipe_variant
+
+    tunings = [plan.get("tuning")]
+    tunings.extend(row.get("tuning") for row in plan.get("tuning_by_candidate", []) if isinstance(row, dict))
+    seen_tunings = set()
+    for tuning in tunings:
+        if not isinstance(tuning, dict) or id(tuning) in seen_tunings:
+            continue
+        seen_tunings.add(id(tuning))
+        for proposal in tuning.get("proposals", []):
+            if not isinstance(proposal, dict):
+                continue
+            source = proposal.get("scheduler_input")
+            if not isinstance(source, Mapping):
+                continue
+            proposed_candidate, spec = source.get("candidate"), source.get("spec")
+            if not isinstance(proposed_candidate, Mapping) or proposed_candidate.get("id") != candidate["id"]:
+                continue
+            command = None
+            try:
+                if (not isinstance(spec, Mapping)
+                        or any(proposed_candidate.get(key) != candidate.get(key) for key in
+                               ("model_identity", "runtime_identity", "capability_predicates", "recipe"))
+                        or canonical_experiment_identity(proposed_candidate, spec) != proposal.get("experiment_id")
+                        or not isinstance(spec.get("config"), Mapping)):
+                    raise ValueError("recipe_runtime_syntax_proposal_mismatch")
+                target = {**candidate["recipe"], **spec["config"]}
+                changes = catalog_recipe_variant(base, target)
+                changes = {key: value for key, value in changes.items() if value != base["recipe"].get(key)}
+                command = (_command_template(observation, base["recipe"], changes) if changes
+                           else list(baseline_command) if baseline_valid else None)
+            except (TypeError, ValueError, KeyError):
+                command = None
+            proposal["command_template"] = command
+            proposal["runtime_command_state"] = "syntax_only" if command else "unavailable"
+            proposal["device_placement_verified"] = False
     benchmark = plan.get("benchmark", {})
     groups = benchmark.get("candidate_schedules")
     schedules = ([group["schedule"] for group in groups] if isinstance(groups, list)
