@@ -206,6 +206,12 @@ read again once within the original deadline. A second publication returns
 the current revision. Cancellation, an uncertain outcome or a definitive
 rejection stops the search without another attempt.
 
+If a search reaches the RAG store already cancelled or past its deadline,
+the store skips the index read and reports zero retrieval computations.
+A cached or shared result that arrives after the caller's deadline cannot
+supply matches for that caller. A later request can still use a valid
+cache entry. An uncertain shared operation keeps its original outcome.
+
 When semantic retrieval is unavailable, `/api/rag/search` can use the
 remaining time for lexical search. A completed lexical search can return
 zero matches. Check `semantic_fallback_used` and `degraded` before treating

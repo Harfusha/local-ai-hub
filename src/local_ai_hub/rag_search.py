@@ -303,7 +303,8 @@ class RAGSearchMixin(RAGIndexMixin):
                     and result.get("fallback") not in (None, "empty_index")):
                 result["success"] = False
                 result.setdefault("error_code", result["fallback"])
-            result = self._postprocess_search_payload(result, top_k)
+            if result.get("operation_not_started") is not True:
+                result = self._postprocess_search_payload(result, top_k)
             if source_check_complete and not managed and result.get("success") is True:
                 # Publication coverage cannot certify the whole checkout.
                 # Count only final returned paths, using existing verification.
@@ -331,9 +332,12 @@ class RAGSearchMixin(RAGIndexMixin):
                     "error_code": "cancelled" if cancelled else "deadline_exceeded",
                     "reason": "search was cancelled" if cancelled else "search deadline was exceeded"}
 
+        if _search_limit_reached(deadline, cancel_event):
+            stopped = {**route_wait_failure(), "operation_not_started": True}
+            if stopped["cancelled"]:
+                stopped.update(terminal=True, retryable=False)
+            return finish(stopped)
         if managed:
-            if _search_limit_reached(deadline, cancel_event):
-                return route_wait_failure()
             from .rag_structural_retrieval import managed_query
             from .search_pagination import MAX_PAGE_SIZE
             try:
@@ -535,6 +539,10 @@ class RAGSearchMixin(RAGIndexMixin):
                     "error": "search cancelled", "results": [],
                     "index_revision": revision, "search_cache": cache_info,
                 })
+            # A cache hit or coalesced read may outlive this caller's budget.
+            # Preserve a stopped owner's outcome above and the valid shared entry.
+            if (hit or coalesced) and _search_limit_reached(deadline, cancel_event):
+                return finish({**route_wait_failure(), "index_revision": revision, "search_cache": cache_info})
             with closing(self._connect()) as con:
                 con.execute("BEGIN")
                 latest_generation = self._workspace_index_generation(con, workspace)
