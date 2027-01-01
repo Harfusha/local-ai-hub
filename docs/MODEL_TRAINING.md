@@ -32,6 +32,14 @@ different bound. Preserve a final untouched holdout and validate the actual
 grouped splits before training.
 
 
+## Read-only Decision role preflight
+
+Add `--decision-role context_budget` or repeat the option for other known
+Decision categories to check each role against the actual CPU trainer contract.
+The report gives closed-label, abstention and declared-group counts per
+split when trainable, or a bounded failure reason. It never includes examples
+and does not qualify or activate a model.
+
 ## Read-only dataset preflight
 
 Run `python -m tools.model_training.data_readiness --database ABS_DB --check-manifests`

@@ -146,3 +146,29 @@ def test_decision_review_counts_bind_specific_category(tmp_path):
         assert result["roles"][category]["approved_groups"] == 1
         assert result["roles"][category]["groups_by_stage"]["approved"] == 1
         assert result["roles"][category]["missing_groups"] == 1
+
+
+def test_decision_preflight_checks_trainer_and_reports_closed_labels(tmp_path):
+    from test_shared_training_pipeline_acceptance import _sample
+    from tools.model_training.data_readiness import decision_preflight
+
+    database = tmp_path / "pipeline.sqlite3"
+    store = ModelPipelineStore(database)
+    assert decision_preflight(database, "context_budget")["reason"] == "no_approved_examples"
+    with pytest.raises(ValueError, match="invalid decision category"):
+        decision_preflight(database, "unknown")
+    for index in range(40):
+        row = store.record(_sample(index), capture_authorized=True)
+        for stage, event in (
+            ("normalized", {"fixture": True}),
+            ("candidate", {"fixture": True}),
+            ("approved", {"reviewer": "fixture", "reason": "synthetic",
+                          "label": "compact" if index % 2 == 0 else "standard"}),
+        ):
+            store.transition(row["record_id"], stage, event)
+    result = decision_preflight(database, "context_budget")
+    assert result["status"] == "trainable"
+    assert result["qualification"] == "not_assessed"
+    assert sum(split["examples"] for split in result["splits"].values()) == 40
+    assert sum(sum(split["labels"].values()) for split in result["splits"].values()) == 40
+    assert "synthetic-fixture" not in str(result)

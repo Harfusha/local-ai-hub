@@ -55,6 +55,40 @@ def manifest_preflight(database: Path, roles: tuple[str, ...]) -> dict:
             "note": "Declared groups may be merged by leakage checks. Buildable does not establish label quality."}
 
 
+def decision_preflight(database: Path, role: str) -> dict:
+    """Check the actual role trainer contract and report only closed-label counts."""
+    from local_ai_hub.laya_decisions import allowed_decision_options
+    from .train_decision_classical import _validated_rows
+
+    legal = allowed_decision_options(role)
+    store = _ReadOnlyPipeline(database)
+    try:
+        manifest = store.build_manifest(task_type=role)
+        rows, _, digest = _validated_rows(manifest, role)
+        if any(set(row["legal_options"]) - legal for row in rows):
+            return {"status": "not_trainable", "reason": "unknown_role_options"}
+    except ValueError as exc:
+        reasons = {
+            "no approved examples for task_type": "no_approved_examples",
+            "at least three independent groups are required for train/dev/test": "too_few_groups",
+            "too few independent groups for non-empty train/dev/test": "too_few_groups",
+            "train split needs at least two observed labels": "insufficient_training_classes",
+        }
+        return {"status": "not_trainable", "reason": reasons.get(str(exc), "validation_failed")}
+    splits = {}
+    for split in ("train", "dev", "test"):
+        selected = [row for row in rows if row["split"] == split]
+        counts = {label: sum(row["label"] == label for row in selected) for label in sorted(legal)}
+        splits[split] = {
+            "examples": len(selected),
+            "groups": len({row["group_id"] for row in selected}),
+            "labels": counts,
+            "abstentions": sum(row["label"] is None for row in selected),
+        }
+    return {"status": "trainable", "manifest_sha256": digest, "splits": splits,
+            "qualification": "not_assessed"}
+
+
 def readiness(database: Path, targets: dict[str, int] | None = None) -> dict:
     from local_ai_hub.pipeline_readiness import role_review_counts
 
@@ -86,7 +120,13 @@ def main() -> None:
     parser.add_argument("--targets", type=Path, help="Optional JSON mapping task types to required group counts")
     parser.add_argument("--check-manifests", action="store_true",
                         help="Run read-only split and leakage preflight for requested roles")
+    parser.add_argument("--decision-role", action="append", default=[],
+                        help="Check a specific Decision role against its trainer contract; repeatable")
     args = parser.parse_args()
+    from local_ai_hub.laya_decisions import DecisionCategory
+    roles = args.decision_role
+    if len(roles) != len(set(roles)) or any(role not in {item.value for item in DecisionCategory} for role in roles):
+        parser.error("--decision-role requires distinct known Decision categories")
     targets = json.loads(args.targets.read_text(encoding="utf-8")) if args.targets else None
     if args.targets is not None and not isinstance(targets, dict):
         parser.error("--targets must contain a JSON object mapping task types to positive group counts")
@@ -95,6 +135,8 @@ def main() -> None:
         from local_ai_hub.pipeline_readiness import TRAINING_ROLES
 
         result["manifest_preflight"] = manifest_preflight(args.database, tuple(targets) if targets else TRAINING_ROLES)
+    if roles:
+        result["decision_preflight"] = {role: decision_preflight(args.database, role) for role in roles}
     print(json.dumps(result, indent=2))
 
 
