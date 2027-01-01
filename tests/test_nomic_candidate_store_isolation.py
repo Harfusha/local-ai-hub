@@ -84,3 +84,34 @@ def test_failed_stage_never_reuses_or_cleans_foreign_files(tmp_path, monkeypatch
     assert other.read_bytes() == b"other owner"
     assert not calls
     assert list(stage_dir.iterdir()) == [other]
+
+
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
+@pytest.mark.parametrize("during_scan", [False, True])
+def test_direct_candidate_never_publishes_over_an_occupied_sqlite_family(tmp_path, suffix, during_scan):
+    from tests.test_nomic_shadow_producer import _run
+
+    receipt, snapshot = _snapshot("synthetic original")
+    reference = _run(tmp_path / "reference", SourceStore(receipt, snapshot), receipt)
+    assert reference["success"], reference
+    state = tmp_path / "target"
+    final = state / Path(reference["index_path"]).relative_to(tmp_path / "reference")
+    final.parent.mkdir(parents=True)
+    occupied = final.with_name(final.name + suffix)
+    if not during_scan:
+        occupied.write_bytes(b"other owner")
+    scanned = []
+
+    def on_index():
+        scanned.append(True)
+        if during_scan:
+            occupied.write_bytes(b"other owner")
+
+    result = _run(state, SourceStore(receipt, snapshot), receipt, on_index=on_index)
+    assert result["success"] is False
+    assert result["production_authorized"] is False
+    assert occupied.read_bytes() == b"other owner"
+    if suffix:
+        assert not final.exists()
+    assert not list(final.parent.glob(".staging/*"))
+    assert scanned == ([True] if during_scan else [])

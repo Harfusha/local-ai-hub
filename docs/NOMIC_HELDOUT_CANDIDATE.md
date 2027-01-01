@@ -373,6 +373,11 @@ inventory unknown even when the candidate map and payload agree. For a
 direct, isolated standalone candidate, every mapped path must have exactly
 the declared number of chunks with consecutive integer ordinals from zero.
 Residual chunks in any workspace also invalidate an empty candidate.
+The direct producer checks the destination before indexing and again
+before publication. An existing database or any remaining SQLite WAL,
+shared-memory or rollback-journal file blocks publication. The producer
+leaves those files intact. Exclusive ownership of the state directory
+is still required.
 
 For frozen projects indexed by the full RAG scanner, explicitly pass
 `scan_full_projects=True` with `workspace_roots=` and the complete candidate

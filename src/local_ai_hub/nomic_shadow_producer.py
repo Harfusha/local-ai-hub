@@ -128,14 +128,22 @@ class _CandidateServices:
                 "candidate_only": True, "production_authorized": False}
 
 
+def _require_vacant_shadow_path(path: Path) -> None:
+    """An absent DB with a surviving journal is still an occupied SQLite name."""
+    if path.parent.resolve(strict=True) != path.parent:
+        raise RuntimeError("Nomic shadow directory is redirected")
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        try:
+            path.with_name(path.name + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        raise FileExistsError("Nomic candidate shadow index or sidecar already exists")
+
+
 def _reserve_shadow_stage(directory: Path, filename: str) -> Path:
     """Acquire a new private SQLite name before any cleanup can target it."""
-    if directory.resolve(strict=True) != directory:
-        raise RuntimeError("Nomic staging directory is redirected")
     path = directory / filename
-    _require_nomic_index_leaves_ordinary(path)
-    if any(path.with_name(filename + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
-        raise FileExistsError("Nomic staging sidecar already exists")
+    _require_vacant_shadow_path(path)
     path.touch(exist_ok=False)
     return path
 
@@ -588,6 +596,8 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
             device_dir = state_dir / "rag-nomic-shadow" / ("cpu" if device == "cpu" else "cuda0")
             staging_dir = device_dir / ".staging"
             staging_dir.mkdir(parents=True, exist_ok=True)
+            final = device_dir / f"{candidate_identity_sha256}.sqlite3"
+            _require_vacant_shadow_path(final)
             stage = _reserve_shadow_stage(staging_dir, f"{secrets.token_hex(16)}.sqlite3")
             source_dir = staging_dir / f"source-{secrets.token_hex(16)}"
             source_dir.mkdir()
@@ -634,11 +644,9 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
                             (_IDENTITY_META_KEY, json.dumps(identity, sort_keys=True, separators=(",", ":"))))
                 con.commit()
             _assert_db_identity(stage, identity)
-            device_dir = "cpu" if identity["device"] == "cpu" else "cuda0"
-            final = state_dir / "rag-nomic-shadow" / device_dir / f"{identity['identity_sha256']}.sqlite3"
-            final.parent.mkdir(parents=True, exist_ok=True)
-            if final.exists():
-                raise FileExistsError("Nomic candidate shadow index already exists")
+            # The scan may have taken minutes. Recheck all leaves inside the
+            # source lock and keep the no-replace operation for the DB itself.
+            _require_vacant_shadow_path(final)
             if os.name == "nt":
                 os.rename(stage, final)
             else:
