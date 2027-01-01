@@ -1665,6 +1665,22 @@ def test_mcp_tools_list_scopes_artifact_list_arguments():
     assert list_rule["then"]["not"] == {"required": ["artifact_id"]}
 
 
+def test_repo_pipeline_schema_compaction_preserves_validation():
+    from local_ai_hub.operation_contracts import operation_parameters_schema, operation_tool_input_schema
+
+    def without_descriptions(value):
+        if isinstance(value, dict):
+            return {key: without_descriptions(item) for key, item in value.items() if key != "description"}
+        if isinstance(value, list):
+            return [without_descriptions(item) for item in value]
+        return value
+
+    original = operation_parameters_schema("local_ai_repo")["properties"]["steps"]
+    published = operation_tool_input_schema("local_ai_repo")["properties"]["steps"]
+    assert without_descriptions(original) == without_descriptions(published)
+    assert published["description"]
+
+
 def test_public_mcp_input_schemas_stay_bounded_after_action_scoping():
     import json
 
@@ -1678,7 +1694,7 @@ def test_public_mcp_input_schemas_stay_bounded_after_action_scoping():
     )
 
     assert size < 100_000
-    assert validate_operation_arguments(
+    error = validate_operation_arguments(
         "local_ai_task",
         "hardware_benchmark",
         {
@@ -1687,7 +1703,9 @@ def test_public_mcp_input_schemas_stay_bounded_after_action_scoping():
             "prompt": "bounded validation",
             "task": "must remain server-rejected",
         },
-    ) == "task is not valid for action='hardware_benchmark'"
+    )
+    assert error.startswith("task is not valid for action='hardware_benchmark'")
+    assert "omit task" in error
 
 
 def test_receipt_schema_conditionally_requires_evidence_only_when_passed():

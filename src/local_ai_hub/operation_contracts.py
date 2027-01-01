@@ -2576,6 +2576,35 @@ def operation_tool_input_schema(
         if names is not None:
             properties = {name: value for name, value in properties.items() if name in names}
             schema["properties"] = properties
+        # Pipeline step fields repeat the top-level argument documentation.
+        # Keep their validation rules while avoiding a second copy of the hints.
+        def without_step_hints(node: Any) -> Any:
+            if not isinstance(node, dict):
+                return node
+            result = {key: value for key, value in node.items() if key != "description"}
+            if isinstance(result.get("properties"), dict):
+                result["properties"] = {key: without_step_hints(value)
+                                        for key, value in result["properties"].items()}
+            for key in ("items", "additionalProperties", "if", "then", "else", "not"):
+                if key in result:
+                    result[key] = without_step_hints(result[key])
+            for key in ("allOf", "anyOf", "oneOf"):
+                if isinstance(result.get(key), list):
+                    result[key] = [without_step_hints(value) for value in result[key]]
+            return result
+        if isinstance(properties.get("steps"), dict):
+            steps = without_step_hints(properties["steps"])
+            steps["description"] = "Independent repo steps; each uses its own request budget."
+            properties["steps"] = steps
+        if isinstance(properties.get("execution_budget"), dict):
+            properties["execution_budget"]["description"] = (
+                "Per-request inference limits shared by retries and fallbacks. "
+                "Server ceilings still apply. Pipeline steps have separate budgets."
+            )
+        if isinstance(properties.get("search_mode"), dict):
+            properties["search_mode"]["description"] = "Lexical, RAG or hybrid search; omit for automatic selection."
+        if isinstance(properties.get("query"), dict):
+            properties["query"]["description"] = "Query or symbol for the selected repository action."
     _apply_action_field_hints(tool, contract, actions, properties, selector)
     if tool == "local_ai_task" and "assist" in actions:
         action_schema = properties.get("action")
