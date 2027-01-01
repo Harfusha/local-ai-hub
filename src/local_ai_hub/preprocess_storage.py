@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Any, TypedDict
 
-from .preprocess_state import PreprocessState
+from .preprocess_state import PreprocessState, Registration, project_registration
 from .sqlite_support import initialize_index_database
 
 
@@ -247,6 +247,10 @@ class PreprocessStorageMixin(PreprocessState):
             if current is None:
                 return None
             fresh = dict(current)
+            registration = project_registration(fresh)
+            selected = project_registration(row)
+            if selected is not None and selected != registration:
+                return None
             if ((exclusive_only and not self._exclusive_mode_active())
                     or fresh.get("paused") or fresh.get("phase") != row.get("phase")
                     or fresh.get("status") not in {"queued", "running", "error", "complete"}
@@ -303,13 +307,20 @@ class PreprocessStorageMixin(PreprocessState):
                     with self._step_locks_guard:
                         active_steps.pop(root, None)
                 if progressed:
-                    self._mark_step_recovered(root)
+                    if registration is None:
+                        self._mark_step_recovered(root)
+                    else:
+                        self._mark_step_recovered(root, registration)
                 return progressed
             except services_module._RetryablePreprocessingError as exc:
-                self._defer_project_step(root, exc, max(0.2, float(self.cfg.get("poll_seconds", 1.0))))
+                self._defer_project_step(
+                    root, exc, max(0.2, float(self.cfg.get("poll_seconds", 1.0))), registration,
+                )
                 return None
             except Exception as exc:
-                self._record_project_step_failure(root, exc, max(0.2, float(self.cfg.get("poll_seconds", 1.0))))
+                self._record_project_step_failure(
+                    root, exc, max(0.2, float(self.cfg.get("poll_seconds", 1.0))), registration,
+                )
                 return None
         finally:
             if cpu_lease is not None and cpu_owner is not None:
@@ -806,7 +817,8 @@ class PreprocessStorageMixin(PreprocessState):
     def _set_project(self, root: str, *, actor_priority: int | None = None,
                      _force_generation: int | None = None,
                      _expected_inventory_generation: int | None = None,
-                     _expected_snapshot: dict[str, Any] | None = None, **values: Any) -> bool:
+                     _expected_snapshot: dict[str, Any] | None = None,
+                     _expected_registration: Registration | None = None, **values: Any) -> bool:
         from . import preprocess as services_module
         if not values:
             return False
@@ -854,6 +866,12 @@ class PreprocessStorageMixin(PreprocessState):
             # Never park a newer watch reconciliation behind an older scan.
             where += " AND inventory_request_generation=?"
             condition += (_expected_inventory_generation,)
+        if _expected_registration is not None:
+            if _expected_snapshot is None:
+                where += " AND registered_at=? AND workspace=?"
+                condition += _expected_registration
+            elif project_registration(_expected_snapshot) != _expected_registration:
+                return False
         applied = self._write_retry(
             lambda con: con.execute(f"UPDATE projects SET {columns} WHERE {where}", (*params, *condition)).rowcount,
             actor_priority=actor_priority,
@@ -876,11 +894,11 @@ class PreprocessStorageMixin(PreprocessState):
         self._invalidate_status_cache()
         return True
 
-    def _mark_step_recovered(self, root: str) -> None:
+    def _mark_step_recovered(self, root: str, registration: Registration | None = None) -> None:
         """Clear transient failure state after a preprocessing step succeeds."""
         from . import preprocess as services_module
         current = self._project_row(root)
-        if current is None:
+        if current is None or (registration is not None and project_registration(current) != registration):
             return
         # A step can make progress by persisting an intentional wait. Preserve
         # its reason and retry deadline instead of immediately clearing them.
@@ -901,11 +919,12 @@ class PreprocessStorageMixin(PreprocessState):
         # Clear only the exact checkpoint that this successful step observed.
         changed = self._write_retry(lambda con: con.execute(
             "UPDATE projects SET last_error=NULL,retry_after=0,stats_json=?,updated_at=? "
-            "WHERE root=? AND paused=0 AND status IS ? AND last_error IS ? "
+            "WHERE root=? AND registered_at=? AND workspace=? AND paused=0 AND status IS ? AND last_error IS ? "
             "AND retry_after IS ? AND stats_json IS ? AND phase IS ? "
             "AND inventory_request_generation IS ? AND updated_at IS ?",
             (services_module.json_dumps(stats, ensure_ascii=False, separators=(",", ":")),
-             services_module.time.time(), root, current["status"], current["last_error"],
+             services_module.time.time(), root, current["registered_at"], current["workspace"],
+             current["status"], current["last_error"],
              current["retry_after"], current["stats_json"], current["phase"],
              current["inventory_request_generation"], current["updated_at"]),
         ).rowcount, actor_priority=0)

@@ -4,6 +4,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+
+# Steps can legitimately change phase, generation and inventory while running.
+# Only this pair must remain stable at a root through terminal bookkeeping.
+Registration = tuple[object, object]
+
+
+def project_registration(row: sqlite3.Row | dict[str, Any] | None) -> Registration | None:
+    if row is None or "registered_at" not in row.keys() or "workspace" not in row.keys():
+        return None
+    return row["registered_at"], row["workspace"]
+
+
 if TYPE_CHECKING:
     from abc import abstractmethod
     from concurrent.futures import ThreadPoolExecutor
@@ -170,6 +182,7 @@ class PreprocessState:
             _force_generation: int | None = None,
             _expected_inventory_generation: int | None = None,
             _expected_snapshot: dict[str, Any] | None = None,
+            _expected_registration: Registration | None = None,
             **values: Any,
         ) -> bool: ...
 
@@ -351,7 +364,9 @@ class PreprocessState:
         def is_paused(self) -> bool: ...
 
         @abstractmethod
-        def _defer_project_step(self, root: str, exc: Any, poll: float) -> None: ...
+        def _defer_project_step(
+            self, root: str, exc: Any, poll: float, registration: Registration | None = None,
+        ) -> None: ...
 
         @abstractmethod
         def notify_directory_changed(self, root: str, paths: list[str]) -> bool: ...
@@ -558,7 +573,9 @@ class PreprocessState:
         ) -> bool: ...
 
         @abstractmethod
-        def _record_project_step_failure(self, root: str, exc: Exception, poll: float) -> None: ...
+        def _record_project_step_failure(
+            self, root: str, exc: Exception, poll: float, registration: Registration | None = None,
+        ) -> None: ...
 
         @abstractmethod
         def _refresh_deferred_card_summaries(self, row: dict[str, Any]) -> bool: ...

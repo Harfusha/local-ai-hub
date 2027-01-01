@@ -5,7 +5,7 @@ import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
-from .preprocess_state import PreprocessState
+from .preprocess_state import PreprocessState, Registration, project_registration
 from .preprocess_write_actor import BatchRolledBackError, WriteOutcomeUnknown
 from .preprocess_controls import OLDEST_FIRST_AFTER_SECONDS, OLDEST_FIRST_ORDER, structured_synthesis_disabled
 from .preprocess_card_store import (
@@ -934,9 +934,9 @@ class PreprocessSchedulerMixin(PreprocessState):
                     self.scheduler.note_background_yield()
                     self._stop.wait(min(0.5, poll))
             except services_module._RetryablePreprocessingError as exc:
-                self._defer_project_step(root, exc, poll)
+                self._defer_project_step(root, exc, poll, project_registration(row))
             except Exception as exc:
-                self._record_project_step_failure(root, exc, poll)
+                self._record_project_step_failure(root, exc, poll, project_registration(row))
 
     def _wait_after_state_write_failure(self, error: Exception, poll: float) -> None:
         # A full database cannot persist retry_after. Avoid immediately selecting
@@ -947,7 +947,9 @@ class PreprocessSchedulerMixin(PreprocessState):
             delay = min(30.0, max(1.0, float(self.cfg.get("max_error_backoff_seconds", 300))))
         self._stop.wait(delay)
 
-    def _defer_project_step(self, root: str, exc: Any, poll: float) -> None:
+    def _defer_project_step(
+        self, root: str, exc: Any, poll: float, registration: Registration | None = None,
+    ) -> None:
         from . import preprocess as services_module
         from .preprocess_status import _preprocess_error_code
         with self._stats_lock:
@@ -958,6 +960,8 @@ class PreprocessSchedulerMixin(PreprocessState):
             saved_stats: dict[str, Any] | None = None
             try:
                 current = self._project_row(root)
+                if registration is not None and project_registration(current) != registration:
+                    return
                 if current:
                     parsed_stats = services_module.json.loads(current["stats_json"] or "{}")
                     if isinstance(parsed_stats, dict):
@@ -980,23 +984,27 @@ class PreprocessSchedulerMixin(PreprocessState):
             }
             if saved_stats is not None:
                 updates["stats_json"] = services_module.json_dumps(saved_stats)
-            self._set_project(root, **updates)
+            self._set_project(root, _expected_registration=registration, **updates)
         except Exception as record_exc:
             services_module.logger.error("Could not record deferred preprocessing state (%s)", type(record_exc).__name__)
             self._wait_after_state_write_failure(record_exc, poll)
 
-    def _record_project_step_failure(self, root: str, exc: Exception, poll: float) -> None:
+    def _record_project_step_failure(
+        self, root: str, exc: Exception, poll: float, registration: Registration | None = None,
+    ) -> None:
         if isinstance(exc, WriteOutcomeUnknown):
             # Keep admission closed even if persisting the pause also fails.
             with self._control_lock:
                 with self._step_locks_guard:
                     self._unconfirmed_writes.add(root)
                 self._invalidate_status_cache()
-                self._record_project_step_failure_owned(root, exc, poll)
+                self._record_project_step_failure_owned(root, exc, poll, registration)
             return
-        self._record_project_step_failure_owned(root, exc, poll)
+        self._record_project_step_failure_owned(root, exc, poll, registration)
 
-    def _record_project_step_failure_owned(self, root: str, exc: Exception, poll: float) -> None:
+    def _record_project_step_failure_owned(
+        self, root: str, exc: Exception, poll: float, registration: Registration | None = None,
+    ) -> None:
         from . import preprocess as services_module
         from .preprocess_status import _preprocess_error_code
         with self._stats_lock:
@@ -1004,6 +1012,9 @@ class PreprocessSchedulerMixin(PreprocessState):
         current = None
         try:
             current = self._project_row(root)
+            if registration is not None and project_registration(current) != registration:
+                current = None
+                return
             prev = 0
             saved_stats = {}
             if current:
@@ -1029,6 +1040,7 @@ class PreprocessSchedulerMixin(PreprocessState):
             self._set_project(
                 root,
                 status="error",
+                _expected_registration=registration,
                 paused=not retryable,
                 last_error=str(exc)[:1000],
                 retry_after=failed_at + backoff if retryable else 0,
@@ -1117,9 +1129,9 @@ class PreprocessSchedulerMixin(PreprocessState):
                 else:
                     self._stop.wait(min(0.5, poll))
             except services_module._RetryablePreprocessingError as exc:
-                self._defer_project_step(root, exc, poll)
+                self._defer_project_step(root, exc, poll, project_registration(row))
             except Exception as exc:
-                self._record_project_step_failure(root, exc, poll)
+                self._record_project_step_failure(root, exc, poll, project_registration(row))
 
     def _yield(self) -> bool:
         if self._stop.is_set() or self._paused.is_set() or not self._background_work_allowed():

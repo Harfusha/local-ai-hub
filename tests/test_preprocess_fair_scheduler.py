@@ -111,7 +111,10 @@ def test_project_failure_is_recorded_before_releasing_step_owner(retryable):
     worker._background_work_allowed = lambda: True
     worker._step_locks_guard = threading.Lock()
     worker._step_locks = {}
-    worker._project_row = lambda root: {"root": root, "phase": "rag", "status": "queued"}
+    worker._stats_lock = threading.Lock()
+    worker._speed_tracker = {}
+    worker._project_row = lambda root: {"root": root, "phase": "rag", "status": "queued",
+                                        "registered_at": 10, "workspace": "test"}
     observed = []
 
     def fail(row):
@@ -119,7 +122,9 @@ def test_project_failure_is_recorded_before_releasing_step_owner(retryable):
             raise _RetryablePreprocessingError("busy", retry_after_seconds=2)
         raise _NonRetryablePreprocessingError("invalid")
 
-    def record(root, exc, poll):
+    def record(root, exc, poll, registration):
+        assert registration == (10, "test")
+        assert type(exc) is (_RetryablePreprocessingError if retryable else _NonRetryablePreprocessingError)
         observed.append(worker._step_locks[root].locked())
 
     worker._step = fail
