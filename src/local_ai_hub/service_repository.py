@@ -523,10 +523,17 @@ class ServiceRepositoryMixin:
                 result.update(operation_not_started=True, request_not_sent=True)
             return result
 
-        def cancelled_after_dispatch() -> dict[str, Any]:
-            return {"success": False, "error_code": "nomic_shadow_cancelled", "cancelled": True,
-                    "candidate_only": True, "production_authorized": False, "qualified": False,
-                    "activation_allowed": False, "terminal": True, "retryable": False}
+        def cancelled_after_dispatch(result: dict[str, Any] | None = None) -> dict[str, Any]:
+            response = {"success": False, "error_code": "nomic_shadow_cancelled", "cancelled": True,
+                        "candidate_only": True, "production_authorized": False, "qualified": False,
+                        "activation_allowed": False, "terminal": True, "retryable": False}
+            if (result is not None and result.get("success") is True
+                    and result.get("owner_receipt_verified") is True
+                    and type(result.get("index_path")) is str
+                    and type(result.get("artifact_binding")) is dict):
+                response.update(stale_candidate_retained=True, index_path=result["index_path"],
+                                artifact_binding=result["artifact_binding"])
+            return response
 
         def stale_candidate(code: str) -> dict[str, Any]:
             return {"success": False, "error_code": code, "candidate_only": True,
@@ -629,7 +636,7 @@ class ServiceRepositoryMixin:
                 if (result.get("cleanup_unconfirmed") is True or result.get("outcome_unknown") is True
                         or result.get("terminal") is False or result.get("in_progress") is True):
                     return held("nomic_shadow_cleanup_unconfirmed", unknown=True)
-                return cancelled_after_dispatch()
+                return cancelled_after_dispatch(result)
             return result if type(result) is dict else held("nomic_shadow_callback_result_invalid", unknown=True)
 
         try:

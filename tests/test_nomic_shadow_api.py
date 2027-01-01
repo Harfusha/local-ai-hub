@@ -253,6 +253,28 @@ class ShadowServiceTests(unittest.TestCase):
                     self.assertTrue(result["cancelled"])
                     self.assertEqual(result["error_code"], "nomic_shadow_cancelled")
 
+    def test_cancellation_retains_completed_candidate_reference(self):
+        service = self._service({"status": "verified", "count": 0, "receipts": []})
+        cancel = threading.Event()
+        binding = {"artifact_sha256": "a" * 64}
+
+        def runner(owner, **kwargs):
+            cancel.set()
+            return {"success": True, "owner_receipt_verified": True,
+                    "index_path": "private-stage.sqlite3", "artifact_binding": binding}
+
+        with patch.object(service_repository, "current_execution_budget", return_value=object()), \
+             patch.object(embeddings, "EmbeddingModel", self._Owner), \
+             patch.object(nomic_candidate_execution, "run_nomic_shadow_index_candidate", side_effect=runner):
+            result = service.prepare_nomic_shadow_index_candidate(
+                WORKSPACE, "cpu", RUN_ID, expiry(), wait_timeout=12.0, cancel_event=cancel)
+        self.assertFalse(result["success"])
+        self.assertTrue(result["cancelled"])
+        self.assertTrue(result["stale_candidate_retained"])
+        self.assertEqual(result["index_path"], "private-stage.sqlite3")
+        self.assertEqual(result["artifact_binding"], binding)
+        self.assertFalse(result["activation_allowed"])
+
     def test_verified_zero_standalone_sources_still_builds_project_candidate(self):
         service = self._service({"status": "verified", "count": 0, "receipts": []})
         observations = []
