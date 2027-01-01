@@ -243,6 +243,15 @@ def test_qwen9b_vision_pack_keeps_exact_pair_and_managed_route():
     assert b'"external_distribution_allowed":false' in manifest
 
 
+@pytest.mark.parametrize("compute_cap", [11, 13, 99, float("nan"), float("inf"), "12", None])
+def test_normalized_host_capability_never_guesses_future_cuda_family(compute_cap):
+    hardware = {"platform": "win32", "arch": "AMD64", "gpus": [
+        {"vendor": "nvidia", "backend": "cuda", "compute_cap": compute_cap, "driver": "591.44"},
+    ]}
+    with pytest.raises(install.PortablePackError, match="portable_cuda_capability_unavailable"):
+        install.normalize_host_capability("qwen-cuda-short-q4-dflash2-n7", hardware)
+
+
 def test_normalized_host_capability_uses_profile_runtime_and_no_machine_ids():
     hardware = {
         "platform": "win32", "arch": "AMD64", "serial": "machine-one", "node": "adam-pc",

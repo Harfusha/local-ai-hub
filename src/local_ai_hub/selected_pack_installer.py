@@ -207,14 +207,15 @@ def normalize_host_capability(profile_id: str, hardware: Mapping[str, Any]) -> d
                and str(row.get("backend", "")).casefold() == target["backend"]]
     if len(matches) != 1:
         raise PortablePackError("portable_cuda_device_count_mismatch")
-    gpu = matches[0]
-    try:
-        compute_cap = float(gpu.get("compute_cap"))
-        driver_text = str(gpu.get("driver", "")).strip()
-        driver_major = int(driver_text.split(".", 1)[0])
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise PortablePackError("portable_cuda_capability_unavailable") from exc
-    family = "blackwell" if compute_cap >= 10 else "other"
+    from .recipe_accelerator_inventory import normalize_accelerator_inventory
+    devices = normalize_accelerator_inventory(hardware)["devices"]
+    if devices is None:
+        raise PortablePackError("portable_cuda_capability_unavailable")
+    observed = [device for device in devices if device["vendor"] == target["vendor"]
+                and device["backend"] == target["backend"]]
+    if len(observed) != 1 or observed[0]["family"] is None or observed[0]["driver_major"] is None:
+        raise PortablePackError("portable_cuda_capability_unavailable")
+    family, driver_major = observed[0]["family"], observed[0]["driver_major"]
     return {"platform": platform, "architecture": architecture, "backend": "cuda",
             "vendor": "nvidia", "family": family, "driver_major": driver_major}
 
