@@ -42,6 +42,7 @@ def preprocessing_install_binding(
     recipe_sha = hashlib.sha256(json.dumps(plan["recipe"], sort_keys=True, ensure_ascii=False,
         separators=(",", ":"), allow_nan=False).encode()).hexdigest()
     smoke_memory_limit = None
+    cuda_device, smoke_gpu_limit = None, None
     try:
         decoded = json.loads(raw)
         if isinstance(decoded, dict) and "body" in decoded:
@@ -50,6 +51,7 @@ def preprocessing_install_binding(
             stage_sha = proof["stage_receipt_sha256"]
             profile_id, manifest_sha = proof["profile_id"], proof["manifest_sha256"]
             smoke_memory_limit = proof["memory_limit_mib"]
+            cuda_device, smoke_gpu_limit = proof.get("cuda_device"), proof.get("gpu_limit_mib")
         else:
             receipt = ManagedInstallReceipt(**decoded)
             canonical, digest = serialize_managed_install_receipt(receipt)
@@ -63,6 +65,9 @@ def preprocessing_install_binding(
                                                    receipt.manifest_sha256)
     except (ValueError, TypeError, KeyError) as exc:
         raise PortablePackError("preprocessing_install_binding_mismatch") from exc
+    from .recipe_cuda_preprocessing_owner import _PROFILES
+    if plan["profile_id"] in _PROFILES and (cuda_device is None or smoke_gpu_limit is None):
+        raise PortablePackError("preprocessing_cuda_smoke_evidence_required")
     stage_raw = _read_evidence(state, "stage", stage_sha)
     stage = parse_stage_receipt(stage_raw, expected_sha256=stage_sha)
     require(stage.profile_id == profile_id and stage.manifest_sha256 == manifest_sha)
@@ -86,5 +91,6 @@ def preprocessing_install_binding(
             "profile_id": plan["profile_id"], "recipe": candidate["recipe"],
             "model_identity": verified["model_identity"], "runtime_identity": verified["runtime_identity"],
             "model_root": str(model_root), "runtime_root": str(runtime_root),
-            "smoke_memory_limit_mib": smoke_memory_limit,
+            "smoke_memory_limit_mib": smoke_memory_limit, "cuda_device": cuda_device,
+            "smoke_gpu_limit_mib": smoke_gpu_limit,
             "activation_authorized": False, "runtime_active": False}

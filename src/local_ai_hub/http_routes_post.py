@@ -1864,7 +1864,7 @@ class HTTPPostRoutesMixin:
                     result = handle_qualified_stock_staging(self, payload)
                     status, body = services_module._api_result_http_response(result)
                     self._send(status, body); return
-                if type(payload.get("action")) is str and payload["action"] == "smoke_staged_cpu_preprocessing":
+                if type(payload.get("action")) is str and payload["action"] in {"smoke_staged_cpu_preprocessing", "smoke_staged_cuda_preprocessing"}:
                     from .recipe_preprocessing_smoke_http import handle_staged_preprocessing_smoke
 
                     result = handle_staged_preprocessing_smoke(self, payload)

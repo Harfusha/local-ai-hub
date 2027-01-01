@@ -100,6 +100,24 @@ def _result_post(control: Any, route: str, payload: dict[str, Any], timeout: flo
 
 
 def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> Any:
+    if op in {"recipe_nomic_review", "recipe_nomic_publish"}:
+        from tools.desktop_dispatch_recipe_review import dispatch_recipe_review
+
+        return dispatch_recipe_review(control, args, publish=op == "recipe_nomic_publish")
+    if op == "recipe_nomic_cpu_execute":
+        from tools.desktop_dispatch_recipe_execution import dispatch_recipe_execution
+
+        return dispatch_recipe_execution(control, args)
+    if op == "recipe_discovery":
+        role = args.get("role")
+        if set(args) != {"role"} or role not in {"embedding", "preprocessing", "vision"}:
+            raise ValueError("Recipe discovery requires one supported model role.")
+        return _result_post(
+            control,
+            "/api/recipe-discovery",
+            {"role": role, "candidate_catalog": "selected_stock_models"},
+            timeout=30.0,
+        )
     if op == "model_manage":
         if args.get("confirmed") is not True:
             raise ValueError("Explicit confirmation required")
@@ -112,7 +130,8 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
             from tools.desktop_dispatch_recipe_staging import dispatch_recipe_staging
 
             return dispatch_recipe_staging(control, {key: value for key, value in args.items() if key != "action"})
-        if action in ("evaluate_cpu_preprocessing_recipes", "smoke_staged_cpu_preprocessing",
+        if action in ("evaluate_cpu_preprocessing_recipes", "evaluate_cuda_preprocessing_recipes",
+                      "smoke_staged_cpu_preprocessing", "smoke_staged_cuda_preprocessing",
                       "preview_qualified_cpu_preprocessing_settings", "apply_qualified_cpu_preprocessing_settings",
                       "rollback_qualified_cpu_preprocessing_settings"):
             from tools.desktop_dispatch_recipe_preprocessing import dispatch_recipe_preprocessing

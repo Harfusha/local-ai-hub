@@ -15,7 +15,7 @@ def prepare_request(args: dict, *, root: Path) -> dict:
     required = {"action", "confirmed", "request_path", "request_sha256"}
     if (type(args) is not dict or set(args) not in (required, required | {"comparison_kind"})
             or args["action"] not in {"evaluate_cpu_preprocessing_recipes", "evaluate_cpu_embedding_recipes",
-                "evaluate_cuda_preprocessing_recipes", "smoke_staged_cpu_preprocessing",
+                "evaluate_cuda_preprocessing_recipes", "smoke_staged_cpu_preprocessing", "smoke_staged_cuda_preprocessing",
                 "preview_qualified_cpu_preprocessing_settings", "apply_qualified_cpu_preprocessing_settings",
                 "rollback_qualified_cpu_preprocessing_settings"}
             or args["confirmed"] is not True
@@ -46,15 +46,19 @@ def prepare_request(args: dict, *, root: Path) -> dict:
                         "rollback_qualified_cpu_preprocessing_settings": "rollback"}
     fields = ({"settings_action", "settings_request"} if args["action"] in settings_actions else
               {"expected_plan_sha256", "stage_receipt_sha256", "memory_limit_mib"}
-              if args["action"] == "smoke_staged_cpu_preprocessing" else
+              if args["action"] in {"smoke_staged_cpu_preprocessing", "smoke_staged_cuda_preprocessing"} else
               {"comparison_id", "hardware_sha256", "memory_limit_mib", "arms", "dataset_json", "quality_floor",
                "stage_receipt_b64", "stage_receipt_sha256"}
               if selected_action == "evaluate_cpu_embedding_recipes" else
               {"comparison_id", "hardware_sha256", "memory_limit_mib", "arms", "cases", "output_schema",
                "stage_receipt_b64", "stage_receipt_sha256"})
-    if selected_action == "evaluate_cuda_preprocessing_recipes":
+    if selected_action in {"evaluate_cuda_preprocessing_recipes", "smoke_staged_cuda_preprocessing"}:
         fields |= {"gpu_identity", "gpu_limit_mib"}
-    if type(data) is not dict or set(data) != fields:
+    campaign = {"campaign_id", "repetitions"}
+    allowed = (fields, fields | campaign) if selected_action in {
+        "evaluate_cpu_preprocessing_recipes", "evaluate_cuda_preprocessing_recipes"
+    } else (fields,)
+    if type(data) is not dict or set(data) not in allowed:
         raise ValueError("Invalid preprocessing request fields.")
     if args["action"] in settings_actions and data["settings_action"] != settings_actions[args["action"]]:
         raise ValueError("Settings operation does not match the confirmed action.")
