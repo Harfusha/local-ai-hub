@@ -109,6 +109,7 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
                         resume_from: Path | str | None = None,
                         gpu_admission_check: Callable[[], bool] | None = None,
                         input_pins: Mapping[str, str] | None = None,
+                        approved_manifest_path: Path | str | None = None,
                         epoch_callback: Callable[[Path, int], None] | None = None) -> dict[str, Any]:
     if gpu_admission_check is not None and gpu_admission_check() is not True:
         raise RuntimeError("training GPU admission denied")
@@ -116,6 +117,16 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
     if input_pins is not None and hashlib.sha256(manifest_bytes).hexdigest() != input_pins["manifest"]:
         raise ValueError("training manifest changed")
     config = load_run_manifest(manifest_path, manifest_bytes=manifest_bytes)
+    if config["task_type"] == "preprocessing_sft":
+        if config.get("backend", "transformers_lora") != "transformers_lora":
+            raise ValueError("preprocessing SFT requires the selected Transformers backend")
+        from .preprocessing_training_inputs import preprocessing_training_pins
+
+        verified = preprocessing_training_pins(config, approved_manifest_path)
+        verified["manifest"] = hashlib.sha256(manifest_bytes).hexdigest()
+        if input_pins is not None and any(input_pins.get(key) != value for key, value in verified.items()):
+            raise ValueError("preprocessing input pins differ from approved data")
+        input_pins = verified
     if config.get("backend") == "laya":
         if resume_from is not None:
             raise ValueError("epoch resume is not supported by this backend")

@@ -56,8 +56,9 @@ def test_research_dispatch_binds_export_and_requires_admission(tmp_path):
     orchestrator = TrainingOrchestrator(ModelPipelineStore(tmp_path / "pipeline.sqlite3"))
     calls = []
 
-    def fake_train(path, *, allow_model_download, gpu_admission_check, input_pins):
+    def fake_train(path, *, allow_model_download, gpu_admission_check, input_pins, approved_manifest_path):
         assert path == str(run_path) and not allow_model_download and gpu_admission_check()
+        assert approved_manifest_path == str(approved)
         calls.append(input_pins)
         output = store / "research"
         output.mkdir()

@@ -141,7 +141,8 @@ class SharedTrainingService:
             saved = job.get("checkpoint") or {}
             resume = saved.get("checkpoint_path") or recipe.get("resume_from")
             receipt = train_from_manifest(manifest, allow_model_download=False, gpu_admission_check=check, input_pins=pins,
-                resume_from=Path(resume) if resume else None, epoch_callback=epoch_control(job))
+                resume_from=Path(resume) if resume else None, approved_manifest_path=approved,
+                epoch_callback=epoch_control(job))
             return {"run_manifest_sha256": digest, "training_receipt": receipt, "qualified": False, "activated": False}
 
         self.orchestrator.register(QWEN_TRAINER, qwen)

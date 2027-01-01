@@ -145,7 +145,8 @@ def register_preprocessing_research(orchestrator, *, target, run_manifest_path, 
         resume_args = {"resume_from": resume["path"]} if resume is not None else {}
         receipt = worker(contract["run_manifest_path"], allow_model_download=False,
                          gpu_admission_check=lambda: admit(deepcopy(recipe)) is True,
-                         input_pins=deepcopy(contract["input_pins"]), **resume_args)
+                         input_pins=deepcopy(contract["input_pins"]), approved_manifest_path=contract["approved_manifest_path"],
+                         **resume_args)
         if (not isinstance(receipt, Mapping) or receipt.get("task_type") != "preprocessing_sft"
                 or receipt.get("run_manifest_sha256") != contract["run_manifest_sha256"]
                 or receipt.get("train_sha256") != contract["input_pins"]["train"]

@@ -74,6 +74,7 @@ def main() -> int:
     train.add_argument("--manifest", required=True, type=Path)
     train.add_argument("--allow-model-download", action="store_true")
     train.add_argument("--resume-from", type=Path, help="Explicit epoch checkpoint for preprocessing training")
+    train.add_argument("--approved-manifest", type=Path, help="Sealed approved preprocessing manifest")
 
     publish = subparsers.add_parser("publish", help="publish fine-tuned model or matrix to Hugging Face Hub")
     publish.add_argument("--run-dir", required=True, type=Path, help="path to run dir or matrix folder")
@@ -156,7 +157,7 @@ def main() -> int:
         return 0
     if args.command == "train":
         _print(train_from_manifest(args.manifest, allow_model_download=args.allow_model_download,
-                                   resume_from=args.resume_from))
+                                   resume_from=args.resume_from, approved_manifest_path=args.approved_manifest))
         return 0
     if args.command == "benchmark":
         _print(benchmark_from_manifest(

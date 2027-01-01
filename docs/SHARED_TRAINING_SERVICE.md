@@ -1,5 +1,12 @@
 # Shared training service
 
+Preprocessing Qwen training requires the sealed approved pipeline manifest.
+The shared service supplies it automatically. For the direct CLI, pass
+`train --manifest RUN_JSON --approved-manifest APPROVED_JSON`.
+The run must pin the approved file's SHA-256. Training and dev files must
+match the exact grounded exports from that manifest. Re-pinning modified
+files alone cannot authorize them. No training starts when validation fails.
+
 `SharedTrainingService` composes the Decision, Nomic, Qwen and Gemma workers
 around the durable `TrainingOrchestrator`. Construct it with the local job
 database path and the operator's resource-admission callback. Registration
