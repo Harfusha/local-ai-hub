@@ -309,3 +309,38 @@ def test_rejected_gate_does_not_publish_candidate(tmp_path: Path):
     assert result["decision"]["promotion_ready"] is False
     assert result["publication"]["performed"] is False
     assert store.list_versions(candidate["id"]) == []
+
+
+def test_qualified_portable_recipe_round_trips_into_discovery(tmp_path: Path):
+    from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+    from local_ai_hub.recipe_qualification_signatures import sign_recipe_record
+
+    spec, _, _, thresholds = _inputs()
+    candidate = _publishable_candidate()
+    candidate.update(model_id="approved/embed", backend_id="llama_cpp:build:cpu",
+                     requires=["avx2"], portable_discovery=True)
+    proposed_spec, baseline_id, proposed_id = _publication_specs(candidate, spec)
+    baseline = _publishable_evidence(candidate, "base", baseline_id, [0.94, 0.95, 0.94], [118, 120, 122])
+    proposed = _publishable_evidence(candidate, "candidate", proposed_id, [0.93, 0.94, 0.94], [96, 100, 103])
+    requirements = {"os": "windows", "architecture": "amd64", "isa_features": ["avx2"],
+                    "minimum_logical_cores": 4, "minimum_physical_ram_bytes": 8 * 1024**3}
+    store = RecipeCandidateStore(tmp_path)
+    result = qualify_and_publish_recipe_candidate(
+        store, candidate, baseline_spec=spec, candidate_spec=proposed_spec,
+        baseline_evidence=baseline, candidate_evidence=proposed, thresholds=thresholds,
+        portable_requirements=requirements,
+    )
+    record = result["publication"]["candidate"]
+    assert record["discovery_declaration"]["model_id"] == "approved/embed"
+    import json
+    sign_recipe_record(tmp_path, record)
+    signature = json.loads((tmp_path / "recipe-signing" / "receipts" / (record["version"] + ".json")).read_bytes())
+    bundle = {"schema": "hub-signed-recipe-bundle/1", "record": record, "signature": signature}
+    hardware = {"capabilities": {"cpu": True, "avx2": True},
+                "static_capabilities": {"os": "windows", "architecture": "amd64", "cpu_isa_flags": ["avx2"],
+                    "logical_cpu_threads": 8, "installed_physical_ram_bytes": 16 * 1024**3},
+                "sample_provenance": {"cpu_isa": {"available": True}}}
+    plan = build_recipe_discovery_plan(hardware=hardware, candidates=[], role="embedding",
+        portable_recipe_bundles=[bundle], trusted_public_keys=(signature["public_key"],))
+    assert plan["baseline"]["qualified_version"] == record["version"]
+    assert plan["baseline"]["activation_authorized"] is False
