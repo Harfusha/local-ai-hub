@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from local_ai_hub.decision_artifact_package import stage_decision_candidate
+from local_ai_hub.laya_decisions import allowed_decision_options
+
+
+def _package() -> bytes:
+    role = "context_budget"
+    options = sorted(allowed_decision_options(role))
+    artifact = json.dumps({
+        "format": "local-ai-hub-linear-decision-v1",
+        "role": role,
+        "options": options,
+        "bias": {option: 0.0 for option in options},
+        "weights": {},
+        "temperature": 1.0,
+        "min_probability": 0.5,
+        "min_margin": 0.1,
+    }, sort_keys=True, separators=(",", ":")).encode()
+    digest = hashlib.sha256(artifact).hexdigest()
+    qualification = json.dumps({
+        "schema": "local-ai-hub-decision-qualification",
+        "schema_version": 2,
+        "decision_contract": {"role": role, "version": "contract-v2", "legal_options": options},
+        "candidate": {"model": {"artifact_sha256": digest}},
+    }, sort_keys=True, separators=(",", ":")).encode()
+    members = []
+    for name, content in (("candidate.json", artifact), ("qualification.json", qualification)):
+        members.append({
+            "name": name,
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "size_bytes": len(content),
+            "content_base64": base64.b64encode(content).decode(),
+        })
+    return json.dumps({
+        "schema": "local-ai-hub-decision-candidate-package",
+        "schema_version": 1,
+        "role": role,
+        "contract_version": "contract-v2",
+        "legal_options": options,
+        "members": members,
+    }, sort_keys=True, separators=(",", ":")).encode()
+
+
+def test_offline_package_stages_immutable_candidate_without_activation(tmp_path, monkeypatch):
+    # Isolate immutable filesystem behavior. Qualification rejection is tested
+    # separately; this synthetic fixture is not a production training receipt.
+    monkeypatch.setattr("local_ai_hub.decision_artifact_package._qualified", lambda *args: None)
+    package = _package()
+    digest = hashlib.sha256(package).hexdigest()
+    result = stage_decision_candidate(tmp_path, package, expected_sha256=digest)
+    assert result["status"] == "candidate_staged"
+    assert result["reused"] is False
+    assert Path(result["artifact_path"]).read_bytes()
+    assert Path(result["qualification_path"]).read_bytes()
+    assert not (tmp_path / "models" / "decision_ml" / "active.json").exists()
+    assert stage_decision_candidate(tmp_path, package, expected_sha256=digest)["reused"] is True
+
+
+def test_package_digest_member_and_contract_mismatches_fail_closed(tmp_path):
+    package = _package()
+    with pytest.raises(ValueError, match="digest or size"):
+        stage_decision_candidate(tmp_path, package, expected_sha256="0" * 64)
+    value = json.loads(package)
+    value["members"][0]["content_base64"] = base64.b64encode(b"tampered").decode()
+    tampered = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    with pytest.raises(ValueError, match="member identity"):
+        stage_decision_candidate(tmp_path, tampered, expected_sha256=hashlib.sha256(tampered).hexdigest())
+    value = json.loads(package)
+    value["contract_version"] = "stale-contract"
+    stale = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    with pytest.raises(ValueError, match="qualification evidence does not verify"):
+        stage_decision_candidate(tmp_path, stale, expected_sha256=hashlib.sha256(stale).hexdigest())
+
+
+def test_unqualified_package_is_rejected_before_staging(tmp_path):
+    package = _package()
+    with pytest.raises(ValueError, match="qualification evidence does not verify"):
+        stage_decision_candidate(tmp_path, package, expected_sha256=hashlib.sha256(package).hexdigest())
+    assert not (tmp_path / "model_training" / "decision-candidates").exists()
+
+
+def test_existing_candidate_id_with_changed_file_is_not_overwritten(tmp_path, monkeypatch):
+    monkeypatch.setattr("local_ai_hub.decision_artifact_package._qualified", lambda *args: None)
+    package = _package()
+    digest = hashlib.sha256(package).hexdigest()
+    staged = stage_decision_candidate(tmp_path, package, expected_sha256=digest)
+    Path(staged["artifact_path"]).write_bytes(b"operator changed candidate")
+    with pytest.raises(FileExistsError, match="conflicting files"):
+        stage_decision_candidate(tmp_path, package, expected_sha256=digest)
