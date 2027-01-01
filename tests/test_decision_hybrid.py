@@ -42,6 +42,18 @@ def test_hybrid_uses_both_inputs_and_is_selectable(tmp_path, monkeypatch):
     assert result["selection"]["candidate_names"] == ["typed", "hybrid"]
 
 
+
+def test_hybrid_preserves_typed_features_and_rejects_total_feature_overflow():
+    typed = {f"field_{index:04d}": 1.0 for index in range(2049)}
+    combined = hybrid_features(_encode_features(typed), "known", {"known": 1.0})
+    assert sum(key.startswith("typed:") for key in combined) == 2049
+    assert sum(key.startswith("tfidf:") for key in combined) == 1
+
+    oversized = {f"field_{index:04d}": 1.0 for index in range(4096)}
+    with pytest.raises(ValueError, match="feature limit"):
+        hybrid_features(_encode_features(oversized), "known", {"known": 1.0})
+
+
 def test_hybrid_fold_excludes_held_text_vocabulary():
     fit = [{"typed": {"size": 1}, "text": "known training"}]
     held = [{"typed": {"size": 2}, "text": "unseen holdout"}]

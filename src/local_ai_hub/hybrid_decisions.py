@@ -3,7 +3,7 @@ import hashlib
 import math
 from collections.abc import Mapping
 
-from .classical_decisions import DecisionPrediction, LinearDecisionModel, _encode_features
+from .classical_decisions import DecisionPrediction, LinearDecisionModel, _MAX_FEATURES, _encode_features
 from .tfidf_decisions import FORMAT as TEXT_FORMAT, TfidfDecisionModel, vectorize
 
 FORMAT = "local-ai-hub-hybrid-decision-v1"
@@ -11,7 +11,10 @@ FORMAT = "local-ai-hub-hybrid-decision-v1"
 
 def hybrid_features(encoded, text, idf):
     features = vectorize(text, idf)
-    for name, value in sorted(encoded.items())[:2048]:
+    typed_items = sorted(encoded.items())
+    if len(features) + len(typed_items) > _MAX_FEATURES:
+        raise ValueError("hybrid decision feature limit exceeded")
+    for name, value in typed_items:
         key = "typed:" + hashlib.sha256(name.encode("utf-8")).hexdigest()
         features[key] = math.copysign(math.log1p(min(abs(value), 1e6)), value)
     return features

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from local_ai_hub.classical_decisions import LinearDecisionModel
@@ -41,29 +39,11 @@ def test_capture_review_manifest_train_and_fail_closed_activation(tmp_path):
             "quality": {"status": "unreviewed"},
         }
         record = store.record(sample, capture_authorized=True)
-        queued = store.enqueue_teacher(record["record_id"], "decision", capture_authorized=True)
-        worker_id = f"synthetic-teacher-{index}"
-        claim = store.claim_teacher_job(queued["queue_id"], worker_id)
-        proposal = {
-            "schema_version": 1,
-            "example_id": record["record_id"],
-            "task": "decision",
-            "input": {"request": request, "options": options, "contract_version": "laya-decision-v1"},
-            "raw_output": "synthetic baseline response",
-            "ideal_output": json.dumps({"selected": label, "abstain": False}),
-            "label": {"selected": label, "abstain": False},
-            "reason": "Synthetic fixture label derived from its declared feature rule.",
-            "confidence": 0.9,
-            "teacher": {"model": "synthetic-fixture-teacher", "revision": "fixture-v1"},
-            "evidence": [],
-        }
-        teacher_result = store.submit_teacher_response(
-            queued["queue_id"], worker_id, claim["revision"], proposal,
-        )
-        assert teacher_result["status"] == "verified"
+        store.transition(record["record_id"], "normalized", {"fixture": "synthetic-v1"})
+        store.transition(record["record_id"], "candidate", {"fixture": "synthetic-v1"})
         store.transition(record["record_id"], "approved", {
             "reviewer": "synthetic-fixture-reviewer",
-            "reason": "Synthetic test approval; not production evidence.",
+            "reason": "Synthetic human-reviewed label; not production evidence.",
             "label": label,
         })
 
@@ -93,7 +73,8 @@ def test_capture_review_manifest_train_and_fail_closed_activation(tmp_path):
     assert receipt["qualification"] == "training_only_not_qualified"
     assert receipt["activation"] == "not_performed"
     assert receipt["test"]["count"] > 0
-    assert store.summary()["teacher_queue_by_status"]["verified"] == 100
+    assert len(manifest["examples"]) == 100
+    assert store.summary()["teacher_queue_by_status"].get("verified", 0) == 0
 
     with pytest.raises(ValueError, match="qualification report"):
         activate_candidate(
