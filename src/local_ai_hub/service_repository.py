@@ -512,6 +512,13 @@ class ServiceRepositoryMixin:
         import re
         import threading
         from datetime import datetime, timedelta, timezone
+        from .cache import stable_hash
+
+        def verified_inventory(value: Any) -> bool:
+            return (type(value) is dict and value.get("status") == "verified"
+                    and type(value.get("receipts")) is list and type(value.get("count")) is int
+                    and value["count"] == len(value["receipts"])
+                    and all(type(receipt) is dict for receipt in value["receipts"]))
 
         def held(code: str, *, unknown: bool = False) -> dict[str, Any]:
             result = {"success": False, "error_code": code, "candidate_only": True,
@@ -591,6 +598,7 @@ class ServiceRepositoryMixin:
             if workspace not in {row["workspace"] for row in rows}:
                 return held("nomic_shadow_workspace_root_unavailable")
             registered_roster = [(row["root"], row["workspace"]) for row in rows]
+            original_receipts = {}
             workspace_entries = []
             route_before = {}
             count = 0
@@ -603,13 +611,10 @@ class ServiceRepositoryMixin:
                 inventory = selected_rag.list_original_document_source_receipts(
                     entry_workspace, standalone_only=True,
                 )
-                if (type(inventory) is not dict or inventory.get("status") != "verified"
-                        or type(inventory.get("receipts")) is not list
-                        or type(inventory.get("count")) is not int
-                        or inventory["count"] != len(inventory["receipts"])
-                        or any(type(receipt) is not dict for receipt in inventory["receipts"] )):
+                if not verified_inventory(inventory):
                     return held("nomic_shadow_source_inventory_unknown")
                 count += len(inventory["receipts"])
+                original_receipts[entry_workspace] = stable_hash(inventory["receipts"])
                 workspace_entries.append({"workspace": entry_workspace, "root": root,
                                           "source_store": selected_rag,
                                           "source_receipts": inventory["receipts"]})
@@ -670,6 +675,19 @@ class ServiceRepositoryMixin:
             if isinstance(rag, RAGWorkspaceRouter) and any(
                     rag.route_profile(ws) != profile for ws, profile in route_before.items()):
                 return stale_candidate("nomic_shadow_workspace_route_changed", result)
+            # Source locks are released before owner cleanup. Recheck the
+            # original inventory after cleanup, including verified-empty sets.
+            for entry in workspace_entries:
+                ws = entry["workspace"]
+                try:
+                    current = entry["source_store"].list_original_document_source_receipts(
+                        ws, standalone_only=True)
+                    if not verified_inventory(current):
+                        return stale_candidate("nomic_shadow_source_inventory_unknown", result)
+                    if stable_hash(current["receipts"]) != original_receipts[ws]:
+                        return stale_candidate("nomic_shadow_source_inventory_changed", result)
+                except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError, sqlite3.Error):
+                    return stale_candidate("nomic_shadow_source_inventory_unknown", result)
             # This count covers standalone receipts; finalizer rebuilds project rows.
             return {**result, "qualified": False, "source_count": count}
         except Exception:

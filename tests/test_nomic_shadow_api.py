@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from local_ai_hub import embeddings, http_server, nomic_candidate_execution, nomic_shadow_producer
-from local_ai_hub import request_budget, service_repository
+from local_ai_hub import service_repository
 from local_ai_hub.http_admin import HTTPAdminMixin
 
 
@@ -335,6 +335,43 @@ class ShadowServiceTests(unittest.TestCase):
         self.assertEqual(result["source_count"], 0)
         self.assertFalse(result["qualified"])
         self.assertFalse(result["activation_allowed"])
+
+    def test_post_cleanup_source_changes_withhold_success_and_keep_artifact(self):
+        for fault in ("same_id", "addition", "unknown", "bad_count", "unreadable"):
+            with self.subTest(fault=fault):
+                receipt = {"source_id": "doc-a", "generation": 1}
+                inventory = {"status": "verified", "count": 1, "receipts": [receipt]}
+                service = self._service(inventory)
+                binding = {"artifact_sha256": "b" * 64}
+
+                def runner(*args, **kwargs):
+                    # Simulate a change between final staging and release of the owner.
+                    if fault == "same_id":
+                        receipt["generation"] += 1
+                    elif fault == "addition":
+                        inventory["count"] += 1
+                        inventory["receipts"].append({"source_id": "doc-b", "generation": 1})
+                    elif fault == "unknown":
+                        inventory["status"] = "unknown"
+                    elif fault == "bad_count":
+                        inventory["count"] = True
+                    else:
+                        service.rag.list_original_document_source_receipts = Mock(side_effect=OSError())
+                    return {"success": True, "candidate_only": True, "production_authorized": False,
+                            "activation_allowed": False, "full_coverage_verified": False,
+                            "owner_receipt_verified": True, "index_path": "private-stage.sqlite3",
+                            "artifact_binding": binding}
+
+                with patch.object(service_repository, "current_execution_budget", return_value=object()), \
+                     patch.object(embeddings, "EmbeddingModel", self._Owner), \
+                     patch.object(nomic_candidate_execution, "run_nomic_shadow_index_candidate", runner):
+                    result = service.prepare_nomic_shadow_index_candidate(WORKSPACE, "cpu", RUN_ID, expiry())
+                self.assertFalse(result["success"])
+                self.assertTrue(result["stale_candidate_retained"])
+                self.assertEqual(result["artifact_binding"], binding)
+                self.assertFalse(result["activation_allowed"])
+                self.assertNotIn("operation_not_started", result)
+                self.assertNotIn("cleanup_unconfirmed", result)
 
     def test_unavailable_owner_holds_without_route_dispatch(self):
         service = self._service({"status": "verified", "count": 1,
