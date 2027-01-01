@@ -338,6 +338,7 @@ def evaluate_teacher_training_admission(database: Path, manifest: dict, gold: li
         if not isinstance(provenance, dict) or not isinstance(provenance.get("source"), str) or not provenance["source"].strip():
             raise ValueError("teacher source provenance required")
         synthetic = (provenance.get("synthetic") is True
+                     or provenance.get("simulated") is True
                      or provenance.get("evidence_class") == "synthetic-fixture"
                      or provenance["source"].strip().casefold().startswith("synthetic"))
         if synthetic != (policy["data_class"] == "synthetic-fixture"):
