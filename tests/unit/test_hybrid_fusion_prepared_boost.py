@@ -57,6 +57,18 @@ class CzechTechnicalRetrievalTests(unittest.TestCase):
         self.assertIn("parseNotifications", fts_expanded_query_terms("parseNotifications"))
         self.assertEqual(len(fts_expanded_query_terms("watcheru indexace událostí", max_terms=2)), 2)
 
+    def test_expansion_cap_preserves_late_query_identifier_before_aliases(self):
+        from local_ai_hub.rag_search_helpers import fts_expanded_query_terms
+
+        query = "obnoví indexace událostí ztrátě watcheru Windows service prompt finalOwnerCheck"
+        terms = fts_expanded_query_terms(query)
+
+        self.assertLessEqual(len(terms), 16)
+        self.assertIn("finalOwnerCheck", terms)
+        self.assertIn("watcher", terms)
+        self.assertIn("indexing", terms)
+        self.assertLess(terms.index("finalOwnerCheck"), terms.index("watcher"))
+
 
 class PreparedDeterministicBoostTests(unittest.TestCase):
     def test_prepared_query_matches_single_candidate_api_and_isolated_queries(self):

@@ -76,25 +76,47 @@ def fts_expanded_query_terms(query: str, *, max_terms: int = 16) -> list[str]:
     from .hybrid_fusion import split_identifier_tokens
 
     cap = max(1, min(32, int(max_terms)))
-    raw = split_identifier_tokens(query, include_original=True, min_len=2)
-    # Preserve Unicode words that the ASCII identifier splitter drops.
-    raw = technical_query_aliases(query) + [word for word in re.findall(r"\w+", query) if not word.isascii()] + raw
+    aliases = technical_query_aliases(query)
+    query_words = re.findall(r"\w+", query)
+    primary_aliases: list[str] = []
+    secondary_aliases: list[str] = []
+    for word in re.findall(r"[^\W_]+", query, flags=re.UNICODE):
+        for pattern, terms in _CZECH_TECHNICAL_TERMS:
+            if pattern.fullmatch(word):
+                primary_aliases.append(terms[0])
+                secondary_aliases.extend(terms[1:])
+    split_terms = split_identifier_tokens(query, include_original=True, min_len=2)
+    # Preserve historical alias-first ordering when all terms fit. If expansion
+    # would hit the cap, retain literal query words and one alias per Czech term
+    # before secondary aliases and identifier sub-tokens.
+    raw = aliases + [word for word in query_words if not word.isascii()] + split_terms
     useful = [
         word for word in raw
         if word.casefold() not in _FTS_STOP_WORDS and re.fullmatch(r"\w+", word) is not None
     ]
     if not useful:
         useful = [word for word in raw if re.fullmatch(r"\w+", word) is not None]
-    deduped: list[str] = []
-    seen: set[str] = set()
-    for term in useful:
-        key = term.casefold()
-        if key not in seen:
-            seen.add(key)
-            deduped.append(term)
-        if len(deduped) >= cap:
-            break
-    return deduped or fts_query_terms(query)
+
+    def unique_terms(terms: list[str]) -> list[str]:
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for term in terms:
+            key = term.casefold()
+            if key not in seen:
+                seen.add(key)
+                deduped.append(term)
+        return deduped
+
+    ordered = unique_terms(useful)
+    if len(ordered) <= cap:
+        return ordered or fts_query_terms(query)
+    prioritized = unique_terms([
+        word for word in query_words + primary_aliases + secondary_aliases + split_terms
+        if word.casefold() not in _FTS_STOP_WORDS and re.fullmatch(r"\w+", word) is not None
+    ])
+    if not prioritized:
+        prioritized = unique_terms(query_words + aliases + split_terms)
+    return prioritized[:cap] or fts_query_terms(query)
 
 
 def _semantic_embedding_query(query: str) -> str:
