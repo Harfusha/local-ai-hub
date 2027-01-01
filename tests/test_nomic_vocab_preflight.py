@@ -1,0 +1,74 @@
+import hashlib
+import json
+import struct
+from pathlib import Path
+
+import pytest
+
+from tools import nomic_vocab_preflight as preflight
+
+
+def fixture_roster(monkeypatch):
+    role = {"documents": [], "cases": []}
+    rows = []
+    wires = []
+    for kind, key, idkey in (("document", "documents", "document_id"), ("query", "cases", "case_id")):
+        for i in range(40):
+            ident = f"{kind}-{i:02}"
+            language = "cs" if i < 20 else "en"
+            text = f"synthetic {kind} {i}"
+            role[key].append({idkey: ident, "language": language, "text": text})
+            raw = text.encode()
+            wire = f"search_{kind}: {text}".encode()
+            h = lambda value: hashlib.sha256(value).hexdigest()
+            rows.append({"row": f"{kind}:{i + 1}", "role": kind, "language": language,
+                         "id_sha256": h(ident.encode()), "raw_sha256": h(raw), "raw_utf8_bytes": len(raw),
+                         "wire_sha256": h(wire), "wire_utf8_bytes": len(wire),
+                         "parser_duplicate_of": None, "wire_duplicate_of": None,
+                         "token_count": None, "token_fit_status": "UNKNOWN_NOT_RUN"})
+            wires.append(wire)
+    frame = struct.pack("<I", 80) + b"".join(struct.pack("<I", len(w)) + w for w in wires)
+    monkeypatch.setattr(preflight, "ROLE_CANONICAL", preflight.digest(preflight.canonical(role)))
+    manifest = {"schema": "nomic_frozen_blind_wire_manifest.v3", "model_sha256": preflight.MODEL_SHA,
+                "runtime_expected_tag": "b13584", "context_limit_tokens": 512,
+                "flags": {"add_special": True, "parse_special": True, "with_pieces": False},
+                "role_only_projection_raw_sha256": preflight.ROLE_SHA,
+                "role_only_projection_canonical_sha256": preflight.ROLE_CANONICAL,
+                "native_measured_token_count": 0, "native_token_fit": "UNKNOWN_NOT_RUN",
+                "rows": rows, "frame_bytes": len(frame), "frame_sha256": h(frame)}
+    return role, manifest
+
+
+def test_synthetic_ordered_roster(monkeypatch):
+    role, manifest = fixture_roster(monkeypatch)
+    rows = preflight.role_plan(role, manifest)
+    assert len(rows) == 80
+    assert all(row["token_count"] is None for row in rows)
+    assert all("text" not in row for row in rows)
+    manifest["rows"][0], manifest["rows"][1] = manifest["rows"][1], manifest["rows"][0]
+    with pytest.raises(ValueError, match="ordered row"):
+        preflight.role_plan(role, manifest)
+
+
+def test_changed_role_or_flags_are_denied(monkeypatch):
+    role, manifest = fixture_roster(monkeypatch)
+    manifest["flags"]["parse_special"] = False
+    with pytest.raises(ValueError, match="manifest contract"):
+        preflight.role_plan(role, manifest)
+    manifest["flags"]["parse_special"] = True
+    role["cases"][0]["text"] += " changed"
+    with pytest.raises(ValueError, match="role canonical"):
+        preflight.role_plan(role, manifest)
+
+
+def test_duplicate_json_and_nonfinite_denied():
+    for raw in (b'{"x":1,"x":2}', b'{"x":NaN}'):
+        with pytest.raises(ValueError):
+            preflight.strict_json(raw)
+
+
+def test_unpinned_inputs_hold(tmp_path: Path):
+    recipe = tmp_path / "recipe.json"
+    recipe.write_text(json.dumps({}), encoding="utf-8")
+    with pytest.raises(ValueError, match="recipe digest"):
+        preflight.plan(recipe, tmp_path / "missing.zip")
