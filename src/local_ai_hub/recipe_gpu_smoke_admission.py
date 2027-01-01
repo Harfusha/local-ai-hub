@@ -39,19 +39,29 @@ class GpuStockSmokeAdmission:
             if not isinstance(lease, dict) or lease.get("state") != "admitted":
                 raise ValueError("gpu_smoke_capacity_unavailable")
             self.unconfirmed_lease = lease
-            if lease.get("owner") != owner or lease.get("capacity_gpu_identity") != self.gpu_identity:
-                if self.scheduler.release_preprocessing_gpu_capacity(lease) is True:
-                    self.unconfirmed_lease = None
+            # Never release a lease whose owner cannot be tied to this acquisition.
+            if lease.get("owner") != owner:
                 raise ValueError("gpu_smoke_device_unverified")
 
             def current() -> bool:
                 return (self.authority_current() is True
                         and getattr(self.scheduler, "_shared_preprocessing_gpu_lease", None) == lease)
 
-            if not current():
-                if self.scheduler.release_preprocessing_gpu_capacity(lease) is True:
-                    self.unconfirmed_lease = None
-                raise ValueError("gpu_smoke_authority_unavailable")
+            # No runner has started yet. Release only this exact acquired lease,
+            # including when the authority probe raises. Preserve uncertainty if
+            # the scheduler cannot confirm release.
+            try:
+                if lease.get("capacity_gpu_identity") != self.gpu_identity:
+                    raise ValueError("gpu_smoke_device_unverified")
+                if not current():
+                    raise ValueError("gpu_smoke_authority_unavailable")
+            except BaseException:
+                try:
+                    if self.scheduler.release_preprocessing_gpu_capacity(lease) is True:
+                        self.unconfirmed_lease = None
+                except BaseException:
+                    pass
+                raise
             # A failed runner may have an unconfirmed process tree. Keep its
             # lease until the operator can establish cleanup.
             previous = runner.authority_current

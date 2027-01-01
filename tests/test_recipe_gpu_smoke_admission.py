@@ -60,6 +60,44 @@ def test_wrong_device_never_launches():
     assert runner.calls == 0 and len(scheduler.released) == 1
 
 
+@pytest.mark.parametrize("release_fails", [False, True])
+def test_authority_exception_before_start_releases_only_confirmed_lease(release_fails):
+    scheduler, runner = Scheduler(), Runner()
+    checks = []
+
+    def authority():
+        checks.append(True)
+        if len(checks) == 1:
+            return True
+        raise RuntimeError("authority probe failed")
+
+    if release_fails:
+        def fail_release(_lease):
+            raise OSError("release unconfirmed")
+        scheduler.release_preprocessing_gpu_capacity = fail_release
+    gate = admission(scheduler, authority)
+    with pytest.raises(RuntimeError, match="authority probe failed"):
+        gate.run(runner, STAGE, 5)
+    assert runner.calls == 0
+    assert (gate.unconfirmed_lease is not None) is release_fails
+    assert len(scheduler.released) == (0 if release_fails else 1)
+
+
+def test_foreign_owner_lease_is_never_released():
+    class ForeignScheduler(Scheduler):
+        def acquire_preprocessing_gpu_capacity(self, owner, size):
+            lease = super().acquire_preprocessing_gpu_capacity(owner, size)
+            lease["owner"] = "another-owner"
+            return lease
+
+    scheduler, runner = ForeignScheduler(), Runner()
+    gate = admission(scheduler)
+    with pytest.raises(ValueError, match="device_unverified"):
+        gate.run(runner, STAGE, 5)
+    assert runner.calls == 0 and not scheduler.released
+    assert gate.unconfirmed_lease is not None
+
+
 def test_unconfirmed_cleanup_retains_capacity():
     scheduler, runner = Scheduler(), Runner({"status": "failed", "process_terminated": False})
     gate = admission(scheduler)
