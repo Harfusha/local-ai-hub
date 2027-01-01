@@ -282,12 +282,16 @@ resource-gated native smoke; the preprocessing path can separately apply
 settings under explicit authorization. These routes consume the selected
 stock recipe and do not consume `ModelReleaseBundle` CAS receipts.
 
-A model-release-bundle adapter is still missing. It must prove the selected
-bundle preset, model/draft hashes, and route identity match the current signed
-stock plan before passing local CAS files to the existing staging owner. The
-runtime closure stays in its separately pinned portable manifest. Keep package
-staging, qualification, smoke, and activation receipts distinct; do not add a
-second model manager.
+A source adapter now binds an already parsed `preprocessing` bundle preset to
+an exact qualified stock plan, portable manifest, model-member roster, runtime
+revision, host fingerprint, and current route digest. Its wrapper hands the
+matching plan to the existing stock staging owner, which recomputes and checks
+the plan before staging. Bundle members must already be in the shared CAS; the
+adapter does not download, smoke, register, or activate. Other bundle roles
+remain unsupported until their stock-role mapping is explicitly defined. The
+adapter is not yet exposed through HTTP or CLI. The runtime closure stays in
+its separately pinned portable manifest. Keep package staging, qualification,
+smoke, and activation receipts distinct; do not add a second model manager.
 
 Current Nomic local metadata lacks publisher/conversion provenance, and Qwen's
 draft has no source revision in the local pack; neither
