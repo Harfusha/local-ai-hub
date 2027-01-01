@@ -129,3 +129,62 @@ def test_embedding_builder_groups_shared_and_near_duplicate_documents(tmp_path, 
     splits = {row["group_id"]: row["split"] for row in data["examples"]}
     assert splits["group-0"] == splits["group-1"] == splits["group-2"]
     assert set(splits.values()) == {"train", "dev", "test"}
+
+
+def test_preprocessing_builder_groups_exact_source_across_contract_versions(monkeypatch):
+    import sqlite3
+    from contextlib import contextmanager, closing
+
+    short = "return 17"
+    long = "def orchard_capacity(trees):\n    return sum(tree.fruit for tree in trees)"
+    sources = [
+        short, long, "queue.pop()", "await lock.acquire()",
+        "SELECT total FROM cart", "class Garden: pass", short, long,
+    ]
+    # Isolate the manifest builder from capture/teacher execution: these are
+    # already-approved synthetic fixtures, representing different source paths
+    # and two analyzer contract versions, not production approvals.
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE examples (
+                record_id TEXT, group_id TEXT, task_types TEXT,
+                sample_json TEXT, stage TEXT, created_at REAL
+            );
+            CREATE TABLE example_events (
+                record_id TEXT, stage TEXT, event_json TEXT, created_at REAL, seq INTEGER
+            );
+        """)
+        originals = {}
+        for index, source in enumerate(sources):
+            rid, group = f"record-{index}", f"group-{index}"
+            sample = {
+                "task_types": ["preprocessing"], "group_id": group,
+                "input": {"source": source},
+                "contract_version": "fixture-v1" if index < 6 else "fixture-v2",
+                "provenance": {"source": "synthetic-fixture", "source_id": rid},
+                "result": {"summary": f"fixture label {index}"},
+            }
+            originals[rid] = sample
+            db.execute("INSERT INTO examples VALUES (?, ?, ?, ?, 'approved', ?)",
+                       (rid, group, json.dumps(["preprocessing"]), json.dumps(sample), index + 1.0))
+            db.execute("INSERT INTO example_events VALUES (?, 'approved', ?, ?, ?)",
+                       (rid, json.dumps({"label": f"fixture label {index}"}), index + 1.1, index))
+        db.commit()
+
+        @contextmanager
+        def connect(_self):
+            yield db
+            db.rollback()
+
+        monkeypatch.setattr(ModelPipelineStore, "_connect", connect)
+        store = object.__new__(ModelPipelineStore)
+        data = store.build_manifest(task_type="preprocessing", dev_fraction=0.2, test_fraction=0.2)
+
+    validate_pipeline_manifest(data, task_type="preprocessing")
+    by_id = {row["record_id"]: row for row in data["examples"]}
+    assert len(by_id) == len(sources)
+    assert {row["split"] for row in by_id.values()} == {"train", "dev", "test"}
+    assert by_id["record-0"]["split"] == by_id["record-6"]["split"]
+    assert by_id["record-1"]["split"] == by_id["record-7"]["split"]
+    assert all(row["sample"] == originals[rid] for rid, row in by_id.items())

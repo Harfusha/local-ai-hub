@@ -23,7 +23,7 @@ def fixture_store(tmp_path):
         rid = record["record_id"]
         ids.append(rid)
         store.transition(rid, "normalized", {"normalizer": "fixture"})
-        store.transition(rid, "candidate", {"task": "decision", "teacher_verified": True})
+        store.transition(rid, "candidate", {"task": "decision", "source": "synthetic-fixture"})
         store.transition(rid, "approved", {"reviewer": "fixture", "reason": "synthetic",
                                            "label": "a" if index % 2 == 0 else "b"})
     with closing(sqlite3.connect(store.path)) as db:

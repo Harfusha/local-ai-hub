@@ -738,6 +738,7 @@ class ModelPipelineStore:
             return group
 
         content_groups: dict[str, str] = {}
+        preprocessing_source_groups: dict[str, str] = {}
         for row in selected:
             sample = json.loads(row["sample_json"])
             content_key = _sha256(_json({
@@ -751,6 +752,17 @@ class ModelPipelineStore:
             left, right = find(group), find(previous)
             if left != right:
                 parent[max(left, right)] = min(left, right)
+            if task_type == "preprocessing":
+                # The export validator requires exact source isolation even
+                # across distinct contract versions or contextual inputs.
+                inputs = sample.get("input")
+                source = inputs.get("source") if isinstance(inputs, Mapping) else None
+                if isinstance(source, str) and source.strip():
+                    source_key = _sha256(source.encode("utf-8"))
+                    previous_source_group = preprocessing_source_groups.setdefault(source_key, group)
+                    left, right = find(group), find(previous_source_group)
+                    if left != right:
+                        parent[max(left, right)] = min(left, right)
         shingle_buckets: dict[str, list[int]] = {}
         record_shingles: list[set[str]] = []
         record_groups: list[str] = []
