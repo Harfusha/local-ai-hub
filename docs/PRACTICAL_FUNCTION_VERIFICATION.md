@@ -4,6 +4,14 @@
 
 ## Focused verification after P1 synchronization
 
+- At `59ee9d218`, a content recheck requested during the final diagnostics
+  checkpoint survived closing and reopening the preprocessor and RAG store.
+  The scheduler completed the new inventory and lexical search found only
+  the new source. Reproduce both restart cases with
+  `python -m pytest -n 0 tests/unit/test_preprocess_hash_repair_restart.py`.
+  The tests use temporary SQLite databases, simulated CPU admission and
+  disabled model synthesis. They leave the installed service untouched.
+
 - At `ed051d095`, the file-card writer rejected results from a replaced
   project, a new inventory request or a file awaiting a new digest.
   The two SQLite suites `tests/unit/test_deterministic_card_late_store.py`

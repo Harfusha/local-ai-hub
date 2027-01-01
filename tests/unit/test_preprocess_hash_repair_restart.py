@@ -8,6 +8,14 @@ from local_ai_hub.repo_tools import RepositoryTools
 
 
 def test_hash_repair_survives_restart_before_new_inventory(tmp_path):
+    _exercise_repair(tmp_path, interrupt_at="rag")
+
+
+def test_refresh_during_final_checkpoint_survives_restart(tmp_path):
+    _exercise_repair(tmp_path, interrupt_at="diagnostics")
+
+
+def _exercise_repair(tmp_path, *, interrupt_at):
     root = tmp_path / "project"
     root.mkdir()
     source = root / "changed.py"
@@ -57,6 +65,35 @@ def test_hash_repair_survives_restart_before_new_inventory(tmp_path):
         assert prep.register(root_text)["success"]
         # A subsequent inventory has an explicit generation to resume.
         assert prep.request_project_inventory(root_text, content_recheck=True)
+        if interrupt_at == "diagnostics":
+            ready_to_finish = advance(prep, "diagnostics")
+            request_before = ready_to_finish["inventory_request_generation"]
+            original_set = prep._set_project
+            requests = []
+
+            def queue_before_complete(root, **values):
+                if values.get("phase") == "complete" and not requests:
+                    source.write_bytes(b"def freshneedle(): return 'freshneedle'\n")
+                    assert prep.request_project_inventory(root, content_recheck=True)
+                    requests.append(True)
+                return original_set(root, **values)
+
+            prep._set_project = queue_before_complete
+            assert prep._run_project_step(ready_to_finish) is False
+            assert requests == [True]
+            waiting = dict(prep._project_row(root_text))
+            assert waiting["phase"] != "complete"
+            assert waiting["inventory_request_generation"] == request_before + 1
+            assert waiting["inventory_completed_generation"] == request_before
+            prep.close()
+            prep, rag = open_preprocessor()
+            initial = advance(prep)
+            assert initial["inventory_completed_generation"] >= request_before + 1
+            assert initial["status"] == "complete"
+            assert any("freshneedle" in item["text"] for item in lookup(rag, initial["workspace"], "freshneedle"))
+            assert all("oldneedle" not in item["text"] for item in lookup(rag, initial["workspace"], "oldneedle"))
+            return
+
         initial = advance(prep)
         assert initial["inventory_completed_generation"] > 0
         assert any("oldneedle" in item["text"] for item in lookup(rag, initial["workspace"], "oldneedle"))
