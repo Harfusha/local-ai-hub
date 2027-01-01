@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import sys
+
+from local_ai_hub import recipe_discovery_hardware
 from local_ai_hub.recipe_discovery_hardware import (
+    _darwin_cpu_isa,
+    _detect_cpu_isa,
     _linux_cpu_isa,
     _windows_cpu_isa,
     detect_recipe_discovery_hardware,
@@ -115,11 +120,30 @@ def test_linux_cpu_isa_uses_intersection_across_heterogeneous_cpu_records():
     }
 
 
-def test_detected_cpu_isa_flags_become_static_capabilities():
+def test_detected_cpu_isa_preserves_explicit_boolean_statuses():
     result, _ = _providers(isa={"avx2": True, "amx_int8": False})
     assert result["capabilities"]["avx2"] is True
-    assert result["capabilities"].get("amx_int8") is None
+    assert result["capabilities"]["amx_int8"] is False
+    assert result["static_capabilities"]["cpu_isa_flags"] == ["avx2"]
+    assert result["static_capabilities"]["cpu_isa_status"] == {
+        "avx2": True,
+        "amx_int8": False,
+    }
     assert result["static_inventory"]["cpu"]["isa_flags"] == ["avx2"]
+    assert result["static_inventory"]["cpu"]["isa_status"] == {
+        "avx2": True,
+        "amx_int8": False,
+    }
+
+
+def test_unknown_cpu_isa_keys_remain_absent():
+    result, _ = _providers(isa={"avx2": None, "avx": 0, "avx512f": []})
+    assert "avx2" not in result["capabilities"]
+    assert "avx" not in result["capabilities"]
+    assert "avx512f" not in result["capabilities"]
+    assert result["static_capabilities"]["cpu_isa_flags"] == []
+    assert result["static_capabilities"]["cpu_isa_status"] == {}
+    assert result["static_inventory"]["cpu"]["isa_status"] == {}
 
 
 def test_accelerator_snapshot_preserves_reported_architecture_and_memory_kind():
@@ -195,6 +219,65 @@ def test_recipe_predicate_distinguishes_reported_cuda_architecture_from_unknown(
 def test_windows_cpu_isa_uses_documented_positive_feature_ids():
     result = _windows_cpu_isa(lambda feature_id: feature_id in {40, 41})
     assert result == {"avx2": True, "avx512f": True}
+
+
+def test_darwin_intel_isa_uses_only_explicit_optional_sysctl_flags():
+    queried = []
+
+    def sysctl(name):
+        queried.append(name)
+        return {
+            "hw.optional.arm64": False,
+            "hw.optional.avx1_0": True,
+            "hw.optional.avx2_0": True,
+            "hw.optional.avx512f": True,
+        }.get(name)
+
+    assert _darwin_cpu_isa(sysctl) == {"avx": True, "avx2": True, "avx512f": True}
+    assert queried == [
+        "hw.optional.arm64",
+        "hw.optional.avx1_0",
+        "hw.optional.avx2_0",
+        "hw.optional.avx512f",
+    ]
+
+
+def test_darwin_intel_missing_optional_sysctls_stay_unknown():
+    def sysctl(name):
+        return {
+            "hw.optional.arm64": False,
+            "hw.optional.avx2_0": False,
+        }.get(name)
+
+    assert _darwin_cpu_isa(sysctl) == {"avx2": False}
+
+
+def test_darwin_arm64_uses_arm_sysctls_without_querying_x86_flags():
+    queried = []
+
+    def sysctl(name):
+        queried.append(name)
+        return {
+            "hw.optional.arm64": True,
+            "hw.optional.AdvSIMD": True,
+            "hw.optional.avx1_0": True,
+            "hw.optional.avx2_0": True,
+            "hw.optional.avx512f": True,
+        }.get(name)
+
+    assert _darwin_cpu_isa(sysctl) == {"arm_neon": True}
+    assert queried == ["hw.optional.arm64", "hw.optional.AdvSIMD"]
+
+
+def test_darwin_unknown_architecture_stays_unknown():
+    queried = []
+
+    def sysctl(name):
+        queried.append(name)
+        return None
+
+    assert _darwin_cpu_isa(sysctl) is None
+    assert queried == ["hw.optional.arm64"]
 
 
 def test_provider_failure_returns_partial_snapshot_and_explicit_unknowns():
@@ -302,3 +385,38 @@ def test_missing_static_inventory_fields_are_explicitly_unknown():
     assert result["static_capabilities"]["logical_cpu_threads"] is None
     assert any("static_capabilities.architecture" in item for item in result["unknowns"])
     assert any("static_capabilities.logical_cpu_threads" in item for item in result["unknowns"])
+
+
+def test_darwin_arm64_advsimd_is_read_from_explicit_sysctl_values(monkeypatch):
+    values = {"hw.optional.arm64": True, "hw.optional.AdvSIMD": True}
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(recipe_discovery_hardware, "_darwin_sysctl_bool", values.get)
+
+    assert _detect_cpu_isa() == {"arm_neon": True}
+    assert _darwin_cpu_isa(values.get) == {"arm_neon": True}
+
+
+def test_darwin_unknown_or_unrecognized_sysctl_values_stay_unknown(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    values = {"hw.optional.arm64": True}
+    monkeypatch.setattr(recipe_discovery_hardware, "_darwin_sysctl_bool", values.get)
+    assert _detect_cpu_isa() is None
+
+    assert _darwin_cpu_isa(lambda name: 1) is None
+    assert _darwin_cpu_isa(lambda name: True if name.endswith("arm64") else None) is None
+
+
+def test_darwin_intel_does_not_infer_arm_or_x86_isa(monkeypatch):
+    values = {"hw.optional.arm64": False, "hw.optional.AdvSIMD": False}
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(recipe_discovery_hardware, "_darwin_sysctl_bool", values.get)
+
+    assert _detect_cpu_isa() is None
+
+
+def test_darwin_explicit_no_advsimd_reports_no_flags(monkeypatch):
+    values = {"hw.optional.arm64": True, "hw.optional.AdvSIMD": False}
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(recipe_discovery_hardware, "_darwin_sysctl_bool", values.get)
+
+    assert _detect_cpu_isa() == {"arm_neon": False}

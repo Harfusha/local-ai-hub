@@ -169,16 +169,25 @@ def _darwin_sysctl_bool(name: str) -> bool | None:
 def _darwin_cpu_isa(
     sysctl_reader: Callable[[str], Any] | None = None,
 ) -> dict[str, bool] | None:
-    """Report only ARM AdvSIMD explicitly confirmed by macOS sysctls."""
+    """Report only ISA features explicitly confirmed by macOS sysctls."""
     query = sysctl_reader or _darwin_sysctl_bool
     try:
         arm64 = query("hw.optional.arm64")
-        if type(arm64) is not bool or not arm64:
+        if arm64 is True:
+            advsimd = query("hw.optional.AdvSIMD")
+            if type(advsimd) is not bool:
+                return None
+            return {"arm_neon": advsimd}
+        if arm64 is not False:
             return None
-        advsimd = query("hw.optional.AdvSIMD")
-        if type(advsimd) is not bool:
-            return None
-        return {"arm_neon": True} if advsimd else {}
+
+        features = {
+            "avx": query("hw.optional.avx1_0"),
+            "avx2": query("hw.optional.avx2_0"),
+            "avx512f": query("hw.optional.avx512f"),
+        }
+        observed = {name: value for name, value in features.items() if type(value) is bool}
+        return observed or None
     except (OSError, TypeError, ValueError):
         return None
 
@@ -251,15 +260,17 @@ def detect_recipe_discovery_hardware(
         isa_sample, isa_error = None, type(exc).__name__
     else:
         isa_error = None
-    isa_flags = sorted(
-        key for key, enabled in isa_sample.items()
-        if isinstance(key, str) and enabled is True
-    ) if isinstance(isa_sample, Mapping) else []
+    isa_status = {
+        key: enabled for key, enabled in isa_sample.items()
+        if isinstance(key, str) and type(enabled) is bool
+    } if isinstance(isa_sample, Mapping) else {}
+    isa_flags = sorted(key for key, enabled in isa_status.items() if enabled)
     inventory = dict(inventory)
     cpu_inventory = inventory.get("cpu")
     if isinstance(cpu_inventory, Mapping) and isa_sample is not None:
         cpu_inventory = dict(cpu_inventory)
         cpu_inventory["isa_flags"] = isa_flags
+        cpu_inventory["isa_status"] = dict(isa_status)
         inventory["cpu"] = cpu_inventory
 
     backends = _reported_backends(inventory)
@@ -280,6 +291,7 @@ def detect_recipe_discovery_hardware(
         "logical_cpu_threads": logical_threads,
         "physical_memory_mib": physical_mib,
         "cpu_isa_flags": isa_flags,
+        "cpu_isa_status": dict(isa_status),
         "reported_accelerator_backends": backends,
     }
     for key in ("os", "platform", "architecture", "logical_cpu_threads", "physical_memory_mib"):
@@ -301,7 +313,11 @@ def detect_recipe_discovery_hardware(
         "os": os_name,
         "platform": platform_name,
         "architecture": architecture,
-        "cpu": {"logical_threads": logical_threads, "isa_flags": isa_flags},
+        "cpu": {
+            "logical_threads": logical_threads,
+            "isa_flags": isa_flags,
+            "isa_status": dict(isa_status),
+        },
         "physical_memory_mib": physical_mib,
         "gpu_count": _reported_device_count(inventory.get("gpus")),
         "npu_count": _reported_device_count(inventory.get("npus")),
@@ -322,7 +338,7 @@ def detect_recipe_discovery_hardware(
         # Physical Intel NPU inventory is only a backend hint. Runtime
         # enumeration must explicitly confirm an OpenVINO device.
         **({"openvino": None} if "openvino" in backends else {}),
-        **{flag: True for flag in isa_flags},
+        **isa_status,
     }
     ov_kinds = set()
     for key in ("openvino_devices", "npus", "gpus"):
