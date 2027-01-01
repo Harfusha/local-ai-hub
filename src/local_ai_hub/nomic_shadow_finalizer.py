@@ -27,16 +27,22 @@ _RECEIPT_KEYS = {
 }
 
 
-def candidate_build_fingerprint(config: dict[str, Any], identity: dict[str, Any]) -> str:
-    """Bind the actual candidate model projection and owner to this build."""
-    from .rag_storage import rag_index_fingerprint
-
+def _candidate_model_projection(config: dict[str, Any], identity: dict[str, Any]) -> dict[str, Any]:
+    """Project the candidate model without changing the caller's configuration."""
     projected = dict(config)
     projected["models"] = {**config.get("models", {}),
                            "embedding": NOMIC_V2_MOE_MODEL, "embedding_backend": "llama_cpp",
                            "embedding_device": identity["device"], "embedding_digest": NOMIC_Q5_SHA256,
                            "embedding_dimension": 256, "embedding_normalized": True,
                            "embedding_input_protocol": nomic_input_protocol_id(256)}
+    return projected
+
+
+def candidate_build_fingerprint(config: dict[str, Any], identity: dict[str, Any]) -> str:
+    """Bind the actual candidate model projection and owner to this build."""
+    from .rag_storage import rag_index_fingerprint
+
+    projected = _candidate_model_projection(config, identity)
     return stable_hash({"schema": "hub-nomic-candidate-build/1",
                         "rag_fingerprint": rag_index_fingerprint(projected), "owner": identity})
 
@@ -349,13 +355,8 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
         parent = state_dir / "rag-nomic-shadow" / ("cpu" if identity["device"] == "cpu" else "cuda0") / ".staging"
         parent.mkdir(parents=True, exist_ok=True)
         stage = parent / f"final-{secrets.token_hex(16)}.sqlite3"
-        projected = json.loads(json.dumps(config, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
-        projected.setdefault("models", {}).update({
-            "embedding": NOMIC_V2_MOE_MODEL, "embedding_backend": "llama_cpp",
-            "embedding_device": identity["device"], "embedding_digest": NOMIC_Q5_SHA256,
-            "embedding_dimension": 256, "embedding_normalized": True,
-            "embedding_input_protocol": nomic_input_protocol_id(256),
-        })
+        projected = json.loads(json.dumps(_candidate_model_projection(config, identity),
+                                          sort_keys=True, separators=(",", ":"), ensure_ascii=False))
         build_fingerprint = candidate_build_fingerprint(config, identity)
         projected["nomic_candidate_shadow"] = {"identity": identity, "staging_db_path": str(stage),
                                                 "candidate_only": True, "production_authorized": False}
