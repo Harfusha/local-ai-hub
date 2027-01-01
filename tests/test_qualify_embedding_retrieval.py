@@ -1111,6 +1111,29 @@ def test_file_ranking_preserves_all_judgment_labels_after_path_projection(monkey
     assert captured["full_relevance"] is False
 
 
+def test_file_scope_unjudged_path_downgrades_after_chunk_to_path_projection():
+    dataset = {
+        "label_scope": "file",
+        "documents": [
+            {"document_id": "alpha#0", "path": "alpha"},
+            {"document_id": "beta#0", "path": "beta"},
+            {"document_id": "beta#2048", "path": "beta"},
+            {"document_id": "gamma#0", "path": "gamma"},
+        ],
+        "cases": [{
+            "case_id": "q", "language": "en", "expected_paths": ["beta"],
+            "judged_negative_paths": ["alpha"], "unjudged_paths": ["gamma"], "negative": False,
+        }],
+    }
+    metrics, by_language = qualification._dataset_metrics(
+        dataset, {"q": ["gamma#0", "alpha#0", "beta#0", "beta#2048"]},
+    )
+
+    assert metrics == {"known_recall_at_5": 1.0, "known_recall_at_10": 1.0, "known_mrr": 1 / 3}
+    assert "ndcg_at_10" not in metrics
+    assert by_language == {"en": metrics}
+
+
 def test_prepare_calibration_preserves_role_and_verifies_source_anchors_and_absent_tokens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ):
