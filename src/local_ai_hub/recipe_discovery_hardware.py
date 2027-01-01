@@ -261,8 +261,9 @@ def detect_recipe_discovery_hardware(
     else:
         isa_error = None
     isa_status = {
-        key: enabled for key, enabled in isa_sample.items()
-        if isinstance(key, str) and type(enabled) is bool
+        key: enabled if type(enabled) is bool else None
+        for key, enabled in isa_sample.items()
+        if isinstance(key, str) and key
     } if isinstance(isa_sample, Mapping) else {}
     isa_flags = sorted(key for key, enabled in isa_status.items() if enabled)
     inventory = dict(inventory)

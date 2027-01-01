@@ -116,3 +116,52 @@ def test_unmatched_cli_and_api_explain_inferred_backend_requirement(tmp_path, cu
         assert "measure_repeated_baseline" in {step["action"] for step in guidance["next_steps"]}
         assert guidance["native_qualification_proven"] is False
         assert guidance["execution_authorized"] is False
+
+
+@pytest.mark.parametrize(
+    "isa_sample,status",
+    [({"avx512f": False}, "unsupported"), ({"avx512f": None}, "unknown"), ({"avx512f": 0}, "unknown")],
+)
+def test_detector_isa_status_reaches_unmatched_cli_and_api_guidance(tmp_path, isa_sample, status):
+    from local_ai_hub.recipe_discovery_hardware import detect_recipe_discovery_hardware
+
+    hardware = detect_recipe_discovery_hardware(
+        hardware_detector=lambda *_args, **_kwargs: {
+            "os": "darwin", "platform": "darwin", "arch": "x86_64",
+            "cpu": {"logical_cores": 8}, "ram": {"total_gb": 32.0},
+            "gpus": [], "npus": [],
+        },
+        memory_sampler=lambda: 8192,
+        gpu_telemetry_sampler=lambda: {"available": False},
+        cpu_isa_detector=lambda: isa_sample,
+        installed_ram_sampler=lambda: 32 * 1024**3,
+    )
+    payload = {
+        "role": "fast_code",
+        "hardware": hardware,
+        "candidates": [{
+            "id": "test-avx512", "model_id": "test-model", "backend_id": "llama_cpp:build:cpu",
+            "qualification_status": "qualified", "roles": ["fast_code"], "requires": ["avx512f"],
+            "recipe": {"threads": 8, "context_tokens": 4096},
+            "runtime_identity": {"id": "test-runtime"},
+            "runtime_supported_parameters": ["context_tokens", "threads"],
+            "experiment_options": [{"id": "lower-context", "parameters": {"context_tokens": 2048}}],
+        }],
+    }
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps(payload), encoding="utf-8")
+    results = [_cli_module()._read_input(str(request)), build_recipe_discovery_response(payload)]
+
+    for result in results:
+        guidance = result["fallback_guidance"]
+        assert guidance["capability_status"]["avx512f"] == status
+        assert "avx512f" in guidance["hardware_snapshot"]["static_capabilities"]["cpu_isa_status"]
+        assert guidance["hardware_snapshot"]["static_capabilities"]["cpu_isa_status"].get("avx512f") is (
+            False if status == "unsupported" else None
+        )
+        row = guidance["candidates"][0]
+        assert row["required_capabilities"]["avx512f"] == status
+        assert row["runtime_fingerprint"]["status"] == "not_observed"
+        assert row["runnable"] is False
+        assert guidance["native_qualification_proven"] is False
+        assert guidance["execution_authorized"] is False

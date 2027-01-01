@@ -136,14 +136,17 @@ def test_detected_cpu_isa_preserves_explicit_boolean_statuses():
     }
 
 
-def test_unknown_cpu_isa_keys_remain_absent():
+def test_unknown_cpu_isa_keys_are_preserved_as_unknown():
     result, _ = _providers(isa={"avx2": None, "avx": 0, "avx512f": []})
-    assert "avx2" not in result["capabilities"]
-    assert "avx" not in result["capabilities"]
-    assert "avx512f" not in result["capabilities"]
+    for key in ("avx2", "avx", "avx512f"):
+        assert result["capabilities"][key] is None
     assert result["static_capabilities"]["cpu_isa_flags"] == []
-    assert result["static_capabilities"]["cpu_isa_status"] == {}
-    assert result["static_inventory"]["cpu"]["isa_status"] == {}
+    assert result["static_capabilities"]["cpu_isa_status"] == {
+        "avx2": None, "avx": None, "avx512f": None,
+    }
+    assert result["static_inventory"]["cpu"]["isa_status"] == {
+        "avx2": None, "avx": None, "avx512f": None,
+    }
 
 
 def test_accelerator_snapshot_preserves_reported_architecture_and_memory_kind():
