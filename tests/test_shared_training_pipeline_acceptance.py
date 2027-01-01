@@ -49,6 +49,8 @@ def test_synthetic_teacher_review_manifest_and_cpu_train_acceptance(tmp_path, ca
             store.transition(inserted["record_id"], "approved", {
                 "reviewer": "synthetic-reviewer",
                 "reason": "synthetic pipeline acceptance fixture",
+                "human_approved": True,
+                "decision": "human_approved",
                 "label": label,
             })
 
