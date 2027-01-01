@@ -1,6 +1,8 @@
 """Adaptive output fitting preserves the existing minimum request-prompt allowance."""
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from local_ai_hub.budget import estimate_tokens
@@ -22,6 +24,37 @@ def _generate(service, prompt, system=TASK_PREPARATION_SYSTEM, *, ceiling=8000, 
     return service._generate(MODEL, prompt, system, ceiling, 0.05, source="pipeline:explorer", priority=7,
                              adaptive_output=adaptive, format=format, use_cache=False,
                              route={"preference": "quality", "task_strategy": "smart"})
+
+
+@pytest.mark.parametrize("system,expect_success", [
+    (TASK_PREPARATION_SYSTEM, True),
+    ("A required system instruction. " * 2000, False),
+], ids=("dispatch", "budget-reject"))
+def test_adaptive_output_reuses_prompt_estimate_for_dispatch_and_rejection(
+        tmp_path, monkeypatch, system, expect_success):
+    import local_ai_hub.service_generation as service_generation
+
+    service, runtime = _configured(tmp_path)
+    prompt = "Exact task."
+    original_estimate = service_generation.estimate_tokens
+    adaptive_prompt_estimates = []
+
+    def estimate_once(text):
+        caller = sys._getframe(1)
+        if text == prompt and caller.f_code.co_name == "_generate":
+            adaptive_prompt_estimates.append(text)
+        return original_estimate(text)
+
+    monkeypatch.setattr(service_generation, "estimate_tokens", estimate_once)
+    result = _generate(service, prompt, system)
+    assert adaptive_prompt_estimates == [prompt]
+    if expect_success:
+        assert result["success"] is True, result
+        assert len(runtime.calls) == 1
+        assert runtime.calls[0]["payload"]["prompt"] == prompt
+    else:
+        assert result["success"] is False and result["error_code"] == "context_budget_exceeded", result
+        assert not runtime.calls
 
 
 @pytest.mark.parametrize("prompt,format", [
@@ -55,7 +88,7 @@ def test_existing_explicit_output_ceiling_not_expanded(tmp_path):
 @pytest.mark.parametrize("system,adaptive", [
     ("A required system instruction. " * 2000, True),
     (TASK_PREPARATION_SYSTEM, False),
-])
+], ids=("large-system", "fixed-output"))
 def test_genuinely_unfittable_or_fixed_large_output_still_rejects(tmp_path, system, adaptive):
     service, runtime = _configured(tmp_path)
     result = _generate(service, "Exact task.", system, adaptive=adaptive)

@@ -583,9 +583,10 @@ class ServiceGenerationMixin:
         if adaptive_output:
             # Size an implicit output against the actual device/context
             # envelope. Explicit caller budgets remain unchanged.
+            adaptive_prompt_tokens = estimate_tokens(prompt)
             hint = self.model_policy.profile(
                 model, role=role, task_strategy=task_strategy,
-                input_tokens=estimate_tokens(prompt) + fixed_input_tokens,
+                input_tokens=adaptive_prompt_tokens + fixed_input_tokens,
                 output_tokens=256, vram_free_mb=vram_free, context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self, "runtime", None), model),
                 **ordinary_context_options(model),
@@ -595,7 +596,7 @@ class ServiceGenerationMixin:
             # preparation and admission, even for a shorter actual prompt.
             # Otherwise a generous implicit output consumes that allowance and
             # a fitting short task is rejected before dispatch.
-            prompt_share = min(max(minimum_request_prompt_tokens, estimate_tokens(prompt)),
+            prompt_share = min(max(minimum_request_prompt_tokens, adaptive_prompt_tokens),
                                max(0, available - 256))
             max_tokens = min(max_tokens, max(256, available - prompt_share))
         def prepare_candidate(candidate: str, resource_options: Mapping[str, Any] | None = None) -> tuple[Any, dict[str, Any], Any]:
