@@ -550,6 +550,15 @@ class ServiceDelegationMixin:
         context = str(args.get("context", ""))
         if not task.strip() and candidate and args.get("operation") == "review":
             task = "Review the supplied code for actionable defects."
+        # The named profile uses the same typed prompt metadata as ordinary
+        # delegation; it does not change repository or tool authorization.
+        prompt_metadata = {
+            "changed_paths": args.get("changed_paths") or (),
+            "evidence_ids": args.get("evidence_ids") or (),
+            "acceptance_criteria": args.get("acceptance_criteria") or (),
+            "repository_revision": str(args.get("repository_revision", "")),
+            "static_facts": str(args.get("static_facts", "")),
+        }
         if root:
             if self.tool_agent is None:
                 return {"success": False, "unsupported": True, "error": "read-only Ollama tool agent unavailable"}
@@ -560,6 +569,7 @@ class ServiceDelegationMixin:
                 workspace=args.get("workspace"),
                 seed_context="\n\n".join(part for part in (context, "CANDIDATE:\n" + candidate if candidate else "") if part),
                 priority=int(args.get("priority", 5)),
+                **({"prompt_metadata": prompt_metadata} if any(prompt_metadata.values()) else {}),
                 **({"model_override": requested_model} if requested_model else {}),
                 **({"cancel_event": cancel_event} if cancel_event is not None else {}),
             )
@@ -579,6 +589,7 @@ class ServiceDelegationMixin:
             profile=str(getattr(self, "config", {}).get("_hardware", {}).get("profile", "auto")),
             task=task,
             context=context + (f"\nCANDIDATE:\n{candidate}" if candidate else ""),
+            **prompt_metadata,
         )
         result = self._generate(
             selected_model,

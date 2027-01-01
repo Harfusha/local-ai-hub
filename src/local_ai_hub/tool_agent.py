@@ -632,6 +632,7 @@ class ToolAwareLocalAgent:
         preference: str = "adaptive",
         task_strategy: str | None = None,
         adaptive_output: bool = False,
+        prompt_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         task_strategy = self.model_policy.resolve_task_strategy(model, role=role, task_strategy=task_strategy)
         deadline = current_deadline()
@@ -763,6 +764,13 @@ class ToolAwareLocalAgent:
             allowed_names = frozenset(available_names)
             selected_tools = available_tools
         bootstrap_snapshot = copy.deepcopy(bootstrap) if isinstance(bootstrap, dict) else {}
+        # Snapshot only the known prompt metadata fields; they are not tool
+        # arguments, an allowlist, or a source of runtime policy.
+        metadata = ({
+            key: copy.deepcopy(prompt_metadata[key])
+            for key in ("changed_paths", "evidence_ids", "acceptance_criteria", "repository_revision", "static_facts")
+            if key in prompt_metadata
+        } if isinstance(prompt_metadata, dict) else {})
         tools_config_snapshot = copy.deepcopy(self.config.get("local_tools", {}))
         if not isinstance(tools_config_snapshot, dict):
             tools_config_snapshot = {}
@@ -849,6 +857,11 @@ class ToolAwareLocalAgent:
                 profile=str(getattr(self.services, "config", {}).get("_hardware", {}).get("profile", "auto")),
                 task=task,
                 context="\n\n".join(context_parts),
+                changed_paths=metadata.get("changed_paths") or (),
+                evidence_ids=metadata.get("evidence_ids") or (),
+                acceptance_criteria=metadata.get("acceptance_criteria") or (),
+                repository_revision=str(metadata.get("repository_revision", "")),
+                static_facts=str(metadata.get("static_facts", "")),
             )
             system = (
                 self.profile_catalog.system_contract(profile, task, prompt=package.system) if profile else package.system
@@ -1151,6 +1164,7 @@ class ToolAwareLocalAgent:
         priority: int = 5,
         model_override: str = "",
         cancel_event: threading.Event | None = None,
+        prompt_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not self.profile_catalog.enabled:
             return {"success": False, "unsupported": True, "error": "Ollama subagent profiles disabled"}
@@ -1182,6 +1196,7 @@ class ToolAwareLocalAgent:
             workspace=workspace,
             seed_context=seed_context,
             profile=profile,
+            **({"prompt_metadata": prompt_metadata} if prompt_metadata else {}),
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
         result.update({
