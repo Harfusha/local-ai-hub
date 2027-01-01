@@ -46,6 +46,40 @@ from .sqlite_support import is_busy_error, retry_busy, write_transaction
 RAGStore = None
 
 
+def _embedding_scope_matches(route: dict[str, Any], result: dict[str, Any]) -> bool:
+    """Keep private shadow batches and ordinary retrieval results disjoint."""
+    if route.get("candidate_only") is not True:
+        return all(
+            "candidate_identity_sha256" not in row
+            and row.get("candidate_only", False) is False
+            and row.get("production_authorized", True) is True
+            for row in (route, result)
+        )
+
+    from .nomic_contract import NOMIC_V2_MOE_MODEL
+    from .nomic_managed_preset import NOMIC_Q5_SHA256
+    from .nomic_retrieval_config import nomic_shadow_candidate_space_id
+
+    identity = route.get("candidate_identity_sha256")
+    if (type(identity) is not str or re.fullmatch(r"[a-f0-9]{64}", identity) is None
+            or route.get("operation") != "document" or route.get("model") != NOMIC_V2_MOE_MODEL
+            or route.get("backend") != "llama_cpp" or route.get("model_digest") != NOMIC_Q5_SHA256):
+        return False
+    try:
+        space = nomic_shadow_candidate_space_id(route["device"], route["runtime_fingerprint"])
+    except (KeyError, ValueError):
+        return False
+    return all(
+        row.get("candidate_only") is True and row.get("production_authorized") is False
+        and row.get("activation_allowed", False) is False
+        and "qualification_id" not in row and "paired_qualification_id" not in row
+        and row.get("candidate_identity_sha256") == identity
+        and row.get("runtime_fingerprint") == route["runtime_fingerprint"]
+        and row.get("embedding_space_id") == space
+        for row in (route, result)
+    )
+
+
 class _RAGIndexLanguageProvenanceChanged(RuntimeError):
     pass
 
@@ -184,6 +218,8 @@ class RAGIndexMixin(RAGState):
         if (not isinstance(route, dict) or not isinstance(result, dict) or result.get("success") is not True
                 or unconfirmed_embedding_result(result) is not None):
             return False
+        if not _embedding_scope_matches(route, result):
+            return False
         if "qualification_id" in route and any(
                 result.get(key) != route.get(key) for key in
                 ("runtime_fingerprint", "embedding_space_id", "qualification_id")):
@@ -242,7 +278,7 @@ class RAGIndexMixin(RAGState):
                 if cancel.is_set():
                     return {"success": False, "cancelled": True, "request_not_sent": True,
                             "terminal": True, "retryable": False}
-                if any(row[2] != route for row in batch):
+                if not _embedding_scope_matches(route, route) or any(row[2] != route for row in batch):
                     return {"success": False, "error_code": "embedding_route_identity_changed",
                             "request_not_sent": True, "terminal": True, "retryable": False}
                 # Keep an independent record of each exact split. Owner cleanup
@@ -264,7 +300,10 @@ class RAGIndexMixin(RAGState):
                     return response if isinstance(response, dict) else {"success": False,
                             "error_code": "embedding_chunk_limit_unavailable", "retryable": False}
                 groups = response.get("chunks")
-                if (response.get("cleanup_confirmed") is not True
+                # Private batches share a session whose cleanup is attested
+                # only after the entire build. Production needs per-call proof.
+                if (not _embedding_scope_matches(route, response)
+                        or (route.get("candidate_only") is not True and response.get("cleanup_confirmed") is not True)
                         or any(response.get(key) != route.get(key) for key in
                                ("runtime_fingerprint", "embedding_space_id", "qualification_id"))
                         or type(groups) is not list or len(groups) != len(batch)

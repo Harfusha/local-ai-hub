@@ -256,7 +256,10 @@ retained database before opening it. Every nonblank chunk must fit the
 512-token budget and the split must reconstruct the input. Each embedding
 batch must match the captured owner session and contain one finite,
 unit-length 256-dimensional vector per input. Partial results, device drift
-and fallback responses invalidate the candidate.
+and fallback responses invalidate the candidate. Both token splits and vector
+batches must carry the same lowercase SHA-256 candidate ID, runtime fingerprint
+and device-specific vector space. A production qualification on a private result
+or a candidate ID on an ordinary result invalidates the response.
 
 The owner captures the startup digest before exposing the session. Replacing
 the active receipt or changing its contents during use or cleanup prevents
