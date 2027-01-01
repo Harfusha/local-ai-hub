@@ -28,7 +28,11 @@ def test_manifest_preflight_rejects_retrospective_labels(tmp_path):
     assert store.build_manifest(task_type="decision")["examples"]
     report = manifest_preflight(database, ("decision",))
     assert report["split_policy"] == "forward_available_v1"
-    assert report["roles"]["decision"] == {"status": "not_buildable", "reason": "labels_unavailable_at_cutoff"}
+    assert report["roles"]["decision"] == {
+        "status": "not_buildable", "reason": "labels_unavailable_at_cutoff",
+        "approved_groups": 5, "minimum_groups_for_split": 3,
+        "missing_approved_groups_for_split": 0,
+    }
 
 
 def test_manifest_preflight_uses_real_split_builder_without_writes(tmp_path):
@@ -45,7 +49,13 @@ def test_manifest_preflight_uses_real_split_builder_without_writes(tmp_path):
     expected = store.build_manifest(task_type="decision", split_policy="forward_available_v1")
     report = manifest_preflight(database, ("decision", "embedding"))
     assert report["roles"]["decision"]["manifest_sha256"] == expected["sha256"]
-    assert report["roles"]["embedding"] == {"status": "not_buildable", "reason": "no_approved_examples"}
+    assert report["roles"]["decision"]["minimum_groups_for_split"] == 3
+    assert report["roles"]["decision"]["missing_approved_groups_for_split"] == 0
+    assert report["roles"]["embedding"] == {
+        "status": "not_buildable", "reason": "no_approved_examples",
+        "approved_groups": 0, "minimum_groups_for_split": 3,
+        "missing_approved_groups_for_split": 3,
+    }
     assert report["qualification"] == "not_assessed"
     assert all(row["examples"] for row in report["roles"]["decision"]["splits"].values())
     assert "astronomy" not in str(report)
@@ -76,6 +86,7 @@ def test_readiness_counts_approved_groups_without_exposing_samples(tmp_path):
         "stages": {"approved": 2, "raw": 1}, "groups_by_stage": {"approved": 1, "raw": 1},
         "approved_groups": 1, "unbound_approved_examples": 0,
         "target_groups": 3, "missing_groups": 2,
+        "minimum_groups_for_split": 3, "missing_approved_groups_for_split": 2,
     }
     assert result["roles"]["decision"]["missing_groups"] == 2
     assert result["qualification"] == "not_assessed"
@@ -98,6 +109,8 @@ def test_readiness_without_targets_reports_counts_only(tmp_path):
     assert result["target_status"] == "not_configured"
     assert set(result["roles"]) == {"decision", "embedding", "preprocessing"}
     assert all(role["approved_groups"] == 0 for role in result["roles"].values())
+    assert all(role["minimum_groups_for_split"] == 3 for role in result["roles"].values())
+    assert all(role["missing_approved_groups_for_split"] == 3 for role in result["roles"].values())
     assert all("target_groups" not in role for role in result["roles"].values())
 
 
@@ -178,7 +191,12 @@ def test_decision_preflight_checks_trainer_and_reports_closed_labels(tmp_path):
 
     database = tmp_path / "pipeline.sqlite3"
     store = ModelPipelineStore(database)
-    assert decision_preflight(database, "context_budget")["reason"] == "no_approved_examples"
+    empty_decision = decision_preflight(database, "context_budget")
+    assert empty_decision["reason"] == "no_approved_examples"
+    assert empty_decision["minimum_groups_for_split"] == 3
+    assert empty_decision["missing_approved_groups_for_split"] == 3
+    assert empty_decision["allowed_labels"]
+    assert empty_decision["abstention_supported"] is True
     with pytest.raises(ValueError, match="invalid decision category"):
         decision_preflight(database, "unknown")
     for index in range(40):

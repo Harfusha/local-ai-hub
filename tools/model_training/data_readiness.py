@@ -10,6 +10,18 @@ import sqlite3
 from local_ai_hub.model_pipeline import ModelPipelineStore
 
 
+MINIMUM_INDEPENDENT_GROUPS_FOR_SPLIT = 3
+
+
+def _add_split_group_floor(counts: dict) -> dict:
+    for entry in counts.values():
+        entry["minimum_groups_for_split"] = MINIMUM_INDEPENDENT_GROUPS_FOR_SPLIT
+        entry["missing_approved_groups_for_split"] = max(
+            0, MINIMUM_INDEPENDENT_GROUPS_FOR_SPLIT - entry["approved_groups"]
+        )
+    return counts
+
+
 class _ReadOnlyPipeline(ModelPipelineStore):
     """Reuse the actual manifest builder with SQLite writes disabled."""
     def __init__(self, path: Path) -> None:
@@ -33,6 +45,9 @@ def manifest_preflight(database: Path, roles: tuple[str, ...]) -> dict:
     if not roles or len(roles) > 32 or len(set(roles)) != len(roles):
         raise ValueError("distinct bounded roles required")
     store = _ReadOnlyPipeline(database)
+    from local_ai_hub.pipeline_readiness import role_review_counts
+
+    inventory = role_review_counts(database, roles)
     results = {}
     reasons = {
         "no approved examples for task_type": "no_approved_examples",
@@ -45,16 +60,29 @@ def manifest_preflight(database: Path, roles: tuple[str, ...]) -> dict:
         try:
             manifest = store.build_manifest(task_type=role, split_policy="forward_available_v1")
         except ValueError as exc:
-            results[role] = {"status": "not_buildable", "reason": reasons.get(str(exc), "validation_failed")}
+            approved_groups = inventory[role]["approved_groups"]
+            results[role] = {
+                "status": "not_buildable", "reason": reasons.get(str(exc), "validation_failed"),
+                "approved_groups": approved_groups,
+                "minimum_groups_for_split": MINIMUM_INDEPENDENT_GROUPS_FOR_SPLIT,
+                "missing_approved_groups_for_split": max(
+                    0, MINIMUM_INDEPENDENT_GROUPS_FOR_SPLIT - approved_groups
+                ),
+            }
             continue
         examples = manifest["examples"]
         splits = {}
         for split in ("train", "dev", "test"):
             selected = [row for row in examples if row["split"] == split]
             splits[split] = {"examples": len(selected), "declared_groups": len({row["group_id"] for row in selected})}
-        results[role] = {"status": "buildable", "manifest_sha256": manifest["sha256"], "splits": splits}
+        results[role] = {
+            "status": "buildable", "manifest_sha256": manifest["sha256"],
+            "approved_groups": inventory[role]["approved_groups"],
+            "minimum_groups_for_split": MINIMUM_INDEPENDENT_GROUPS_FOR_SPLIT,
+            "missing_approved_groups_for_split": 0, "splits": splits,
+        }
     return {"roles": results, "split_policy": "forward_available_v1", "qualification": "not_assessed",
-            "note": "Declared groups may be merged by leakage checks. Buildable does not establish label quality."}
+            "note": "Three approved independent groups are only the manifest split floor. Leakage merges, label coverage, teacher quality and locked-test size may require more; buildable does not qualify a model."}
 
 
 def decision_preflight(database: Path, role: str) -> dict:
@@ -66,6 +94,18 @@ def decision_preflight(database: Path, role: str) -> dict:
         from train_decision_classical import _validated_rows
 
     legal = allowed_decision_options(role)
+    from local_ai_hub.pipeline_readiness import role_review_counts
+
+    inventory = role_review_counts(database, (role,))[role]
+    group_floor = {
+        "approved_groups": inventory["approved_groups"],
+        "minimum_groups_for_split": MINIMUM_INDEPENDENT_GROUPS_FOR_SPLIT,
+        "missing_approved_groups_for_split": max(
+            0, MINIMUM_INDEPENDENT_GROUPS_FOR_SPLIT - inventory["approved_groups"]
+        ),
+        "allowed_labels": sorted(legal),
+        "abstention_supported": True,
+    }
     store = _ReadOnlyPipeline(database)
     try:
         manifest = store.build_manifest(task_type=role, split_policy="forward_available_v1")
@@ -79,7 +119,7 @@ def decision_preflight(database: Path, role: str) -> dict:
             "too few independent groups for non-empty train/dev/test": "too_few_groups",
             "train split needs at least two observed labels": "insufficient_training_classes",
         }
-        return {"status": "not_trainable", "reason": reasons.get(str(exc), "validation_failed")}
+        return {"status": "not_trainable", "reason": reasons.get(str(exc), "validation_failed"), **group_floor}
     splits = {}
     for split in ("train", "dev", "test"):
         selected = [row for row in rows if row["split"] == split]
@@ -90,8 +130,8 @@ def decision_preflight(database: Path, role: str) -> dict:
             "labels": counts,
             "abstentions": sum(row["label"] is None for row in selected),
         }
-    return {"status": "trainable", "manifest_sha256": digest, "split_policy": "forward_available_v1", "splits": splits,
-            "qualification": "not_assessed"}
+    return {"status": "trainable", "manifest_sha256": digest, "split_policy": "forward_available_v1",
+            "splits": splits, "qualification": "not_assessed", **group_floor}
 
 
 def readiness(database: Path, targets: dict[str, int] | None = None) -> dict:
@@ -99,7 +139,7 @@ def readiness(database: Path, targets: dict[str, int] | None = None) -> dict:
 
     if targets is None:
         return {
-            "roles": role_review_counts(database),
+            "roles": _add_split_group_floor(role_review_counts(database)),
             "qualification": "not_assessed",
             "target_status": "not_configured",
             "group_count_note": "Role-bound review metadata only; label validation and split leakage checks still required.",
@@ -110,7 +150,7 @@ def readiness(database: Path, targets: dict[str, int] | None = None) -> dict:
     ):
         raise ValueError("targets must map task types to positive group counts")
 
-    counts = role_review_counts(database, targets)
+    counts = _add_split_group_floor(role_review_counts(database, targets))
     for role, entry in counts.items():
         entry["target_groups"] = targets[role]
         entry["missing_groups"] = max(0, targets[role] - entry["approved_groups"])
