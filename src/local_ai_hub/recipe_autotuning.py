@@ -10,6 +10,11 @@ from .recipe_candidate_store import RecipeCandidateStore, canonical_experiment_i
 from .recipe_metrics import aggregate_optional, dominates
 
 _KNOBS = frozenset({"context_length", "threads", "threads_batch", "batch_size", "ubatch_size", "parallel"})
+_CATEGORICAL_KNOBS = {
+    "flash_attention": frozenset({"on", "off", "auto"}),
+    "cache_type_k": frozenset({"f16", "q8_0", "q4_0"}),
+    "cache_type_v": frozenset({"f16", "q8_0", "q4_0"}),
+}
 
 
 def plan_recipe_tuning(
@@ -60,7 +65,12 @@ def plan_recipe_tuning(
 
     def valid(overrides: dict) -> bool:
         config = {**recipe, **overrides}
-        return (all(type(v) is int and v > 0 for v in overrides.values())
+        def valid_value(key: str, value: Any) -> bool:
+            if key in _CATEGORICAL_KNOBS:
+                return type(value) is str and value in _CATEGORICAL_KNOBS[key]
+            return key in _KNOBS and type(value) is int and value > 0
+
+        return (all(valid_value(k, v) for k, v in overrides.items())
                 and any(recipe.get(k) != v for k, v in overrides.items())
                 and (type(config.get("ubatch_size")) is not int or type(config.get("batch_size")) is not int
                      or config["ubatch_size"] <= config["batch_size"]))
@@ -110,7 +120,7 @@ def plan_recipe_tuning(
     if (not isinstance(declared, (list, tuple)) or any(type(key) is not str for key in declared)
             or not isinstance(options, (list, tuple)) or len(options) > 64):
         raise ValueError("recipe_tuning_options_invalid")
-    supported = set(declared) & _KNOBS
+    supported = set(declared) & (_KNOBS | _CATEGORICAL_KNOBS.keys())
     singles = []
     seen = {base["id"]}
     def option_rank(option: Any) -> float:

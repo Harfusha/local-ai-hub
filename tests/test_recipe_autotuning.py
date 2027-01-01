@@ -37,6 +37,31 @@ def plan(store, candidate, spec, **kwargs):
         "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1, **kwargs})
 
 
+def test_declared_cache_and_attention_options_require_measured_improvements(tmp_path):
+    candidate, spec = inputs()
+    candidate["recipe"].update(cache_type_k="f16", flash_attention="auto")
+    candidate["runtime_supported_parameters"] += ["cache_type_k", "flash_attention"]
+    candidate["experiment_options"] = [
+        {"parameters": {"cache_type_k": "q8_0"}},
+        {"parameters": {"flash_attention": "on"}},
+        {"parameters": {"cache_type_v": "q4_0"}},
+        {"parameters": {"cache_type_k": "arbitrary"}},
+        {"parameters": {"flash_attention": True}},
+    ]
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100)
+    singles = plan(store, candidate, spec)["proposals"]
+    assert [p["scheduler_input"]["spec"]["config"] for p in singles] == [
+        {"cache_type_k": "q8_0"}, {"flash_attention": "on"},
+    ]
+    a = record(store, candidate, spec, {"cache_type_k": "q8_0"}, duration=70)
+    b = record(store, candidate, spec, {"flash_attention": "on"}, duration=80)
+    combined = plan(store, candidate, spec)["proposals"]
+    assert len(combined) == 1 and combined[0]["kind"] == "combined"
+    assert combined[0]["components"] == sorted([a, b])
+    assert combined[0]["execution_authorized"] is False
+
+
 def test_tuning_requires_stable_baseline_and_combines_only_measured_improvements(tmp_path):
     candidate, spec = inputs()
     store = RecipeCandidateStore(tmp_path)
