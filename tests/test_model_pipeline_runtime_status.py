@@ -9,6 +9,7 @@ def test_pipeline_status_reports_real_empty_store_counts(tmp_path):
     app.model_pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
 
     result = app._model_training_pipeline_status()
+    assert result.pop("teacher_route") == {"status": "disabled", "tasks": []}
     review = result.pop("role_review")
     assert review["status"] == "available" and review["qualification"] == "not_assessed"
     assert all(role == {"stages": {}, "groups_by_stage": {}, "approved_groups": 0,
@@ -31,6 +32,29 @@ def test_pipeline_status_reports_real_empty_store_counts(tmp_path):
         "training_job_count": 0,
         "training_jobs_by_status": {"cancelled": 0, "complete": 0, "failed": 0,
                                      "paused": 0, "queued": 0, "running": 0},
+    }
+
+
+def test_pipeline_status_exposes_teacher_route_readiness_without_model_identity(tmp_path):
+    app = AppStatusMixin()
+    app.model_pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    app.config = {"training_capture": {"teacher": {
+        "enabled": True,
+        "by_task": {"embedding": {"model": "private-model-tag", "revision": "a" * 64}},
+    }}}
+
+    result = app._model_training_pipeline_status()
+    assert result["teacher_route"] == {"status": "configured", "tasks": ["embedding"]}
+    assert "private-model-tag" not in repr(result)
+
+
+def test_pipeline_status_reports_missing_enabled_teacher_route(tmp_path):
+    app = AppStatusMixin()
+    app.model_pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    app.config = {"training_capture": {"teacher": {"enabled": True}}}
+
+    assert app._model_training_pipeline_status()["teacher_route"] == {
+        "status": "missing", "tasks": [],
     }
 
 
@@ -64,6 +88,7 @@ def test_pipeline_status_reports_persisted_counts_without_samples(tmp_path):
     assert review["roles"]["decision"]["approved_groups"] == 0
     assert result == {
         "storage_status": "available",
+        "teacher_route": {"status": "disabled", "tasks": []},
         "example_count": 1,
         "by_stage": {"raw": 0, "normalized": 1, "candidate": 0, "approved": 0, "rejected": 0},
         "by_task_type": {"decision": 1, "retrieval": 1},
@@ -115,6 +140,7 @@ def test_pipeline_status_never_replaces_storage_failure_with_zero_counts():
     assert app._model_training_pipeline_status() == {
         "storage_status": "unavailable",
         "error_type": "OSError",
+        "teacher_route": {"status": "disabled", "tasks": []},
     }
 
 
@@ -124,4 +150,5 @@ def test_pipeline_status_marks_uninitialized_store_unavailable():
     assert app._model_training_pipeline_status() == {
         "storage_status": "unavailable",
         "error_type": "not_initialized",
+        "teacher_route": {"status": "disabled", "tasks": []},
     }

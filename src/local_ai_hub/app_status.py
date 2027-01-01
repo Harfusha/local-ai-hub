@@ -180,24 +180,40 @@ class AppStatusMixin:
 
     def _model_training_pipeline_status(self) -> dict[str, Any]:
         """Expose aggregate durable state without implying jobs or capture are active."""
+        capture = getattr(self, "config", {}).get("training_capture", {})
+        teacher = capture.get("teacher", {}) if isinstance(capture, dict) else {}
+        teacher = teacher if isinstance(teacher, dict) else {}
+        by_task = teacher.get("by_task")
+        if teacher.get("enabled") is not True:
+            teacher_route = {"status": "disabled", "tasks": []}
+        elif isinstance(by_task, dict) and by_task:
+            teacher_route = {"status": "configured", "tasks": sorted(by_task)}
+        elif all(isinstance(teacher.get(key), str) and teacher[key].strip()
+                 for key in ("model", "revision")):
+            teacher_route = {"status": "configured", "tasks": ["global"]}
+        else:
+            teacher_route = {"status": "missing", "tasks": []}
         store = getattr(self, "model_pipeline", None)
         if store is None:
             error_type = getattr(self, "_model_pipeline_store_error", None)
             return {
                 "storage_status": "unavailable",
                 "error_type": error_type if isinstance(error_type, str) else "not_initialized",
+                "teacher_route": teacher_route,
             }
         try:
             summary = store.summary()
         except Exception as exc:
-            return {"storage_status": "unavailable", "error_type": type(exc).__name__}
+            return {"storage_status": "unavailable", "error_type": type(exc).__name__,
+                    "teacher_route": teacher_route}
         if (not isinstance(summary, dict) or type(summary.get("example_count")) is not int
                 or summary["example_count"] < 0 or not isinstance(summary.get("by_stage"), dict)
                 or not isinstance(summary.get("by_task_type"), dict)
                 or type(summary.get("training_job_count")) is not int
                 or summary["training_job_count"] < 0
                 or not isinstance(summary.get("training_jobs_by_status"), dict)):
-            return {"storage_status": "unavailable", "error_type": "invalid_summary"}
+            return {"storage_status": "unavailable", "error_type": "invalid_summary",
+                    "teacher_route": teacher_route}
         from .pipeline_readiness import role_review_counts
 
         try:
@@ -205,7 +221,8 @@ class AppStatusMixin:
             review = {"status": "available", "roles": roles, "qualification": "not_assessed"}
         except Exception as exc:
             review = {"status": "unavailable", "error_type": type(exc).__name__}
-        return {"storage_status": "available", **summary, "role_review": review}
+        return {"storage_status": "available", **summary, "role_review": review,
+                "teacher_route": teacher_route}
 
     def _agent_state_summary(self) -> dict[str, Any]:
         state = getattr(self, "agent_state", None)
