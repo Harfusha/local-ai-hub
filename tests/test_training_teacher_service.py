@@ -205,3 +205,33 @@ def test_http_queue_route_lists_metadata_only_in_gaming_mode(tmp_path, monkeypat
 
 def test_teacher_run_route_is_blocked_in_gaming_mode() -> None:
     assert http_server._http_mode_policy("POST", "/api/model-training/teacher/run") == "blocked"
+
+
+def test_service_recovers_expired_claim_but_rejects_live_claim(tmp_path) -> None:
+    store, queue_id, source = _queued_store(tmp_path)
+    claim = store.claim_teacher_job(queue_id, "old-worker", lease_seconds=10)
+    calls = []
+
+    class Scheduler:
+        def enqueue(self, model, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(id=72)
+
+    class Runtime:
+        def chat(self, model, **kwargs):
+            return {"message": {"content": json.dumps(_proposal(source))}}
+
+    app = SimpleNamespace(model_pipeline=store, scheduler=Scheduler(), runtime=Runtime(),
+        config={"training_capture": {"teacher": {
+            "enabled": True, "model": "teacher-4b", "revision": "local-r7",
+        }}})
+    with pytest.raises(ValueError, match="not available"):
+        schedule_teacher_queue_item(app, queue_id)
+    assert not calls
+    with store._connect() as db:
+        db.execute("UPDATE teacher_queue SET lease_expires=0 WHERE queue_id=?", (queue_id,))
+    assert schedule_teacher_queue_item(app, queue_id)["status"] == "scheduled"
+    assert calls[0]["execute"]()["status"] == "verified"
+    recovered = store.get_teacher_job(queue_id, retrieval_authorized=True)
+    assert recovered["attempts"] == claim["attempts"] + 1
+    assert recovered["revision"] > claim["revision"]

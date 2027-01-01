@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 import uuid
@@ -100,8 +101,13 @@ def schedule_teacher_queue_item(app: Any, queue_id: str) -> dict[str, Any]:
     queued = store.get_teacher_job(queue_id, retrieval_authorized=True)
     if queued is None:
         raise KeyError(queue_id)
-    if queued.get("status") not in {"queued", "paused"}:
+    expiry = queued.get("lease_expires")
+    expired = (queued.get("status") == "running" and type(expiry) in (int, float)
+               and math.isfinite(expiry) and expiry <= time.time())
+    if queued.get("status") not in {"queued", "paused"} and not expired:
         raise ValueError("teacher queue item is not available for background dispatch")
+    # The worker must still atomically claim the job after scheduler admission.
+    # An expired lease observed here does not authorize replacing a renewed claim.
     queued_task = queued.get("task")
     if type(queued_task) is not str or queued_task not in {"decision", "embedding", "preprocessing"}:
         raise ValueError("teacher queue item has invalid task metadata")
