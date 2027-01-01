@@ -85,6 +85,9 @@ class LinearDecisionModel:
     def from_dict(cls, artifact: dict) -> "LinearDecisionModel":
         if not isinstance(artifact, dict):
             raise ValueError("decision artifact must be an object")
+        if artifact.get("format") == "local-ai-hub-stump-decision-v1":
+            from .stump_decisions import StumpDecisionModel
+            return StumpDecisionModel(artifact)
         if artifact.get("format") == "local-ai-hub-tfidf-decision-v1":
             from .tfidf_decisions import TfidfDecisionModel
             return TfidfDecisionModel(artifact)

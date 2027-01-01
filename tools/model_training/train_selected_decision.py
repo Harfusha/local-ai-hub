@@ -5,43 +5,56 @@ from pathlib import Path
 import tempfile
 
 from .select_decision_candidate import select
+from .train_decision_stumps import StumpCandidateUnavailable
 from .train_decision_classical import train_manifest, write_artifact, write_report
 from .train_decision_tfidf import train as train_tfidf
 
 
-def train_selected(manifest, role, limits, output_dir, *, seed=17, include_tfidf=False):
+def train_selected(manifest, role, limits, output_dir, *, seed=17, include_tfidf=False, include_stumps=False):
     """Write an unqualified winner only if it passes the explicit dev limits."""
     output = Path(output_dir)
     artifact_path, report_path = output / "decision.json", output / "training.json"
     if artifact_path.exists() or report_path.exists() or artifact_path.is_symlink() or report_path.is_symlink():
         raise FileExistsError("decision output already exists")
-    trainers = [lambda evaluate: train_manifest(manifest, role=role, seed=seed, evaluate_test=evaluate)]
+    trainers = [("typed", lambda evaluate: train_manifest(manifest, role=role, seed=seed, evaluate_test=evaluate))]
     if include_tfidf:
-        trainers.append(lambda evaluate: train_tfidf(manifest, role, seed, evaluate_test=evaluate))
+        trainers.append(("tfidf", lambda evaluate: train_tfidf(manifest, role, seed, evaluate_test=evaluate)))
+    if include_stumps:
+        from .train_decision_stumps import train as train_stumps
+        trainers.append(("stumps", lambda evaluate: train_stumps(manifest, role, seed, evaluate_test=evaluate)))
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="decision-selection-", dir=output) as temporary:
         candidates = []
-        digests = []
-        for index, trainer in enumerate(trainers):
-            artifact, report = trainer(False)
+        digests, active, unavailable = [], [], []
+        for index, (name, trainer) in enumerate(trainers):
+            try:
+                artifact, report = trainer(False)
+            except StumpCandidateUnavailable as exc:
+                unavailable.append({"candidate": name, "reason": str(exc)})
+                continue
+            active.append((name, trainer))
             path = Path(temporary) / f"candidate-{index}.json"
             receipt = Path(temporary) / f"candidate-{index}-training.json"
             digests.append(write_artifact(path, artifact))
             write_report(receipt, report)
             candidates.append({"artifact": path, "training": receipt})
         selection = select(manifest, role, candidates, limits)
+        selection["candidate_names"] = [name for name, _ in active]
+        selection["unavailable"] = unavailable
     winner = selection["selected_index"]
     if winner is None:
         return {"selection": selection, "written": False}
     # Repeat the deterministic fit only for the selected candidate. The test
     # split is evaluated only after selection and the artifact must match.
-    artifact, report = trainers[winner](True)
+    artifact, report = active[winner][1](True)
     from .train_decision_classical import _canonical, _sha256
     if _sha256(_canonical(artifact)) != digests[winner]:
         raise ValueError("selected candidate changed during final fit")
     report["candidate_selection"] = selection
     report["selection_policy"] = {"role": role, "seed": seed, "limits": dict(limits),
                                   "include_tfidf": include_tfidf}
+    if include_stumps:
+        report["selection_policy"]["include_stumps"] = True
     write_artifact(artifact_path, artifact)
     write_report(report_path, report)
     return {"selection": selection, "written": True}
@@ -55,10 +68,11 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--include-tfidf", action="store_true", help="Requires authorized text in all examples")
+    parser.add_argument("--include-stumps", action="store_true", help="Compare a bounded boosted-stump candidate")
     args = parser.parse_args(argv)
     result = train_selected(json.loads(args.manifest.read_text(encoding="utf-8")), args.role,
                             json.loads(args.limits.read_text(encoding="utf-8")), args.output_dir,
-                            seed=args.seed, include_tfidf=args.include_tfidf)
+                            seed=args.seed, include_tfidf=args.include_tfidf, include_stumps=args.include_stumps)
     print(json.dumps(result, sort_keys=True, allow_nan=False))
     return 0 if result["written"] else 2
 
