@@ -77,7 +77,8 @@ def training_role_artifact_status(job: Mapping[str, Any] | None) -> dict[str, An
         if digest and _digest(checkpoint.get("report_sha256")):
             result.update(artifact_status="receipt_recorded", artifact_sha256=digest)
         return result
-    receipt = checkpoint.get("training_receipt")
+    # The shared Gemma trainer returns its receipt directly as the checkpoint.
+    receipt = checkpoint if role == "gemma" and checkpoint.get("schema") == "gemma_q4_0_qat_training.v1" else checkpoint.get("training_receipt")
     if not isinstance(receipt, Mapping) or receipt.get("task_type") != task:
         return result
     if role == "nomic":

@@ -55,6 +55,20 @@ def test_shared_preprocessing_recipes_without_target(trainer, role):
     assert result["activation_status"] == "not_assessed"
 
 
+def test_gemma_direct_checkpoint_matches_shared_trainer_output():
+    job = {
+        "state": "complete", "manifest_sha256": SHA,
+        "recipe": {"task_type": "preprocessing_sft", "trainer": "preprocessing_gemma_qat"},
+        "checkpoint": {"schema": "gemma_q4_0_qat_training.v1", "task_type": "preprocessing_sft",
+                       "adapter_sha256": "b" * 64, "activated": False},
+    }
+    result = training_role_artifact_status(job)
+    assert result["role"] == "gemma"
+    assert result["artifact_status"] == "receipt_recorded"
+    assert result["artifact_sha256"] == "b" * 64
+    assert result["activation_status"] == "not_assessed"
+
+
 def test_conflicting_preprocessing_recipe_identity_is_ignored():
     job = _job({"task_type": "preprocessing_sft", "trainer": "preprocessing_qwen_shared",
                 "target": "gemma4_e2b_qat_q4"},
