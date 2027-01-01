@@ -20,6 +20,51 @@ _CATEGORICAL_KNOBS = {
 }
 
 
+def plan_discovery_tuning(store: RecipeCandidateStore, discovery: dict, policy: dict) -> dict[str, Any]:
+    """Plan candidate baselines in discovery order within the shared experiment budget."""
+    if (type(discovery) is not dict or discovery.get("schema") != "hub-recipe-discovery-plan/1"
+            or type(policy) is not dict):
+        raise ValueError("recipe_tuning_discovery_invalid")
+    benchmark = discovery.get("benchmark", {})
+    schedules = benchmark.get("candidate_schedules") if isinstance(benchmark, dict) else None
+    budget = benchmark.get("max_experiments") if isinstance(benchmark, dict) else None
+    per_candidate = policy.get("max_proposals", 4)
+    if (not isinstance(schedules, list) or type(budget) is not int or not 1 <= budget <= 100
+            or type(per_candidate) is not int or not 1 <= per_candidate <= 16):
+        raise ValueError("recipe_tuning_discovery_invalid")
+    by_candidate, deferred, seen = [], [], set()
+    for index, entry in enumerate(schedules):
+        if not isinstance(entry, dict) or type(entry.get("candidate_id")) is not str:
+            raise ValueError("recipe_tuning_discovery_invalid")
+        candidate_id = entry["candidate_id"]
+        if not candidate_id or candidate_id in seen:
+            raise ValueError("recipe_tuning_discovery_invalid")
+        seen.add(candidate_id)
+        if budget == 0 or index >= 100:
+            deferred.append(candidate_id)
+            continue
+        rows = entry.get("schedule")
+        baseline = rows[0] if isinstance(rows, list) and rows else {}
+        source = baseline.get("scheduler_input") if isinstance(baseline, dict) else None
+        if not isinstance(source, dict):
+            tuning = {"status": "canonical_baseline_required", "proposals": [], "activation_authorized": False}
+        else:
+            candidate, spec = source.get("candidate"), source.get("spec")
+            if not isinstance(candidate, dict) or candidate.get("id") != candidate_id or not isinstance(spec, dict):
+                raise ValueError("recipe_tuning_discovery_invalid")
+            # Reserve a share for later candidates before spending on optimizations.
+            remaining_candidates = min(len(schedules) - index, 100 - index)
+            allowance = max(1, budget // remaining_candidates)
+            tuning = plan_recipe_tuning(store, candidate, spec,
+                                        **{**policy, "max_proposals": min(per_candidate, allowance)})
+            budget -= len(tuning["proposals"])
+        by_candidate.append({"candidate_id": candidate_id, "tuning": tuning})
+    first = by_candidate[0]["tuning"] if by_candidate else {
+        "status": "canonical_baseline_required", "proposals": [], "activation_authorized": False,
+    }
+    return {"tuning": first, "tuning_by_candidate": by_candidate, "tuning_deferred_candidate_ids": deferred}
+
+
 def plan_recipe_tuning(
     store: RecipeCandidateStore, candidate: dict, baseline_spec: dict, *, quality_floor: float,
     maximum_quality_spread: float, maximum_duration_ratio: float, max_proposals: int = 4,

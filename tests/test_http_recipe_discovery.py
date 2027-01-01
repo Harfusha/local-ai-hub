@@ -238,3 +238,26 @@ def test_catalog_discovery_exposes_complete_pinned_sources_without_new_authority
                        for row in source["artifact_provenance"])
             assert all(member["sha256"] and member["size_bytes"] > 0
                        for member in source["artifact_provenance"])
+
+
+def test_http_tuning_returns_each_candidate_with_shared_budget(tmp_path, monkeypatch):
+    from local_ai_hub import http_routes_post as routes, recipe_experiment_scheduler, state_paths
+    from tests.test_recipe_autotuning import inputs
+
+    candidate, spec = inputs()
+    schedules = [{"candidate_id": name, "schedule": [{"scheduler_input": {
+        "candidate": {**candidate, "id": name}, "spec": spec,
+    }}]} for name in ("first", "second")]
+    monkeypatch.setattr(routes, "build_recipe_discovery_plan", lambda **_kwargs: {
+        "schema": "hub-recipe-discovery-plan/1",
+        "benchmark": {"max_experiments": 2, "candidate_schedules": schedules},
+    })
+    monkeypatch.setattr(recipe_experiment_scheduler, "plan_recipe_discovery_experiments", lambda *_a, **_kw: {})
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda *_a, **_kw: tmp_path)
+    result = routes.build_recipe_discovery_response({
+        "candidates": [], "hardware": {}, "role": "preprocessing",
+        "tuning_policy": {"quality_floor": 0.9, "maximum_quality_spread": 0.02,
+                          "maximum_duration_ratio": 1.1},
+    }, config={})
+    assert [row["candidate_id"] for row in result["tuning_by_candidate"]] == ["first", "second"]
+    assert result["tuning"] == result["tuning_by_candidate"][0]["tuning"]

@@ -261,7 +261,7 @@ def _review_nomic(input_path: str, state_dir: str) -> dict[str, Any]:
 
 
 def _tune_plan(input_path: str, state_dir: str) -> dict[str, Any]:
-    from local_ai_hub.recipe_autotuning import plan_recipe_tuning
+    from local_ai_hub.recipe_autotuning import plan_discovery_tuning, plan_recipe_tuning
     from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
 
     state = Path(state_dir)
@@ -276,14 +276,16 @@ def _tune_plan(input_path: str, state_dir: str) -> dict[str, Any]:
     if len(raw) > limit:
         raise ValueError("tuning input exceeds 1 MiB")
     value = json.loads(raw)
-    if (type(value) is not dict or set(value) != {"candidate", "spec", "policy"}
+    if (type(value) is not dict or set(value) not in ({"candidate", "spec", "policy"}, {"discovery", "policy"})
             or type(value["policy"]) is not dict
             or not {"quality_floor", "maximum_quality_spread", "maximum_duration_ratio"} <= set(value["policy"])
             or set(value["policy"]) - {"quality_floor", "maximum_quality_spread", "maximum_duration_ratio",
                                        "max_proposals", "priorities"}):
-        raise ValueError("tuning requires candidate, spec and explicit policy")
-    return {"tuning": plan_recipe_tuning(RecipeCandidateStore(state), value["candidate"],
-                                         value["spec"], **value["policy"])}
+        raise ValueError("tuning requires candidate/spec or discovery and explicit policy")
+    store = RecipeCandidateStore(state)
+    if "discovery" in value:
+        return plan_discovery_tuning(store, value["discovery"], value["policy"])
+    return {"tuning": plan_recipe_tuning(store, value["candidate"], value["spec"], **value["policy"])}
 
 
 def _signed_recipe(action: str, value: str, state_dir: str, trusted_keys: list[str]) -> dict[str, Any]:
@@ -412,7 +414,7 @@ def main(argv: list[str] | None = None) -> int:
                       help="report missing recipe proof in task qualification JSON, without trusting it")
     mode.add_argument("--verify-staged-pack", metavar="JSON",
                       help="hash and verify a staged stock pack without starting a runtime")
-    mode.add_argument("--tune-plan", metavar="JSON", help="plan incremental tuning from verified repeated measurements")
+    mode.add_argument("--tune-plan", metavar="JSON", help="plan tuning from candidate/spec/policy or discovery/policy JSON")
     mode.add_argument("--export-qualified-version", metavar="SHA256",
                       help="export a verified signed recipe bundle")
     mode.add_argument("--import-qualified", metavar="JSON",

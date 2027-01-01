@@ -202,7 +202,7 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
         schedule_candidate_id=payload.get("schedule_candidate_id"),
     )
     if "tuning_policy" in payload:
-        from .recipe_autotuning import plan_recipe_tuning
+        from .recipe_autotuning import plan_discovery_tuning
         from .recipe_candidate_store import RecipeCandidateStore
         from .state_paths import configured_state_dir
 
@@ -213,14 +213,8 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
         effective_config = config if config is not None else getattr(services_module.APP, "config", None)
         if not isinstance(effective_config, dict):
             raise ValueError("recipe_tuning_state_unavailable")
-        schedule = result["benchmark"]["schedule"]
-        source = schedule[0].get("scheduler_input") if schedule else None
-        if not source:
-            result["tuning"] = {"status": "canonical_baseline_required", "proposals": [],
-                                "activation_authorized": False}
-        else:
-            store = RecipeCandidateStore(configured_state_dir(effective_config, create=False))
-            result["tuning"] = plan_recipe_tuning(store, source["candidate"], source["spec"], **policy)
+        store = RecipeCandidateStore(configured_state_dir(effective_config, create=False))
+        result.update(plan_discovery_tuning(store, result, policy))
     if payload.get("candidate_catalog") == "selected_stock_models":
         from .recipe_discovery_alternatives import plan_discovery_alternatives
 

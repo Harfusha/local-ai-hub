@@ -259,3 +259,73 @@ def test_tuning_rejects_bad_policy_and_never_retries_unverified(tmp_path):
     record(other, candidate, spec, {}, duration=100, quality=0.8)
     assert plan(other, candidate, spec)["baseline"]["status"] == "quality_or_stability_failed"
     assert plan(other, candidate, spec)["proposals"] == []
+
+
+def test_discovery_tuning_shares_budget_across_candidates_and_cli(tmp_path):
+    import json
+    from local_ai_hub.recipe_autotuning import plan_discovery_tuning
+    from tools.recipe_discovery import _tune_plan
+
+    candidate, spec = inputs()
+    schedules = []
+    for name in ("first", "second", "third"):
+        schedules.append({"candidate_id": name, "schedule": [{
+            "scheduler_input": {"candidate": {**candidate, "id": name}, "spec": spec},
+        }]})
+    discovery = {"schema": "hub-recipe-discovery-plan/1", "benchmark": {
+        "max_experiments": 2, "candidate_schedules": schedules,
+    }}
+    policy = {"quality_floor": 0.9, "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1}
+    store = RecipeCandidateStore(tmp_path)
+    result = plan_discovery_tuning(store, discovery, policy)
+    assert [row["candidate_id"] for row in result["tuning_by_candidate"]] == ["first", "second"]
+    assert result["tuning_deferred_candidate_ids"] == ["third"]
+    assert all(len(row["tuning"]["proposals"]) == 1 for row in result["tuning_by_candidate"])
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"discovery": discovery, "policy": policy}), encoding="utf-8")
+    assert _tune_plan(str(request), str(tmp_path)) == result
+    schedules[0]["schedule"][0]["scheduler_input"]["candidate"]["id"] = "wrong"
+    with pytest.raises(ValueError, match="discovery_invalid"):
+        plan_discovery_tuning(store, discovery, policy)
+
+
+def test_discovery_tuning_uses_real_canonical_candidate_schedules(tmp_path):
+    from local_ai_hub.recipe_autotuning import plan_discovery_tuning
+    from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+
+    candidate, _ = inputs()
+    candidates = [{**candidate, "id": name, "model_id": "model@r", "backend_id": "runtime@v",
+                   "roles": ["preprocessing"], "requires": [], "experiment_options": []}
+                  for name in ("first", "second")]
+    discovery = build_recipe_discovery_plan(
+        hardware={"capabilities": [], "available_resources": {}}, candidates=candidates, role="preprocessing",
+        benchmark_suite={"suite_id": "suite", "data_sha256": "c" * 64, "seed": 0,
+                         "methodology": {"id": "quality-v1"}, "max_experiments": 2},
+    )
+    result = plan_discovery_tuning(RecipeCandidateStore(tmp_path), discovery, {
+        "quality_floor": 0.9, "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1,
+    })
+    assert [row["candidate_id"] for row in result["tuning_by_candidate"]] == ["first", "second"]
+    assert all(row["tuning"]["proposals"][0]["kind"] == "baseline" for row in result["tuning_by_candidate"])
+
+
+def test_discovery_tuning_reserves_budget_for_later_candidates(monkeypatch, tmp_path):
+    import local_ai_hub.recipe_autotuning as tuning
+
+    allocations = []
+
+    def plan_candidate(_store, candidate, _spec, *, max_proposals, **_policy):
+        allocations.append(max_proposals)
+        return {"proposals": [{}] * max_proposals, "activation_authorized": False}
+
+    monkeypatch.setattr(tuning, "plan_recipe_tuning", plan_candidate)
+    schedules = [{"candidate_id": str(i), "schedule": [{"scheduler_input": {
+        "candidate": {"id": str(i)}, "spec": {},
+    }}]} for i in range(3)]
+    result = tuning.plan_discovery_tuning(RecipeCandidateStore(tmp_path), {
+        "schema": "hub-recipe-discovery-plan/1",
+        "benchmark": {"max_experiments": 6, "candidate_schedules": schedules},
+    }, {"quality_floor": 0.9, "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1})
+    assert allocations == [2, 2, 2]
+    assert len(result["tuning_by_candidate"]) == 3
+    assert result["tuning_deferred_candidate_ids"] == []
