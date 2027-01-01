@@ -29,7 +29,7 @@ from local_ai_hub.nomic_retrieval_config import (
 from local_ai_hub.rag_index import RAGIndexMixin, _decode_workspace_read_uncertainty
 from local_ai_hub.rag_constants import RAG_CHUNKER_VERSION
 from local_ai_hub.rag_storage import rag_index_fingerprint, _require_nomic_index_leaves_ordinary
-from local_ai_hub.rag_storage import RAGStorageMixin
+from local_ai_hub.rag import RAGStore
 from local_ai_hub.rag_text import decode_rag_text
 from local_ai_hub.rag_workspaces import _original_document_source_id
 from tools.embedding_reset import RESET_VERSION, _connect
@@ -145,7 +145,7 @@ def _matches_declared_namespace(route: Any, *, language: str, space: str, device
             and route.get("device") == device and route.get("embedding_space_id") == space)
 
 
-class _SourceChunker(RAGStorageMixin, RAGIndexMixin):
+class _SourceChunker(RAGStore):
     """Reuse the indexer's pure splitting hooks without opening a store."""
 
     def __init__(self, config: dict[str, Any]):
@@ -363,6 +363,23 @@ def _standalone_source_inventory(
         }
 
 
+def _render_original_input(title: str, metadata_json: str, raw: str) -> str:
+    """Mirror original-document replay, including the SQLite text contract."""
+    if type(title) is not str or type(metadata_json) is not str or type(raw) is not str:
+        raise ValueError("Nomic standalone source fields invalid")
+    try:
+        metadata = json.loads(metadata_json)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Nomic standalone source metadata invalid") from exc
+    if type(metadata) is not dict:
+        raise ValueError("Nomic standalone source metadata invalid")
+    parts = [f"Title: {title}"]
+    if metadata:
+        parts.append(f"Metadata: {metadata_json}")
+    parts.append(f"Content:\n{raw.strip()}")
+    return "\n".join(parts)
+
+
 def _standalone_final_candidate_coverage(
     legacy: sqlite3.Connection,
     candidate: sqlite3.Connection,
@@ -427,16 +444,9 @@ def _standalone_final_candidate_coverage(
             return {"status": "unknown_source_payload_not_reverified",
                     "source_count": source_count, "candidate_count": None}
         try:
-            metadata = json.loads(metadata_json)
-        except (TypeError, ValueError):
+            indexed = _render_original_input(title, metadata_json, raw_text).encode("utf-8")
+        except ValueError:
             return {"status": "mismatch", "source_count": source_count, "candidate_count": 0}
-        if type(title) is not str or type(metadata) is not dict:
-            return {"status": "mismatch", "source_count": source_count, "candidate_count": 0}
-        parts = [f"Title: {title}"]
-        if metadata:
-            parts.append(f"Metadata: {metadata_json}")
-        parts.append(f"Content:\n{raw_text.strip()}")
-        indexed = "\n".join(parts).encode("utf-8")
         if (len(raw_text.encode("utf-8")) != content_bytes
                 or hashlib.sha256(indexed).hexdigest() != input_digest):
             return {"status": "mismatch", "source_count": source_count, "candidate_count": 0}
@@ -461,6 +471,7 @@ def _standalone_final_candidate_coverage(
         receipt, indexed = pair
         if ((original_workspace, root_digest, source_id, generation, raw_digest,
              input_digest, content_bytes, updated_ns) != receipt
+                or type(generation) is not int or type(content_bytes) is not int or type(updated_ns) is not int
                 or candidate_path != key[1]
                 or candidate_hash != input_digest
                 or candidate_hash != hashlib.sha256(indexed).hexdigest()
@@ -579,16 +590,9 @@ def _standalone_candidate_coverage(
                 or type(content_bytes) is not int or len(raw_text.encode("utf-8")) != content_bytes):
             return {"status": "mismatch", "source_count": original["count"], "candidate_count": None}
         try:
-            metadata = json.loads(metadata_json)
-        except (TypeError, ValueError):
+            indexed_bytes = _render_original_input(title, metadata_json, raw_text).encode("utf-8")
+        except ValueError:
             return {"status": "mismatch", "source_count": original["count"], "candidate_count": None}
-        if type(metadata) is not dict:
-            return {"status": "mismatch", "source_count": original["count"], "candidate_count": None}
-        parts = [f"Title: {title}"]
-        if metadata:
-            parts.append(f"Metadata: {metadata_json}")
-        parts.append(f"Content:\n{raw_text.strip()}")
-        indexed_bytes = "\n".join(parts).encode("utf-8")
         indexed_digest = hashlib.sha256(indexed_bytes).hexdigest()
         if indexed_digest != input_digest:
             return {"status": "mismatch", "source_count": original["count"], "candidate_count": None}
@@ -708,25 +712,16 @@ def _require_original_payloads(old: sqlite3.Connection, new: sqlite3.Connection,
                     or hashlib.sha256(raw.encode("utf-8")).hexdigest() != before[5]
                     or roots and (key[0] not in roots or _root_digest(roots[key[0]]) != before[2])):
                 raise ValueError("Nomic original source or indexed input differs")
+            rendered = _render_original_input(before[8], before[9], raw)
             if indexed is None:
-                # The full directory scan covers project files only. Rebuild
-                # each standalone seed from its exact original and fields.
-                title, metadata_json = before[8:10]
-                if type(title) is not str or type(metadata_json) is not str:
-                    raise ValueError("Nomic standalone source fields invalid")
-                metadata = json.loads(metadata_json)
-                if type(metadata) is not dict:
-                    raise ValueError("Nomic standalone source metadata invalid")
-                parts = [f"Title: {title}"]
-                if metadata:
-                    parts.append(f"Metadata: {metadata_json}")
-                parts.append(f"Content:\n{raw.strip()}")
-                rendered = "\n".join(parts)
+                # The full directory scan covers project files only.
                 seeds = chunker._text_chunks(rendered, size=1000, overlap=100)
                 _verify_partition(new, chunker, key[0], key[1], seeds)
             else:
-                rendered = indexed.get(key)
-            if type(rendered) is not str or hashlib.sha256(rendered.encode("utf-8")).hexdigest() != before[6]:
+                supplied = indexed.get(key)
+                if type(supplied) is not str or supplied != rendered:
+                    raise ValueError("Nomic indexed source input differs")
+            if hashlib.sha256(rendered.encode("utf-8")).hexdigest() != before[6]:
                 raise ValueError("Nomic indexed source input differs")
             seen.add(key)
         if len(seen) != len(originals) or seen != set(originals):
@@ -766,12 +761,11 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
     files_sql = """SELECT f.workspace,f.path,f.source_hash,COALESCE(f.language,'und'),
         f.chunk_count,(SELECT COUNT(*) FROM chunks c WHERE c.workspace=f.workspace AND c.path=f.path),
         f.route_id,f.language,f.content_hash FROM files f ORDER BY f.workspace,f.path"""
-    missing = object()
     routes: dict[str, str] = {}
     workspaces: set[str] = set()
     files = old_chunks = candidate_chunks = 0
-    for a, b in zip_longest(old.execute(files_sql), new.execute(files_sql), fillvalue=missing):
-        if (a is missing or b is missing or a[:4] != b[:4] or not isinstance(a[2], str)
+    for a, b in zip_longest(old.execute(files_sql), new.execute(files_sql)):
+        if (a is None or b is None or a[:4] != b[:4] or not isinstance(a[2], str)
                 or len(a[2]) != 40 or any(c not in "0123456789abcdef" for c in a[2])):
             raise ValueError("Nomic shadow source coverage differs from retained index")
         workspace, _, source_hash, language, _, _, route_id, stored_language, content_hash = b
@@ -784,7 +778,10 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
                 if (not isinstance(route, dict) or route.get("operation") != "document"
                         or route.get("language") != language or route.get("embedding_space_id") != space):
                     raise ValueError("Nomic shadow document/query qualification unavailable")
-                routes[language] = RAGIndexMixin._document_route_id(route)
+                expected_route_id = RAGIndexMixin._document_route_id(route)
+                if not expected_route_id:
+                    raise ValueError("Nomic shadow document route identity unavailable")
+                routes[language] = expected_route_id
             if route_id != routes[language]:
                 raise ValueError("Nomic shadow document route differs from qualified route")
             if content_hash != stable_hash({

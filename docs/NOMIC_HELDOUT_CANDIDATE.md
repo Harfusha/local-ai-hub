@@ -515,8 +515,11 @@ second mapping contains **only** standalone keys and preserves the exact
 original UTF-8 bytes or string, including leading and trailing whitespace.
 For example, the original body `" note "` can produce the indexed string
 `"Title: example\nContent:\nnote"`. Keep both representations. The verifier
-checks the submitted bodies, stored copies, receipt IDs, indexed inputs and
-candidate map together. Supply `workspace_roots=` to bind those receipts to
+reconstructs the indexed input from the title, metadata JSON and trimmed
+body even when both snapshots are supplied. These fields must be SQLite
+text. Generation, byte count and nanosecond timestamp must be stored as
+integers in both the receipt and candidate map. Supply `workspace_roots=`
+to bind those receipts to
 trusted directories. With only the indexed strings, chunk replay can succeed
 while the original submissions remain unverified.
 
