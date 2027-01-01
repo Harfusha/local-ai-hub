@@ -111,6 +111,41 @@ def test_recipe_candidates_mcp_plan_uses_existing_non_executing_discovery(monkey
     assert result == {"success": True, **plan}
 
 
+def test_recipe_candidates_mcp_plan_preserves_unmatched_runtime_guidance(monkeypatch, tmp_path):
+    monkeypatch.setattr(mcp_server, "operation_enabled", lambda _features, _tool: True)
+    monkeypatch.setattr(mcp_server, "validate_operation_arguments", lambda _tool, _action, _args: None)
+    monkeypatch.setattr(mcp_server, "CFG", {"server": {"state_dir": str(tmp_path)}})
+    monkeypatch.setattr(mcp_server, "_compact", lambda result, _projection: result)
+    request = {
+        "role": "fast_code",
+        "hardware": {
+            "capabilities": {"cpu": True, "avx2": True, "cuda": False},
+            "static_capabilities": {"cpu_isa_flags": ["avx2"], "cpu_isa_status": {"avx2": True}},
+            "available_resources": {"ram_mib": 8192, "vram_mib": 0},
+        },
+        "candidates": [{
+            "id": "cuda-fast-code", "model_id": "approved/model", "backend_id": "llama_cpp:build:cuda",
+            "qualification_status": "qualified", "roles": ["fast_code"], "requires": ["avx2", "cuda"],
+            "recipe": {"context_tokens": 4096}, "runtime_identity": {"id": "llama-cuda", "version": "pinned"},
+            "runtime_supported_parameters": ["context_tokens", "threads"],
+            "experiment_options": [{"id": "lower-context", "parameters": {"context_tokens": 2048}}],
+        }],
+    }
+
+    result = mcp_tools_recipe_candidates.local_ai_recipe_candidates(action="plan", request=request)
+
+    guidance = result["fallback_guidance"]
+    row = guidance["candidates"][0]
+    assert result["success"] is True
+    assert row["required_capabilities"]["cuda"] == "unsupported"
+    assert row["declared_runtime_parameters"] == ["context_tokens", "threads"]
+    assert row["runtime_parameter_evidence"] == "candidate_declared_unverified"
+    assert row["optimization_options"][0]["parameters"] == {"context_tokens": 2048}
+    assert row["runtime_fingerprint"]["status"] == "not_observed"
+    assert row["confidence"] == "unknown" and row["runnable"] is False
+    assert guidance["execution_authorized"] is False
+
+
 def test_recipe_candidates_mcp_plan_requires_request_object(monkeypatch):
     monkeypatch.setattr(mcp_server, "operation_enabled", lambda _features, _tool: True)
     monkeypatch.setattr(mcp_server, "validate_operation_arguments", lambda _tool, _action, _args: None)
