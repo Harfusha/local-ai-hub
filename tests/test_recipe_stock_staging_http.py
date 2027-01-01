@@ -38,6 +38,24 @@ def test_staging_roles_follow_recipe_manifests(tmp_path, monkeypatch):
     assert handle_qualified_stock_staging(handler, {**payload, "role": []})["status_code"] == 400
 
 
+@pytest.mark.parametrize("role", ["embedding", "vision"])
+def test_bundle_stage_accepts_supported_non_preprocessing_roles_to_owner_gate(tmp_path, monkeypatch, role):
+    from local_ai_hub import http_server
+
+    handler, payload = request(tmp_path)
+    payload.update(
+        action="stage_bundle_qualified_stock_recipe", role=role,
+        bundle_manifest_path=str(tmp_path / "bundle.json"),
+        bundle_manifest_sha256="c" * 64, bundle_preset_id="role-preset",
+    )
+    monkeypatch.setattr(http_server, "APP", None)
+
+    result = handle_qualified_stock_staging(handler, payload)
+
+    assert result["error_code"] == "qualified_staging_owner_unavailable"
+    assert result["operation_not_started"] is True
+
+
 def test_bundle_stage_route_uses_current_config_and_existing_stage_owner(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from local_ai_hub import (

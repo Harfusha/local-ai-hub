@@ -54,8 +54,7 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
             or type(payload.get("expected_plan_sha256")) is not str
             or not _SHA.fullmatch(payload["expected_plan_sha256"])):
         return _hold("qualified_staging_request_invalid", 400)
-    if bundle_staging and (payload["role"] != "preprocessing"
-            or type(payload.get("bundle_manifest_path")) is not str
+    if bundle_staging and (type(payload.get("bundle_manifest_path")) is not str
             or not Path(payload["bundle_manifest_path"]).is_absolute()
             or type(payload.get("bundle_manifest_sha256")) is not str
             or not _SHA.fullmatch(payload["bundle_manifest_sha256"])
