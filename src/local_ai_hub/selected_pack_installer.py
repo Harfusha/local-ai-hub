@@ -566,6 +566,14 @@ def _stock_recipe_experiment_options(
                 "risks": ["kernel_may_be_unavailable", "throughput_may_decrease", "quality_floor_may_fail"],
                 "requires_approval": True,
             })
+    if profile_id == "gemma-cpu-short-4k" and route.get("cache_type_k") == "f16":
+        supported.append("cache_type_k")
+        options.append({
+            "id": "kv-key-q8", "parameters": {"cache_type_k": "q8_0"}, "expected_gain": 0,
+            "expected_benefit": "Compare key-cache memory and complete-task quality at lower precision.",
+            "risks": ["cache_kernel_may_be_unavailable", "quality_floor_may_fail", "throughput_may_decrease"],
+            "requires_approval": True,
+        })
     return supported, options
 
 

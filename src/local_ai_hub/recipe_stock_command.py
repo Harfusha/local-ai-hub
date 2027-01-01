@@ -17,6 +17,9 @@ def _stock_parameter_allowed(profile_id: Any, original: Mapping[str, Any], key: 
     if key == "flash_attention":
         return (profile_id == "gemma-cpu-short-4k" and original.get(key) == "auto"
                 and type(value) is str and value in {"on", "off"})
+    if key == "cache_type_k":
+        return (profile_id == "gemma-cpu-short-4k" and original.get(key) == "f16"
+                and type(value) is str and value == "q8_0")
     return (key in {"context_length", "threads", "threads_batch", "batch_size", "ubatch_size"}
             and type(value) is int and type(original.get(key)) is int and 1 <= value <= original[key])
 
