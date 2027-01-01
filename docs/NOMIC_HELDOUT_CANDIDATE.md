@@ -149,12 +149,18 @@ request must come from the loopback local operator, include no `Origin` or
 ```
 
 `device` must be `cpu` or `cuda:0` and must match the registered embedding
-owner. The service uses the selected workspace's canonical project root and
-builds a fresh private Nomic candidate database: project documents are rebuilt
-from that root, while standalone submissions are replayed only from verified
-original-source receipts. `source_count` reports standalone receipts only.
-When it is zero, standalone replay is skipped; project documents are still
-rebuilt.
+owner. The requested workspace must be registered. The service builds one
+private candidate for the entire registered workspace roster. It rebuilds
+project documents from each canonical root and replays standalone submissions
+from verified originals. `source_count` counts standalone receipts across the
+roster. A verified zero skips standalone replay. An unknown inventory blocks
+the build.
+
+A fresh replay creates its own first generation and timestamp. The finalizer
+checks the returned receipt, the number of embedded chunks, and the staged
+body, title and metadata against the original. It preserves the original
+generation and timestamp only after rechecking the retained source under its
+workspace lock. Partial or degraded replay prevents publication.
 
 A successful response is an allowlisted metadata summary with status
 `candidate_index_prepared_unqualified`. It may include standalone
@@ -162,10 +168,21 @@ A successful response is an allowlisted metadata summary with status
 source text, raw receipts, vectors and other owner internals. The action always
 returns candidate-only state: `qualified: false`, `production_authorized:
 false` and `activation_allowed: false`. It does not claim full coverage or
-run a production route/configuration cutover. Use the separate quiescent
-coverage verifier below after the candidate database is complete. A successful
-candidate build alone does not establish held-out quality, native tokenizer fit,
-or permission to replace BGE.
+run a production cutover. The HTTP summary alone cannot verify the artifact.
+
+### Verifying a closed staging database
+
+Use `tools.nomic_staged_shadow_coverage.verify_staged_nomic_shadow_coverage`
+with the original build configuration, the private producer result as
+`staged_result`, all registered `workspace_roots` in build order, and the
+original standalone payloads keyed by `(workspace, path)` as `source_snapshot`.
+Keep the source directories and both databases quiescent throughout. This
+check requires the retained `rag.sqlite3` and the closed private staging file
+without SQLite sidecars. It compares all original payload fields across all
+workspaces, checks the owner and artifact binding, scans the project roots,
+and replays the standalone chunk partitions. It cannot certify retrieval
+quality or authorize replacing BGE. Keep the staging file separate from the
+qualified namespace described below.
 
 ## Checking the separate Nomic index
 
