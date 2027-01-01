@@ -60,6 +60,41 @@ def job(tmp_path):
     return store, manifest, approved, splits
 
 
+def test_nomic_reused_job_checks_model_tree_after_restart(tmp_path):
+    from tools.model_training.nomic_training_runner import _tree_fingerprint
+    from tools.model_training.orchestrator_adapters import NOMIC_TRAINING_TASK
+
+    store = tmp_path / "models"
+    dataset = tmp_path / "triplets.jsonl"
+    dataset.write_text("synthetic fixture", encoding="utf-8")
+    dataset_sha = sha256_file(dataset)
+    manifest = tmp_path / "run.json"
+    manifest.write_text(json.dumps({"dataset_input": {"sha256": dataset_sha},
+                                    "base_model_revision": "a" * 40}), encoding="utf-8")
+    manifest_sha = sha256_file(manifest)
+    run_id = hashlib.sha256((manifest_sha + dataset_sha).encode()).hexdigest()
+    directory = store / "local-ai-hub" / "trained" / "nomic-v2-moe" / run_id
+    model = directory / "final_model"
+    model.mkdir(parents=True)
+    (model / "weights.fixture").write_bytes(b"synthetic weights")
+    digest, count = _tree_fingerprint(model)
+    receipt = {"task_type": NOMIC_TRAINING_TASK, "activated": False, "run_manifest_sha256": manifest_sha,
+               "dataset_sha256": dataset_sha, "base_model_revision": "a" * 40,
+               "model_tree_sha256": digest, "model_file_count": count}
+    (directory / "training_receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+    database = tmp_path / "pipeline.sqlite3"
+    service = SharedTrainingService(database, admit=lambda _: True, model_store=store)
+    service.orchestrator._trainers[NOMIC_TRAINING_TASK] = lambda _: {"training_receipt": receipt}
+    service.orchestrator.enqueue("fixture", {"trainer": NOMIC_TRAINING_TASK, "run_manifest_path": str(manifest),
+        "dataset_path": str(dataset), "dataset_sha256": dataset_sha, "base_model_revision": "a" * 40}, manifest_sha)
+    assert service.run("fixture")["state"] == "complete"
+    restarted = SharedTrainingService(database, admit=lambda _: False, model_store=store)
+    assert restarted.run("fixture")["reused"] is True
+    (model / "weights.fixture").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="fingerprint changed"):
+        restarted.run("fixture")
+
+
 def test_gemma_reused_job_rechecks_persisted_artifacts_after_restart(tmp_path):
     from tools.model_training.shared_training_service import GEMMA_TRAINER
 

@@ -132,6 +132,44 @@ def enqueue_shared_preprocessing(orchestrator, job_id: str, *, target: str, mani
     return orchestrator.enqueue(job_id, recipe, digest)
 
 
+def verify_completed_nomic_job(job: dict, model_store: Path) -> None:
+    """Check a completed local Nomic result without loading or training a model."""
+    from .nomic_training_runner import _tree_fingerprint
+    from .orchestrator_adapters import NOMIC_TRAINING_TASK
+
+    recipe = job["recipe"]
+    manifest = read_pinned_json(Path(recipe["run_manifest_path"]), job["manifest_sha256"])
+    dataset_sha = manifest["dataset_input"]["sha256"]
+    if (recipe.get("dataset_sha256") != dataset_sha
+            or recipe.get("base_model_revision") != manifest["base_model_revision"]
+            or sha256_file(Path(recipe["dataset_path"])) != dataset_sha):
+        raise ValueError("completed Nomic input identity changed")
+    run_id = hashlib.sha256((job["manifest_sha256"] + dataset_sha).encode()).hexdigest()
+    directory = Path(model_store).resolve() / "local-ai-hub" / "trained" / "nomic-v2-moe" / run_id
+    if directory.resolve() != directory:
+        raise ValueError("linked Nomic output is not allowed")
+    receipt_path, model = directory / "training_receipt.json", directory / "final_model"
+    if receipt_path.is_symlink() or model.is_symlink():
+        raise ValueError("linked Nomic output is not allowed")
+    for path in model.rglob("*"):
+        if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+            raise ValueError("linked Nomic output is not allowed")
+    with receipt_path.open("rb") as stream:
+        raw = stream.read(2 * 1024 * 1024 + 1)
+    if len(raw) > 2 * 1024 * 1024:
+        raise ValueError("Nomic receipt exceeds size limit")
+    receipt = json.loads(raw)
+    if (not isinstance(receipt, dict) or receipt != job["checkpoint"].get("training_receipt")
+            or receipt.get("task_type") != NOMIC_TRAINING_TASK or receipt.get("activated") is not False
+            or receipt.get("run_manifest_sha256") != job["manifest_sha256"]
+            or receipt.get("dataset_sha256") != dataset_sha
+            or receipt.get("base_model_revision") != manifest["base_model_revision"]):
+        raise ValueError("completed Nomic receipt identity changed")
+    digest, count = _tree_fingerprint(model)
+    if digest != receipt.get("model_tree_sha256") or count != receipt.get("model_file_count"):
+        raise ValueError("completed Nomic model fingerprint changed")
+
+
 class SharedTrainingService:
     """Explicitly composed workers. The operator owns all resource admission."""
     def __init__(self, state_path: Path, *, admit: Callable[[dict], bool],
@@ -181,6 +219,10 @@ class SharedTrainingService:
             job_id, admit=lambda recipe: self.admit({"phase": "dispatch", "recipe": dict(recipe)}) is True)
         if result.get("reused") is True:
             job = self.orchestrator.store.get_job(job_id)
+            from .orchestrator_adapters import NOMIC_TRAINING_TASK
+
+            if job is not None and job["recipe"].get("trainer") == NOMIC_TRAINING_TASK:
+                verify_completed_nomic_job(job, self.model_store)
             if job is not None and job["recipe"].get("trainer") == GEMMA_TRAINER:
                 from .gemma_qat_shared_adapter import verify_gemma_receipt
 
