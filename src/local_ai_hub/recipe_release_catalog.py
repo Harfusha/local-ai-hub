@@ -43,6 +43,72 @@ def effective_recipe_keys(configured: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys((*configured, *packaged_recipe_keys())))
 
 
+def portable_discovery_declaration(candidate: dict) -> dict:
+    """Capture only constraints that the portable discovery planner understands."""
+    import math
+
+    predicates = candidate.get("capability_predicates")
+    if not isinstance(predicates, dict) or set(predicates) - {"requires", "forbids", "min_resources"}:
+        raise ValueError("recipe_portable_predicates_unsupported")
+    for field in ("requires", "forbids"):
+        value = predicates.get(field, [])
+        actual = candidate.get(field, [])
+        if (not isinstance(value, (list, tuple)) or not isinstance(actual, (list, tuple))
+                or any(type(v) is not str or not v.strip() for v in value)
+                or list(value) != list(actual)):
+            raise ValueError("recipe_portable_predicates_mismatch")
+    resources = predicates.get("min_resources", {})
+    if (not isinstance(resources, dict) or resources != candidate.get("min_resources", {})
+            or any(type(k) is not str or not k.strip() or type(v) not in (int, float)
+                   or not math.isfinite(v) or v < 0 for k, v in resources.items())):
+        raise ValueError("recipe_portable_predicates_mismatch")
+    model, backend = candidate.get("model_id"), candidate.get("backend_id")
+    if (type(model) is not str or not model.strip() or type(backend) is not str
+            or not backend.strip() or "vulkan" in backend.casefold()):
+        raise ValueError("recipe_portable_backend_invalid")
+    return {"model_id": model, "backend_id": backend,
+            "requires": list(predicates.get("requires", [])), "forbids": list(predicates.get("forbids", [])),
+            "min_resources": dict(resources)}
+
+
+def project_portable_recipe_bundle(bundle: dict, *, trusted_keys: tuple[str, ...], role: str) -> dict:
+    """Project a trusted portable recipe for discovery only. No runtime is admitted."""
+    from .recipe_qualification_signatures import validate_signed_recipe_bundle
+    from .recipe_qualification_gate import valid_portable_requirements
+
+    if len(json.dumps(bundle, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()) > 1024 * 1024:
+        raise ValueError("recipe_portable_bundle_too_large")
+    record = validate_signed_recipe_bundle(bundle, trusted_public_keys=trusted_keys)
+    declaration = record.get("discovery_declaration")
+    review = record.get("qualification_review")
+    if (record.get("role") != role or not isinstance(declaration, dict)
+            or not isinstance(review, dict) or not valid_portable_requirements(review.get("portable_requirements"))):
+        raise ValueError("recipe_portable_discovery_unavailable")
+    if set(declaration) != {"model_id", "backend_id", "requires", "forbids", "min_resources"}:
+        raise ValueError("recipe_portable_discovery_invalid")
+    backend_parts = declaration.get("backend_id", "").split(":") if type(declaration.get("backend_id")) is str else []
+    if (len(backend_parts) != 3 or backend_parts[0] != "llama_cpp" or not backend_parts[1]
+            or backend_parts[2] not in ("cpu", "cuda")
+            or (backend_parts[2] == "cuda" and "cuda_device" not in review["portable_requirements"])):
+        raise ValueError("recipe_portable_backend_unqualified")
+    candidate = {"id": record["candidate_id"], "role": role, "roles": [role],
+                 "qualification_status": "qualified", "model_identity": record.get("model_identity"),
+                 "runtime_identity": record.get("runtime_identity"),
+                 "capability_predicates": record.get("capability_predicates"), "recipe": record.get("recipe"),
+                 **declaration}
+    if (set(declaration) != {"model_id", "backend_id", "requires", "forbids", "min_resources"}
+            or portable_discovery_declaration(candidate) != declaration
+            or not isinstance(candidate["recipe"], dict) or not isinstance(candidate["model_identity"], dict)
+            or not isinstance(candidate["runtime_identity"], dict)):
+        raise ValueError("recipe_portable_discovery_invalid")
+    from .recipe_candidate_store import _identity
+    _identity(candidate)
+    candidate.update(qualification_evidence=record["version"],
+                     qualified_portable_requirements=review["portable_requirements"],
+                     experiment_options=[], activation_authorized=False)
+    return candidate
+
+
 def build_recipe_release_catalog(bundles: list[dict], trusted_keys: tuple[str, ...], output: Path) -> dict:
     """Write a new package-data directory from explicitly trusted signed records."""
     from .recipe_qualification_signatures import validate_signed_recipe_bundle

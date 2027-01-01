@@ -52,6 +52,52 @@ def signed_stock(state, *, variant=False):
     return {"schema": "hub-signed-recipe-bundle/1", "record": record, "signature": signature}
 
 
+def test_custom_signed_portable_recipe_is_discovered_only_on_compatible_host(tmp_path):
+    from local_ai_hub.http_routes_post import build_recipe_discovery_response
+    from local_ai_hub.recipe_release_catalog import portable_discovery_declaration
+    from tools.recipe_discovery import _read_input
+
+    state = tmp_path / "source"
+    bundle = signed_stock(state)
+    record = dict(bundle["record"])
+    record.pop("version")
+    record["candidate_id"] = "custom-cpu"
+    declaration = {"model_id": "custom-model", "backend_id": "llama_cpp:custom:cpu",
+                   "requires": ["avx2"], "forbids": [], "min_resources": {}}
+    candidate = {**declaration, "capability_predicates": {"requires": ["avx2"], "forbids": []}}
+    record["capability_predicates"] = candidate["capability_predicates"]
+    record["discovery_declaration"] = portable_discovery_declaration(candidate)
+    version = hashlib.sha256(canonical(record)).hexdigest()
+    record["version"] = version
+    sign_recipe_record(state, record)
+    signature = json.loads((state / "recipe-signing" / "receipts" / (version + ".json")).read_bytes())
+    bundle = {"schema": "hub-signed-recipe-bundle/1", "record": record, "signature": signature}
+    key = signature["public_key"]
+    hardware = {"capabilities": {"cpu": True, "avx2": True},
+                "static_capabilities": {"os": "windows", "architecture": "amd64", "cpu_isa_flags": ["avx2"],
+                    "logical_cpu_threads": 8, "installed_physical_ram_bytes": 16 * 1024**3},
+                "sample_provenance": {"cpu_isa": {"available": True}}}
+    payload = {"role": "preprocessing", "candidates": [], "hardware": hardware,
+               "portable_recipe_bundles": [bundle]}
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps(payload), encoding="utf-8")
+    config = {"recipe_discovery": {"trusted_public_keys": [key]}}
+    for result in (_read_input(str(request), trusted_public_keys=(key,)),
+                   build_recipe_discovery_response(payload, config=config)):
+        assert result["baseline"]["candidate_id"] == "custom-cpu"
+        assert result["baseline"]["status"] == "signed_portable_compatible_runtime_unverified"
+        assert result["baseline"]["qualified_version"] == version
+        assert result["baseline"]["activation_authorized"] is False
+    with pytest.raises(ValueError, match="untrusted"):
+        _read_input(str(request))
+    hardware["static_capabilities"]["cpu_isa_flags"] = []
+    hardware["capabilities"]["avx2"] = False
+    assert build_recipe_discovery_response(payload, config=config)["baseline"] is None
+    tampered = {**bundle, "record": {**record, "recipe": {"threads": 999}}}
+    with pytest.raises(ValueError, match="untrusted"):
+        build_recipe_discovery_response({**payload, "portable_recipe_bundles": [tampered]}, config=config)
+
+
 def test_incompatible_signed_recipe_remains_visible_to_cli_and_api(tmp_path, monkeypatch):
     from importlib import resources
     from local_ai_hub import state_paths

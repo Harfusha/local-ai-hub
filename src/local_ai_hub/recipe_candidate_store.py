@@ -312,6 +312,11 @@ class RecipeCandidateStore:
             "qualification_status": "qualified",
             "benchmark_evidence": evidence_records,
         }
+        if candidate.get("portable_discovery") is True:
+            if qualification_review is None:
+                raise RecipeCandidateStoreError("recipe_portable_review_required")
+            from .recipe_release_catalog import portable_discovery_declaration
+            record["discovery_declaration"] = portable_discovery_declaration(candidate)
         if qualification_review is not None:
             if not isinstance(qualification_review, Mapping):
                 raise RecipeCandidateStoreError("recipe_qualification_review_invalid")

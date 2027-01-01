@@ -203,8 +203,14 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
         candidate["qualified_measurement"] for candidate in candidates
         if isinstance(candidate.get("qualified_measurement"), dict)
     ] if payload.get("candidate_catalog") == "selected_stock_models" else []
+    portable_config = config if config is not None else getattr(services_module.APP, "config", None)
+    portable_trust = portable_config.get("recipe_discovery", {}) if isinstance(portable_config, dict) else {}
+    portable_keys = portable_trust.get("trusted_public_keys", []) if isinstance(portable_trust, dict) else []
     result = build_recipe_discovery_plan(
         hardware=hardware, candidates=candidates,
+        portable_recipe_bundles=payload.get("portable_recipe_bundles", ()),
+        trusted_public_keys=tuple(key for key in portable_keys if isinstance(key, str))
+                            if isinstance(portable_keys, list) else (),
         role=payload.get("role"), measurements=signed_measurements or payload.get("measurements", ()),
         trusted_measurements=bool(signed_measurements),
         benchmark_suite=payload.get("benchmark_suite"), benchmark_data=payload.get("benchmark_data"),

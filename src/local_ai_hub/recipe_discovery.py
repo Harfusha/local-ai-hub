@@ -612,6 +612,8 @@ def build_recipe_discovery_plan(
     measurements: Sequence[Mapping[str, Any]] = (),
     benchmark_suite: Mapping[str, Any] | None = None,
     benchmark_data: Mapping[str, Any] | None = None,
+    portable_recipe_bundles: Sequence[dict] = (),
+    trusted_public_keys: tuple[str, ...] = (),
     priority: Sequence[str] = ("quality", "speed", "energy"),
     trusted_measurements: bool = False,
     attempted_experiment_ids: Sequence[str] = (),
@@ -631,6 +633,14 @@ def build_recipe_discovery_plan(
         raise ValueError("measurements must be a sequence of mappings")
     if any(not isinstance(item, Mapping) for item in candidates) or any(not isinstance(item, Mapping) for item in measurements):
         raise ValueError("candidates and measurements must contain mappings")
+    if (not isinstance(portable_recipe_bundles, (list, tuple)) or len(portable_recipe_bundles) > 16):
+        raise ValueError("recipe_portable_bundle_count_invalid")
+    portable_candidates = []
+    if portable_recipe_bundles:
+        from .recipe_release_catalog import project_portable_recipe_bundle
+        portable_candidates = [project_portable_recipe_bundle(bundle, trusted_keys=trusted_public_keys, role=role)
+                               for bundle in portable_recipe_bundles]
+        candidates = [*candidates, *portable_candidates]
     if benchmark_suite is not None and not isinstance(benchmark_suite, Mapping):
         raise ValueError("benchmark_suite must be a mapping")
     if type(trusted_measurements) is not bool:
@@ -1055,6 +1065,16 @@ def build_recipe_discovery_plan(
     result["fallback_guidance"] = (
         _unmatched_guidance(hardware, candidates, rejected, result["benchmark"]) if chosen is None else None
     )
+    if portable_candidates:
+        versions = {item["id"]: item["qualification_evidence"] for item in portable_candidates}
+        result["portable_recipe_evidence"] = [
+            {"candidate_id": item["id"], "version": item["qualification_evidence"],
+             "signature_verified": True, "activation_authorized": False}
+            for item in portable_candidates
+        ]
+        if chosen is not None and chosen["id"] in versions:
+            result["baseline"].update(status="signed_portable_compatible_runtime_unverified",
+                                      qualified_version=versions[chosen["id"]])
     return result
 
 
