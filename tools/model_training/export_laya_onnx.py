@@ -169,11 +169,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Export Laya checkpoint to ONNX")
     parser.add_argument("--checkpoint", required=True, help="Path to Laya checkpoint directory")
     parser.add_argument("--output", help="Output .onnx path")
-    parser.add_argument("--full", action="store_true", help="Export and verify the full trained decision model")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO)
-    if args.full:
-        export_laya_decisions_to_onnx(args.checkpoint, args.output or "state/models/laya/laya_decisions.onnx")
-    else:
-        export_laya_to_onnx(args.checkpoint, args.output or "state/models/laya/laya_encoder.onnx")
+    export_laya_to_onnx(args.checkpoint, args.output or "state/models/laya/laya_encoder.onnx")

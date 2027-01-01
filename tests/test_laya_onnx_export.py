@@ -1,5 +1,6 @@
 import contextlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +31,16 @@ def test_neural_laya_decision_training_export_and_runtime_are_retired(tmp_path, 
     with pytest.raises(RuntimeError, match="runtime retired"):
         worker.load_agent(tmp_path / "missing-checkpoint", tmp_path / "missing.onnx", "CPU", verified=True)
     assert not (tmp_path / "decision.onnx").exists()
+
+
+def test_retired_decision_export_flag_is_not_advertised(modules):
+    exporter, _ = modules
+    result = subprocess.run(
+        [sys.executable, str(Path(exporter.__file__)), "--help"],
+        check=True, capture_output=True, text=True,
+    )
+    assert "--full" not in result.stdout
+    assert "--checkpoint" in result.stdout
 
 
 def test_explicit_openvino_device_and_named_outputs(modules):
