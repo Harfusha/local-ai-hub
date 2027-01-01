@@ -83,7 +83,7 @@ class ShadowApiTests(unittest.TestCase):
         result, calls = self._call_admin(request, {
             "success": True, "candidate_only": True, "production_authorized": False,
             "qualified": False, "activation_allowed": False, "owner_receipt_verified": True,
-            "source_count": 2, "identity": {"identity_sha256": "b" * 64},
+            "source_count": 2, "identity": {"identity_sha256": "b" * 64, "device": "cpu"},
             "artifact_binding": {"terminal_receipt_sha256": "c" * 64, "artifact_sha256": "d" * 64},
             "index_path": "private/path.sqlite3", "raw_receipts": [{"raw_content": "private text"}],
         })
@@ -103,11 +103,45 @@ class ShadowApiTests(unittest.TestCase):
         self.assertNotIn("index_path", result)
         self.assertNotIn("raw_receipts", result)
 
+    def test_unresolved_owner_outcome_never_becomes_terminal_or_prepared(self):
+        for success in (True, False):
+            for flag in ({"in_progress": True}, {"terminal": False}, {"outcome_unknown": 1},
+                         {"cleanup_unconfirmed": 1}, {"cleanup_confirmed": False}):
+                with self.subTest(success=success, flag=flag):
+                    result, _ = self._call_admin(payload(), {
+                        "success": success, "candidate_only": True, "production_authorized": False,
+                        "qualified": False, "activation_allowed": False, "owner_receipt_verified": True,
+                        "source_count": 1, "identity": {"identity_sha256": "b" * 64, "device": "cpu"},
+                        "artifact_binding": {"terminal_receipt_sha256": "c" * 64, "artifact_sha256": "d" * 64},
+                        **flag,
+                    })
+                    self.assertFalse(result["success"])
+                    self.assertFalse(result["terminal"])
+                    self.assertTrue(result["outcome_unknown"])
+                    self.assertNotIn("artifact_sha256", result)
+                    self.assertNotIn("request_not_sent", result)
+
+    def test_success_with_contradictory_evidence_is_never_prepared(self):
+        for fault in ({"partial": True}, {"cancelled": True}, {"stale_candidate_retained": True},
+                      {"degraded": True}, {"fallback": True}, {"timed_out": True},
+                      {"identity": {"identity_sha256": "b" * 64, "device": "cuda:0"}}):
+            with self.subTest(fault=fault):
+                result, _ = self._call_admin(payload(), {
+                    "success": True, "candidate_only": True, "production_authorized": False,
+                    "qualified": False, "activation_allowed": False, "owner_receipt_verified": True,
+                    "source_count": 1, "identity": {"identity_sha256": "b" * 64, "device": "cpu"},
+                    "artifact_binding": {"terminal_receipt_sha256": "c" * 64, "artifact_sha256": "d" * 64},
+                    **fault,
+                })
+                self.assertFalse(result["success"])
+                self.assertTrue(result["outcome_unknown"])
+                self.assertFalse(result["activation_allowed"])
+
     def test_success_without_bound_artifact_receipts_is_unconfirmed(self):
         result, calls = self._call_admin(payload(), {
             "success": True, "candidate_only": True, "production_authorized": False,
             "qualified": False, "activation_allowed": False, "owner_receipt_verified": True,
-            "identity": {"identity_sha256": "b" * 64},
+            "identity": {"identity_sha256": "b" * 64, "device": "cpu"},
             "artifact_binding": {"terminal_receipt_sha256": "c" * 64},
         })
         self.assertEqual(len(calls), 1)

@@ -1066,9 +1066,13 @@ class HTTPAdminMixin:
                 return held("nomic_shadow_operation_unconfirmed", 503, unknown=True)
             if type(result) is not dict:
                 return held("nomic_shadow_result_unconfirmed", 503, unknown=True)
-            if result.get("outcome_unknown") is True or result.get("cleanup_unconfirmed") is True:
+            if (type(result.get("success")) is not bool
+                    or any(result.get(key, False) is not False for key in
+                           ("outcome_unknown", "cleanup_unconfirmed", "in_progress"))
+                    or result.get("terminal", True) is not True
+                    or result.get("cleanup_confirmed", True) is not True):
                 return held("nomic_shadow_cleanup_unconfirmed", 503, unknown=True)
-            if result.get("success") is not True:
+            if result["success"] is False:
                 code = result.get("error_code")
                 code = code if type(code) is str and re.fullmatch(r"[a-z0-9_]{1,96}", code) else "nomic_shadow_candidate_held"
                 response = {"success": False, "error_code": code, "status_code": 409,
@@ -1089,7 +1093,11 @@ class HTTPAdminMixin:
                 return held("nomic_shadow_result_unconfirmed", 503, unknown=True)
             identity = result.get("identity")
             binding = result.get("artifact_binding")
-            if type(identity) is not dict or type(binding) is not dict:
+            if (type(identity) is not dict or identity.get("device") != payload["device"]
+                    or type(binding) is not dict
+                    or any(result.get(key, False) is not False for key in (
+                        "partial", "degraded", "fallback", "cancelled", "timed_out",
+                        "stale_candidate_retained", "operation_not_started", "request_not_sent"))):
                 return held("nomic_shadow_result_unconfirmed", 503, unknown=True)
             receipts = {"candidate_identity_sha256": identity.get("identity_sha256"),
                         "owner_receipt_sha256": binding.get("terminal_receipt_sha256"),
