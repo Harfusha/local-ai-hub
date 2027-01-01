@@ -182,24 +182,29 @@ def _isolated_cuda_config(config: dict[str, Any], model: str,
                            or entries.get(model) != MANAGED_MODEL_ASSETS[model][2:]):
         return None
     endpoint = f"http://127.0.0.1:{port}"
-    qualified_qwen4 = qwen4_selected
     context = _native_preprocessing_context(config)
-    qwen_profile = None
-    if qualified_qwen4:
+    pair_params = None
+    if qwen4_selected:
         from .preprocessing_speculative_presets import short_speculation_parameters
         hardware = config.get("_hardware", {})
         hardware_profile = hardware.get("profile") if isinstance(hardware, dict) else None
         qwen_profile = "long-q4" if hardware_profile in {"high", "max"} else "short-q4"
+        pair_params = short_speculation_parameters(model, profile=qwen_profile)
+        # Bind the target actually inventoried to the pinned pair before
+        # constructing a runtime. Payload verification remains a load gate.
+        filename, _, digest = entries[model]
+        if (pair_params.get("model_filename"), pair_params.get("model_sha256")) != (filename, digest):
+            return None
     return {"_preprocessing_cuda": {"name": nvidia[0]["name"], "model_dir": str(root)}, "llama_cpp": {
         "mode": "on", "backend": "cuda", "fallback_to_ollama": False,
         "managed_model_logicals": list(entries), "parallel": 1,
         "startup_timeout_seconds": 180, "model_load_timeout_seconds": 180,
         "models": {
             name: ({
-                **short_speculation_parameters(name, profile=qwen_profile),
+                **pair_params,
                 "url": endpoint,
                 "served_model": _native_preprocessing_alias(name),
-            } if qualified_qwen4 and name == model else {
+            } if pair_params is not None and name == model else {
                 "url": endpoint, "served_model": _native_preprocessing_alias(name),
                 "model_filename": entry[0], "model_sha256": entry[2], "context_length": context,
             })

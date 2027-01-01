@@ -1,14 +1,14 @@
 """Text-only native aliases are not structured preprocessing specialists."""
 from __future__ import annotations
 
-import hashlib
 from types import SimpleNamespace
 
 import pytest
 from local_ai_hub import background_gpu as module
 from local_ai_hub.basalt_profiles import MINICPM_MODEL
-from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, MANAGED_MODEL_ASSETS
+from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
 from local_ai_hub.preprocess_controls import PreprocessControlsMixin
+from tests.preprocessing_fixture_support import register_test_asset
 
 PRIMARY = "qwen3.5:4b-q4_K_M"
 OTHER = "fixture:structured-refiner"
@@ -20,8 +20,7 @@ def _config(tmp_path, monkeypatch, draft, refiner):
     for logical, filename in ((PRIMARY, "target.gguf"), (OTHER, "other.gguf")):
         data = filename.encode()
         (root / filename).write_bytes(data)
-        monkeypatch.setitem(MANAGED_MODEL_ASSETS, logical,
-                            ("fixture", "revision", filename, len(data), hashlib.sha256(data).hexdigest()))
+        register_test_asset(monkeypatch, logical, filename, data)
     monkeypatch.setattr(LlamaCppManagedRuntime, "_host_platform", staticmethod(lambda: ("win32", "amd64")))
     config = {"server": {"state_dir": str(tmp_path), "ollama_url": "http://127.0.0.1:11435"},
               "_hardware": {"profile": "high", "gpus": [{"vendor": "nvidia", "name": "fixture"}]},
@@ -36,8 +35,8 @@ def _config(tmp_path, monkeypatch, draft, refiner):
     (MINICPM_MODEL, OTHER, None, OTHER),
     (OTHER, MINICPM_MODEL, OTHER, None),
 ])
-def test_unsupported_optional_mini_cannot_disable_dedicated_qwen_route(tmp_path, monkeypatch,
-                                                                    draft, refiner, expected_draft, expected_refiner):
+def test_optional_mini_filter_preserves_exclusive_qwen_pair(tmp_path, monkeypatch,
+                                                           draft, refiner, expected_draft, expected_refiner):
     config = _config(tmp_path, monkeypatch, draft, refiner)
     graph = PreprocessControlsMixin._role_graph(SimpleNamespace(config=config))
     expected = {PRIMARY, *[name for name in (expected_draft, expected_refiner) if name]}
@@ -60,6 +59,13 @@ def test_unsupported_optional_mini_cannot_disable_dedicated_qwen_route(tmp_path,
         assert graph.hierarchical is False
         assert graph.fallback_models == tuple(name for name in (expected_refiner, expected_draft) if name)
         assert specs is not None and set(specs) == expected
+        if expected != {PRIMARY}:
+            # A second structured stage is still a cascade after filtering Mini.
+            # The dedicated DFlash pair cannot take that stage or silently drop it.
+            assert route is None and not worker.enabled
+            assert worker._bg_config["ollama"]["enabled"] is False
+            assert worker._cpu_route_unavailable
+            return
         assert route is not None and set(route["llama_cpp"]["managed_model_logicals"]) == expected
         assert worker.enabled and worker.supports_preprocessing_model(PRIMARY)
         assert worker.supports_preprocessing_model(MINICPM_MODEL) is False
@@ -68,12 +74,23 @@ def test_unsupported_optional_mini_cannot_disable_dedicated_qwen_route(tmp_path,
         assert worker._bg_config["llama_cpp"]["fallback_to_ollama"] is False
         assert len(created) == 2  # GPU + CPU wrappers, never inference or start.
         exact = worker._bg_config["llama_cpp"]["models"][PRIMARY]
-        if expected == {PRIMARY}:
-            assert exact["context_length"] == 65536
-            assert exact["cache_type_k"] == exact["cache_type_v"] == "q4_0"
-            assert exact["gpu_layers"] == 99 and worker.parallel == 1
+        assert exact["spec_type"] == "draft-dflash2"
+        assert exact["context_length"] == 65536
+        assert exact["cache_type_k"] == exact["cache_type_v"] == "q4_0"
+        assert exact["gpu_layers"] == 99 and worker.parallel == 1
     finally:
         worker._executor.shutdown(wait=True)
+
+
+@pytest.mark.parametrize("draft,refiner", [(OTHER, MINICPM_MODEL), (MINICPM_MODEL, OTHER)])
+def test_composable_cuda_route_retains_non_mini_specialist(tmp_path, monkeypatch, draft, refiner):
+    config = _config(tmp_path, monkeypatch, draft, refiner)
+    primary = "fixture:composable"
+    register_test_asset(monkeypatch, primary, "target.gguf", b"target.gguf")
+    config["preprocessing"]["model"] = primary
+    route = module._isolated_cuda_config(config, primary)
+    assert route["llama_cpp"]["managed_model_logicals"] == [primary, OTHER]
+    assert route["llama_cpp"]["fallback_to_ollama"] is False
 
 
 def test_other_unknown_optional_role_still_blocks_native_graph(tmp_path, monkeypatch):

@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub import background_gpu as module
-from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, MANAGED_MODEL_ASSETS
+from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+from tests.preprocessing_fixture_support import register_test_asset
 
 
 MODEL = "qwen3.5:4b-q4_K_M"
@@ -21,8 +22,7 @@ def _worker(tmp_path, monkeypatch, *, enabled=True, profile="high", gpus=None,
     role_dir.mkdir(parents=True)
     artifact = role_dir / "candidate.gguf"
     if registered:
-        monkeypatch.setitem(MANAGED_MODEL_ASSETS, model,
-                            ("fixture", "revision", artifact.name, len(DATA), hashlib.sha256(DATA).hexdigest()))
+        register_test_asset(monkeypatch, model, artifact.name, DATA)
     monkeypatch.setattr(LlamaCppManagedRuntime, "_host_platform", staticmethod(lambda: host))
     clock = [100.0]
     monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
@@ -60,6 +60,25 @@ def _worker(tmp_path, monkeypatch, *, enabled=True, profile="high", gpus=None,
     }
     worker = module.IdleGPUWorker(config, SimpleNamespace())
     return worker, artifact, clock, probes, created, failures
+
+
+@pytest.mark.parametrize("field,value", [("model_filename", "different.gguf"), ("model_sha256", "0" * 64)])
+@pytest.mark.parametrize("profile", ["high", "medium"])
+def test_changed_preset_identity_cannot_adopt_another_local_target(tmp_path, monkeypatch, field, value, profile):
+    from local_ai_hub.preprocessing_speculative_presets import _EXPERIMENTS
+
+    worker, artifact, clock, _, created, _ = _worker(tmp_path, monkeypatch, profile=profile)
+    try:
+        artifact.write_bytes(DATA)
+        monkeypatch.setitem(_EXPERIMENTS[MODEL], field, value)
+        clock[0] = 1000.0
+        worker._refresh_registered_cpu_route()
+        assert not worker.enabled and len(created) == 2
+        assert worker._cpu_route_unavailable
+        assert worker._bg_config["ollama"]["enabled"] is False
+        assert module._isolated_cuda_config(worker.config, MODEL) is None
+    finally:
+        worker._executor.shutdown(wait=True)
 
 
 def test_polling_does_not_consume_late_artifact_recovery(tmp_path, monkeypatch):

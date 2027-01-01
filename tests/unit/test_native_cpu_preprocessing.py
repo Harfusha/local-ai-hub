@@ -41,6 +41,12 @@ def test_qwen4b_configured_alias_has_registered_local_preprocessing_identity():
     assert specs[model][1] > 0
     assert len(specs[model][2]) == 64
 
+    from local_ai_hub.preprocessing_speculative_presets import short_speculation_parameters
+    for profile in ("short-q4", "long-q4"):
+        preset = short_speculation_parameters(model, profile=profile)
+        assert preset["model_filename"] == specs[model][0]
+        assert preset["model_sha256"] == specs[model][2]
+
 
 def test_idle_worker_blocks_qwen4b_cpu_fallback_routes(tmp_path, monkeypatch):
     import os
@@ -209,12 +215,13 @@ def test_integrated_direct_managed_candidate_does_not_require_unused_drafts(tmp_
 
 def test_cuda_native_preprocessing_router_is_distinct_and_never_uses_cpu_or_vulkan(tmp_path, monkeypatch):
     from local_ai_hub.background_gpu import _isolated_cuda_config
+    from tests.preprocessing_fixture_support import register_test_asset
     model = "qwen3.5:4b-q4_K_M"
     data = b"synthetic"
     directory = tmp_path / "models" / "llama.cpp"
     directory.mkdir(parents=True)
     (directory / "candidate.gguf").write_bytes(data)
-    monkeypatch.setitem(MANAGED_MODEL_ASSETS, model, ("test", "revision", "candidate.gguf", len(data), hashlib.sha256(data).hexdigest()))
+    register_test_asset(monkeypatch, model, "candidate.gguf", data)
     monkeypatch.setattr(LlamaCppManagedRuntime, "_host_platform", staticmethod(lambda: ("win32", "amd64")))
     cfg = {"server": {"state_dir": str(tmp_path), "ollama_url": "http://127.0.0.1:11435"},
            "_hardware": {"gpus": [{"vendor": "nvidia", "name": "RTX test"}]},
