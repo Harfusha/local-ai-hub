@@ -832,13 +832,15 @@ def build_recipe_discovery_plan(
         if rows is None:
             continue
         baseline_experiment = rows[0]["experiment_id"]
-        baseline_measurement = next((measurement for measurement in valid_measurements
-                                     if measurement["experiment_id"] == baseline_experiment
-                                     and measurement["candidate_id"] == item["candidate_id"]), None)
-        baseline_ready = baseline_measurement is not None
-        if (baseline_ready and type(quality_floor) in (int, float) and math.isfinite(quality_floor)
-                and 0 <= quality_floor <= 1 and baseline_measurement["quality_score"] < quality_floor):
-            baseline_ready = False
+        # Use the same comparable, worst-repeat evidence as recommendation.
+        # A single good run must not hide an unstable or failing baseline.
+        baseline_ready = valid_floor and any(
+            measurement["experiment_id"] == baseline_experiment
+            and measurement["candidate_id"] == item["candidate_id"]
+            and measurement.get("stable_repeated_runs") is True
+            and measurement["quality_score"] >= quality_floor
+            for measurement in measured
+        )
         rows.append({
             "experiment_id": item["id"],
             "candidate_id": item["candidate_id"],
@@ -930,7 +932,11 @@ def build_recipe_discovery_plan(
             "ranking_comparison_key": ranking_group,
             "comparison_state": comparison_state,
             "available_comparison_keys": sorted(groups),
-            "baseline_required": chosen is None or baseline_id not in qualified_experiment_ids,
+            "baseline_required": chosen is None or not any(
+                item["experiment_id"] == baseline_id and item["candidate_id"] == chosen["id"]
+                and item.get("stable_repeated_runs") is True and valid_floor
+                and item["quality_score"] >= quality_floor for item in measured
+            ),
             "schedule": schedule,
             "candidate_schedules": candidate_schedules,
             "max_experiments": max_experiments,

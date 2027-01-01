@@ -1,6 +1,32 @@
 from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 
 
+def test_optimization_requires_stable_comparable_baseline_at_quality_floor():
+    c = candidate("preferred")
+    c["experiment_options"] = [{"id": "threads", "parameters": {"threads": 2}}]
+    args = {"hardware": {"capabilities": {"cpu": True}}, "candidates": [c], "role": "embedding"}
+    suite = {"quality_floor": 0.9, "comparison_key": "same-workload"}
+    initial = build_recipe_discovery_plan(**args, benchmark_suite=suite)
+    baseline_id = initial["benchmark"]["schedule"][0]["experiment_id"]
+    good = {**measurement("preferred", 0.95, 100), "experiment_id": baseline_id,
+            "stable_repeated_runs": True}
+    bad = {**good, "measurement_id": "bad", "quality_score": 0.8}
+    for rows in ([good, bad], [bad, good], [{**good, "stable_repeated_runs": False}],
+                 [{**good, "comparison_key": "other-workload"}]):
+        result = build_recipe_discovery_plan(**args, benchmark_suite=suite,
+                                             measurements=rows, trusted_measurements=True)
+        assert result["benchmark"]["baseline_required"] is True
+        optimizations = [row for row in result["benchmark"]["schedule"] if row["kind"] == "optimization"]
+        assert all(row["status"] == "baseline_required" and row["scheduler_input"] is None
+                   for row in optimizations)
+    ready = build_recipe_discovery_plan(**args, benchmark_suite=suite, measurements=[good], trusted_measurements=True)
+    assert ready["benchmark"]["baseline_required"] is False
+    assert ready["benchmark"]["schedule"][1]["status"] == "planned"
+    no_floor = build_recipe_discovery_plan(**args, measurements=[good], trusted_measurements=True)
+    assert no_floor["benchmark"]["baseline_required"] is True
+    assert no_floor["benchmark"]["schedule"][1]["status"] == "baseline_required"
+
+
 def candidate(name, preferred=()):
     return {
         "id": name, "model_id": "approved@rev1", "backend_id": "runtime@1",
