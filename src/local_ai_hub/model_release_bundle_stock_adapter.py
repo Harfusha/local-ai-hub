@@ -133,7 +133,12 @@ def bind_bundle_preset_to_stock_plan(
         route_digest = managed_route_settings_digest(current_route)
     except BundleError as exc:
         raise BundleStockBindingError(str(exc)) from None
-    _fail(route_digest == preset.route_settings_sha256,
+    identity = dict(preset.identity)
+    _fail(route_digest == preset.route_settings_sha256
+          and current_route.get("model_filename") == preset.model_filename
+          and current_route.get("model_sha256") == identity.get("model_digest")
+          and type(current_route.get("context_length")) is int
+          and current_route.get("context_length") == preset.max_context_tokens,
           "bundle_stock_route_mismatch")
 
     return BundleStockBinding(
@@ -155,18 +160,21 @@ def stage_bound_preprocessing_bundle(
     preset_id: str,
     hardware_fingerprint: str,
     current_route: Mapping[str, Any],
+    expected_plan_sha256: str,
     state: Any,
     artifact_store_root: Any,
     model_root: Any,
     runtime_root: Any,
     staging_authorized: bool,
     downloads_authorized: bool = False,
+    artifact_paths: Mapping[str, str] | None = None,
     trusted_public_keys: tuple[str, ...] = (),
     selection_policy: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Bind and stage cached preprocessing members through the existing owner.
 
-    Bundle bytes must already be in the shared CAS. This wrapper does not
+    Bundle members must either already exist in the shared CAS or be supplied
+    through the stock owner's exact local artifact paths. This wrapper does not
     download, smoke, register, activate, or modify route settings. The stock
     staging owner recomputes and rechecks the exact qualified plan before it
     stages anything.
@@ -183,6 +191,9 @@ def stage_bound_preprocessing_bundle(
     )
     plan = local.get("plan") if isinstance(local, Mapping) else None
     _fail(isinstance(plan, Mapping), "stock_plan_invalid")
+    _fail(type(expected_plan_sha256) is str
+          and plan.get("plan_sha256") == expected_plan_sha256,
+          "qualified_install_plan_changed")
     pack = compose_portable_stock_pack(plan.get("profile_id"))
     binding = bind_bundle_preset_to_stock_plan(
         bundle, preset_id=preset_id, hardware_fingerprint=hardware_fingerprint,
@@ -192,8 +203,8 @@ def stage_bound_preprocessing_bundle(
         state, "preprocessing", expected_plan_sha256=binding.stock_plan_sha256,
         artifact_store_root=artifact_store_root, model_root=model_root,
         runtime_root=runtime_root, staging_authorized=staging_authorized,
-        downloads_authorized=downloads_authorized, trusted_public_keys=trusted_public_keys,
-        selection_policy=selection_policy,
+        downloads_authorized=downloads_authorized, artifact_paths=dict(artifact_paths or {}),
+        trusted_public_keys=trusted_public_keys, selection_policy=selection_policy,
     )
     return {
         "bundle_binding": asdict(binding),

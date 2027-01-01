@@ -38,6 +38,67 @@ def test_staging_roles_follow_recipe_manifests(tmp_path, monkeypatch):
     assert handle_qualified_stock_staging(handler, {**payload, "role": []})["status_code"] == 400
 
 
+def test_bundle_stage_route_uses_current_config_and_existing_stage_owner(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import (
+        http_server, model_release_bundle, model_release_bundle_staging,
+        model_release_bundle_stock_adapter, operational_mode, state_paths,
+    )
+
+    handler, payload = request(tmp_path)
+    payload.update(
+        action="stage_bundle_qualified_stock_recipe", role="preprocessing",
+        bundle_manifest_path=str(tmp_path / "bundle.json"),
+        bundle_manifest_sha256="c" * 64, bundle_preset_id="preprocess-preset",
+    )
+    route = {
+        "model_filename": "preprocess.gguf", "model_sha256": "a" * 64,
+        "context_length": 2048,
+    }
+    app_config = {
+        "recipe_discovery": {"trusted_public_keys": []},
+        "preprocessing": {"model": "model-1"},
+        "llama_cpp": {"mode": "on", "models": {"model-1": route}},
+    }
+
+    class Jobs:
+        def try_begin_exclusive_resource_release(self):
+            return "d" * 32
+
+        def register_resource_release_worker(self, token, worker):
+            return token == "d" * 32
+
+        def inference_actions_active(self):
+            return False
+
+        def end_resource_release(self, token):
+            return None
+
+    app = SimpleNamespace(config=app_config, async_jobs=Jobs())
+    preset = SimpleNamespace(preset_id="preprocess-preset", model="model-1")
+    bundle = SimpleNamespace(presets=(preset,))
+    mode = SimpleNamespace(degraded=False, mode="active")
+    monkeypatch.setattr(http_server, "APP", app)
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda config, create=False: tmp_path / "state")
+    monkeypatch.setattr(operational_mode, "load_operational_mode", lambda state: mode)
+    monkeypatch.setattr(model_release_bundle_staging, "load_local_model_release_bundle", lambda **kwargs: bundle)
+    monkeypatch.setattr(model_release_bundle, "current_hardware_fingerprint", lambda config: "e" * 64)
+    called = {}
+
+    def stage(*args, **kwargs):
+        called.update(kwargs)
+        return {"stage_receipt": {"stage_id": "stage-1"}, "activation_allowed": False}
+
+    monkeypatch.setattr(model_release_bundle_stock_adapter, "stage_bound_preprocessing_bundle", stage)
+    result = handle_qualified_stock_staging(handler, payload)
+
+    assert result["success"] is True, result
+    assert result["activation_allowed"] is False
+    assert called["current_route"] is route
+    assert called["hardware_fingerprint"] == "e" * 64
+    assert called["expected_plan_sha256"] == payload["expected_plan_sha256"]
+
+
 def test_preparation_requires_separate_smoke_consent_and_idle_resources(tmp_path, monkeypatch):
     from pathlib import Path
     from local_ai_hub import http_server, operational_mode, state_paths

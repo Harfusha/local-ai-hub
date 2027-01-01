@@ -36,7 +36,7 @@ class BundleStockAdapterTests(unittest.TestCase):
             model_filename=self.model.filename, draft_filename=None,
             hardware_fingerprint=self.hardware, runtime_version="llama.cpp:sha256:" + "d" * 64,
             device="cpu", route_settings_sha256=managed_route_settings_digest(self.route),
-            identity=(), task_kind="embedding", purpose="preprocessing", language="und",
+            identity=(("model_digest", self.model.sha256),), task_kind="embedding", purpose="preprocessing", language="und",
             domain="general", modality="text", receipt_id="receipt-1",
             dataset_sha256="e" * 64, max_input_tokens=1024, max_output_tokens=1,
             max_context_tokens=2048,
@@ -190,6 +190,7 @@ class BundleStockAdapterTests(unittest.TestCase):
             result = stage_bound_preprocessing_bundle(
                 self.bundle, preset_id=self.preset.preset_id,
                 hardware_fingerprint=self.hardware, current_route=self.route,
+                expected_plan_sha256=self.plan["plan_sha256"],
                 state="state", artifact_store_root="cas", model_root="models",
                 runtime_root="runtime", staging_authorized=True,
                 downloads_authorized=False,

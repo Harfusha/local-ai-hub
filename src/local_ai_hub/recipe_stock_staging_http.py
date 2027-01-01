@@ -28,15 +28,19 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
 
     supported_roles = {manifest.role for manifest in RECIPE_MANIFESTS.values()}
     preparing = type(payload) is dict and payload.get("action") == "prepare_qualified_stock_recipe"
+    bundle_staging = type(payload) is dict and payload.get("action") == "stage_bundle_qualified_stock_recipe"
     required = {"action", "confirm", "run_id", "valid_until", "role", "expected_plan_sha256",
                 "artifact_store_root", "model_root", "runtime_root", "authorize_downloads"}
     if preparing:
         required |= {"authorize_smoke", "memory_limit_mib"}
+    if bundle_staging:
+        required |= {"bundle_manifest_path", "bundle_manifest_sha256", "bundle_preset_id"}
     optional = {"artifact_paths", "selection_policy"} | (
         {"vram_budget_mib", "authorize_settings_write", "expected_config_revision"} if preparing else set())
     if (type(payload) is not dict or not required <= set(payload)
             or set(payload) - required - optional
-            or payload.get("action") not in ("stage_qualified_stock_recipe", "prepare_qualified_stock_recipe")
+            or payload.get("action") not in ("stage_qualified_stock_recipe", "prepare_qualified_stock_recipe",
+                                               "stage_bundle_qualified_stock_recipe")
             or (preparing and payload.get("authorize_smoke") is not True)
             or payload.get("confirm") is not True
             or type(payload.get("authorize_downloads")) is not bool
@@ -44,6 +48,14 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
             or type(payload.get("expected_plan_sha256")) is not str
             or not _SHA.fullmatch(payload["expected_plan_sha256"])):
         return _hold("qualified_staging_request_invalid", 400)
+    if bundle_staging and (payload["role"] != "preprocessing"
+            or type(payload.get("bundle_manifest_path")) is not str
+            or not Path(payload["bundle_manifest_path"]).is_absolute()
+            or type(payload.get("bundle_manifest_sha256")) is not str
+            or not _SHA.fullmatch(payload["bundle_manifest_sha256"])
+            or type(payload.get("bundle_preset_id")) is not str
+            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:+/-]{0,159}", payload["bundle_preset_id"]) is None):
+        return _hold("qualified_bundle_request_invalid", 400)
     if preparing and (payload["role"] not in ("embedding", "vision", "preprocessing")
             or type(payload["memory_limit_mib"]) is not int or not 512 <= payload["memory_limit_mib"] <= 32768
             or ("vram_budget_mib" in payload and (type(payload["vram_budget_mib"]) is not int
@@ -141,6 +153,39 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
                 config_path=Path(config_path) if configure else None,
                 expected_config_revision=payload.get("expected_config_revision"),
             )
+        if bundle_staging:
+            from .model_release_bundle import current_hardware_fingerprint
+            from .model_release_bundle_staging import load_local_model_release_bundle
+            from .model_release_bundle_stock_adapter import stage_bound_preprocessing_bundle
+
+            bundle = load_local_model_release_bundle(
+                manifest_path=payload["bundle_manifest_path"],
+                manifest_sha256=payload["bundle_manifest_sha256"],
+            )
+            preset = next((item for item in bundle.presets
+                           if item.preset_id == payload["bundle_preset_id"]), None)
+            config = app.config
+            roles = config.get("preprocessing") if isinstance(config, dict) else None
+            llama = config.get("llama_cpp") if isinstance(config, dict) else None
+            routes = llama.get("models") if isinstance(llama, dict) else None
+            current_route = routes.get(preset.model) if preset is not None and isinstance(routes, dict) else None
+            if (preset is None or not isinstance(roles, dict)
+                    or roles.get("model") != preset.model or not isinstance(current_route, dict)
+                    or not isinstance(llama, dict) or llama.get("mode") != "on"):
+                return _hold("bundle_stock_current_route_unavailable", 409)
+            # Complete transactional writes even if the client disconnects.
+            dispatched = True
+            result = stage_bound_preprocessing_bundle(
+                bundle, preset_id=preset.preset_id,
+                hardware_fingerprint=current_hardware_fingerprint(config), current_route=current_route,
+                expected_plan_sha256=payload["expected_plan_sha256"],
+                state=state, artifact_store_root=paths[0], model_root=paths[1], runtime_root=paths[2],
+                staging_authorized=True, downloads_authorized=payload["authorize_downloads"],
+                artifact_paths=payload.get("artifact_paths"), trusted_public_keys=keys,
+                selection_policy=payload.get("selection_policy"),
+            )
+            return {"success": True, **result}
+
         from .recipe_stock_staging import stage_local_qualified_stock_recipe
 
         # Complete transactional writes even if the client disconnects.
