@@ -219,6 +219,8 @@ def test_shared_orchestrator_retries_after_partial_decision_output_write(tmp_pat
     assert not report_path.exists()
 
     monkeypatch.setattr(trainer_module, "write_report", original_write_report)
+    failed = store.get_job("decision-cpu-retry")
+    orchestrator.resume("decision-cpu-retry", expected_revision=failed["revision"])
     receipt = orchestrator.run("decision-cpu-retry")
 
     assert receipt["state"] == "complete"
@@ -260,7 +262,7 @@ def test_trains_matching_runtime_artifact_and_reports_only_final_test_metrics():
     assert report["activation"] == "not_performed"
     assert set(report["test"]) == {
         "count", "coverage", "accuracy_all", "selective_accuracy", "macro_f1", "confusion",
-        "abstention_examples", "false_acceptance",
+        "abstention_examples", "false_acceptance", "false_acceptance_rate", "selective_error_rate",
     }
 
 
