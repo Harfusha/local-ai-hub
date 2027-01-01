@@ -61,6 +61,20 @@ def test_prepare_stages_then_smokes_without_activation(tmp_path, setup_preparati
     assert result["activation_authorized"] is False and result["runtime_active"] is False
 
 
+def test_prepare_uses_selected_variant_thread_budget(tmp_path, setup_preparation, monkeypatch):
+    from local_ai_hub import recipe_staged_stock_smoke
+
+    args, events = setup_preparation
+    args["local"]["plan"]["recipe"] = {"threads": 2}
+    def smoke(*a, **kw):
+        assert kw["cpu_admission"]["cpu_threads"] == 2
+        events.append("variant_smoke")
+        return {"status": "native_smoke_passed", "smoke_receipt_sha256": "c" * 64}
+    monkeypatch.setattr(recipe_staged_stock_smoke, "run_staged_stock_smoke", smoke)
+    result = prep.prepare_qualified_stock_recipe(tmp_path, "embedding", **args)
+    assert events == ["stage", "variant_smoke"] and result["runtime_active"] is False
+
+
 def test_preprocessing_uses_its_signed_smoke_owner(tmp_path, setup_preparation, monkeypatch):
     from local_ai_hub import recipe_preprocessing_smoke, selected_pack_installer
 

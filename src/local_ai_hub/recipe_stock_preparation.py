@@ -48,7 +48,8 @@ def prepare_qualified_stock_recipe(
     backend = plan["actual_capability"].get("backend")
     from .recipe_cuda_preprocessing_owner import _PROFILES as cuda_preprocessing_profiles
     candidates = [c for c in selected_stock_recipe_candidates(role) if c["id"] == plan["profile_id"]]
-    threads = candidates[0]["recipe"].get("threads") if len(candidates) == 1 else None
+    recipe = plan.get("recipe", candidates[0]["recipe"]) if len(candidates) == 1 else {}
+    threads = recipe.get("threads") if isinstance(recipe, dict) else None
     if (role not in ("embedding", "vision", "preprocessing") or plan["plan_sha256"] != expected_plan_sha256
             or type(ram) is not int or type(memory_limit_mib) is not int
             or not 512 <= memory_limit_mib <= min(32768, ram // 1024**2)
