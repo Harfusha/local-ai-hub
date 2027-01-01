@@ -52,7 +52,7 @@ def _write_publish_approval(
         if path.is_file() and path.name in PUBLISH_ARTIFACT_ALLOWLIST
     }
     qualification = bind_artifact_identity({
-        "schema_version": 1,
+        "schema_version": 2,
         "recommendation": "shadow_candidate",
         "activation": "not_performed",
         "candidate_artifacts": artifact_sha256,
@@ -663,5 +663,5 @@ def test_publish_blocks_unreviewed_evidence_before_token_lookup(tmp_path: Path) 
         "tools.model_training.publish_hf.resolve_hf_token",
         side_effect=AssertionError("unreviewed evidence must be rejected before token lookup"),
     ), patch("huggingface_hub.HfApi", side_effect=AssertionError("unreviewed evidence must not reach Hub")):
-        with pytest.raises(ValueError, match="operator-reviewed local qualification evidence"):
+        with pytest.raises(ValueError, match="publication requires operator-reviewed local qualification evidence"):
             publish_run_to_hf(run_dir, "fixture/unreviewed-evidence")
