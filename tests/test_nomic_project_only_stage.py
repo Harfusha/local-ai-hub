@@ -13,11 +13,12 @@ from tools.embedding_reset import RESET_VERSION
 from tools.nomic_staged_shadow_coverage import verify_staged_nomic_shadow_coverage
 
 
-def _project_store(tmp_path):
+def _project_store(tmp_path, *, retained_config=None):
     root = tmp_path / "project"
     root.mkdir()
     (root / "example.py").write_text("def example():\n    return 42\n", encoding="utf-8")
-    config = {"server": {"state_dir": str(tmp_path / "state")}, "models": {}, "rag": {}}
+    config = retained_config if retained_config is not None else {"server": {}, "models": {}, "rag": {}}
+    config["server"]["state_dir"] = str(tmp_path / "state")
     store = FixtureStore(config, FixtureEmbeddings())
     assert store.index(str(root), workspace="project-only")["success"]
     with closing(sqlite3.connect(store.db_path)) as con:
@@ -48,8 +49,8 @@ class _LazyCandidate(_CandidateSQLiteFixture):
             con.commit()
 
 
-def _empty_standalone_store(tmp_path):
-    config, store, root = _project_store(tmp_path)
+def _empty_standalone_store(tmp_path, *, retained_config=None):
+    config, store, root = _project_store(tmp_path, retained_config=retained_config)
     # Establish the canonical schema through its writer, then remove only
     # this synthetic source. Missing schema alone cannot prove an empty set.
     with closing(sqlite3.connect(store.db_path)) as con:
@@ -81,8 +82,66 @@ def project_only_stage(tmp_path, request):
     return config, result, root, store, legacy_before
 
 
+def _offline_incumbent(monkeypatch, device):
+    from contextlib import contextmanager
+    import threading
+    from types import SimpleNamespace
+    from local_ai_hub import nomic_candidate_execution as execution, nomic_managed_owner as native
+    from local_ai_hub.priority_gate import CooperativePriorityGate
+    from tests import test_nomic_shadow_producer as producer_fixture
+    from tests.test_nomic_shadow_cuda_incumbent import _Incumbent
+    from tests.test_nomic_shadow_projection import _config
+
+    incumbent = _Incumbent()
+    incumbent.config = _config(device)
+    incumbent.device = incumbent.config["models"]["embedding_device"]
+    incumbent.backend = incumbent.config["models"]["embedding_backend"]
+    profile = incumbent.config["nomic_shadow"]
+    monkeypatch.setattr(producer_fixture, "RUNTIME", profile["runtime_fingerprint"])
+    if device == "cpu":
+        incumbent._cpu_gate = CooperativePriorityGate()
+        incumbent._nomic_cpu_scheduler = object()
+        lost = threading.Event()
+        lease = SimpleNamespace(current=lambda: not lost.is_set(), lost=lost,
+                                release=lambda **kw: lost.set())
+        monkeypatch.setattr(native.NomicCpuCapacityLease, "acquire", lambda *a, **k: lease)
+        monkeypatch.setattr(native, "observe_nomic_cpu_runtime", lambda config: dict(profile))
+        monkeypatch.setattr(execution, "os", SimpleNamespace(
+            path=execution.os.path, getpid=execution.os.getpid, stat=lambda _: SimpleNamespace(st_size=123)))
+
+    class OfflineNative(Owner):
+        def __init__(self, projected, reservation):
+            assert projected["models"]["embedding_device"] == device
+            assert projected["models"]["embedding"] != incumbent.model_name
+            assert reservation.current()
+            super().__init__(device)
+            self.reservation = reservation
+            self.cleanup_event = threading.Event()
+
+        def close(self):
+            if device == "cpu":
+                self.reservation.release(cleanup_confirmed=True)
+            self.cleanup_event.set()
+
+        @contextmanager
+        def candidate_shadow_session(self, deadline, should_stop):
+            try:
+                with super().candidate_shadow_session(deadline, should_stop):
+                    yield self
+            finally:
+                self.close()
+
+        def candidate_shadow_terminal_receipt(self):
+            assert self.cleanup_event.is_set()
+            return native.NomicShadowTerminalReceipt(**self.terminal)
+
+    monkeypatch.setattr(native, "NomicManagedOwner", OfflineNative)
+    return incumbent
+
+
 @pytest.mark.parametrize("device", ["cpu", "cuda:0"])
-def test_admin_to_closed_stage_preserves_real_owner_receipt(tmp_path, monkeypatch, device):
+@pytest.mark.parametrize("use_incumbent", [False, True])
+def test_admin_to_closed_stage_preserves_real_owner_receipt(tmp_path, monkeypatch, device, use_incumbent):
     """Use the actual handler, service, callback, finalizer and verifier offline."""
     from types import SimpleNamespace
     import threading
@@ -91,16 +150,22 @@ def test_admin_to_closed_stage_preserves_real_owner_receipt(tmp_path, monkeypatc
     from local_ai_hub.nomic_managed_owner import NomicShadowTerminalReceipt
     from tests.test_nomic_shadow_api import ShadowServiceTests, _Handler, payload
 
-    config, store, root, inventory = _empty_standalone_store(tmp_path)
+    incumbent = _offline_incumbent(monkeypatch, device) if use_incumbent else None
+    config, store, root, inventory = _empty_standalone_store(
+        tmp_path, retained_config=incumbent.config if incumbent else None)
     retained_sha = hashlib.sha256(store.db_path.read_bytes()).hexdigest()
     service = ShadowServiceTests()._service(
         inventory, project_rows=[{"workspace": "project-only", "root": str(root)}])
     service.config = config
-    service.embeddings.config = config
-    service.embeddings.device = device
+    if incumbent is not None:
+        service.embeddings = incumbent
+    else:
+        service.embeddings.config = config
+        service.embeddings.device = device
     service.rag = store
     monkeypatch.setattr(store, "workspace_id", lambda path: "project-only" if path == str(root) else None)
-    monkeypatch.setattr(embeddings, "EmbeddingModel", type(service.embeddings))
+    if incumbent is None:
+        monkeypatch.setattr(embeddings, "EmbeddingModel", type(service.embeddings))
 
     class OfflineOwner(Owner):
         def candidate_shadow_terminal_receipt(self):
@@ -118,7 +183,8 @@ def test_admin_to_closed_stage_preserves_real_owner_receipt(tmp_path, monkeypatc
         staged.append(result)
         return result
 
-    monkeypatch.setattr(nomic_candidate_execution, "run_nomic_shadow_index_candidate", run)
+    if incumbent is None:
+        monkeypatch.setattr(nomic_candidate_execution, "run_nomic_shadow_index_candidate", run)
     monkeypatch.setattr(nomic_shadow_producer, "produce_nomic_shadow_final_index_set", build)
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(services=service))
     monkeypatch.setattr(http_server, "_invoke_cancellable_request",
@@ -126,6 +192,12 @@ def test_admin_to_closed_stage_preserves_real_owner_receipt(tmp_path, monkeypatc
     response = _Handler()._handle_nomic_shadow_index_action(payload(workspace="project-only", device=device))
     assert response["success"] is True, response
     assert response["status"] == "candidate_index_prepared_unqualified"
+    if incumbent is not None:
+        assert incumbent._nomic_candidate_owner is None
+        assert incumbent._nomic_candidate_active is incumbent._nomic_candidate_hold is False
+        assert incumbent.config is config and incumbent.device != device
+        if device == "cuda:0":
+            assert incumbent.events == ["shadow_claim", "parent_release"]
     assert response["source_count"] == 0
     assert response["activation_allowed"] is response["qualified"] is False
     assert not ({"index_path", "owner_terminal_receipt", "artifact_binding"} & response.keys())
