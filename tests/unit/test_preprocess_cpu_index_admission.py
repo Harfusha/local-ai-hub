@@ -66,6 +66,14 @@ def test_cpu_index_admission_never_runs_model_phases_or_denied_work():
     assert not pre.scheduler.owners
 
 
+def _create_slot_tables(con):
+    con.execute("""CREATE TABLE projects(
+        root,status,phase,paused,retry_after,force_refresh,last_requested_at,updated_at,
+        next_check_at DEFAULT 0,last_error DEFAULT NULL,
+        inventory_request_generation DEFAULT 0,inventory_completed_generation DEFAULT 0)""")
+    con.execute("CREATE TABLE file_refs(root, needs_hash)")
+
+
 def test_cpu_index_slots_prefer_cpu_work_over_blocked_model_work():
     pre = ProjectPreprocessor.__new__(ProjectPreprocessor)
     pre.PHASES = ("inventory", "complete")
@@ -74,7 +82,7 @@ def test_cpu_index_slots_prefer_cpu_work_over_blocked_model_work():
     pre._step_locks = {}
     with closing(sqlite3.connect(":memory:")) as con:
         con.row_factory = sqlite3.Row
-        con.execute("CREATE TABLE projects(root,status,phase,paused,retry_after,force_refresh,last_requested_at,updated_at,next_check_at DEFAULT 0,last_error DEFAULT NULL)")
+        _create_slot_tables(con)
         con.executemany("INSERT INTO projects(root,status,phase,paused,retry_after,force_refresh,last_requested_at,updated_at) VALUES(?,?,?,0,0,0,0,?)", [
             ("model", "queued", "file_card_enrichment", 0), ("index", "waiting", "code_index", 1),
         ])
@@ -91,7 +99,7 @@ def test_blocked_gpu_phases_do_not_occupy_cpu_index_slots():
     pre._step_locks = {}
     with closing(sqlite3.connect(":memory:")) as con:
         con.row_factory = sqlite3.Row
-        con.execute("CREATE TABLE projects(root,status,phase,paused,retry_after,force_refresh,last_requested_at,updated_at,next_check_at DEFAULT 0,last_error DEFAULT NULL)")
+        _create_slot_tables(con)
         con.executemany("INSERT INTO projects(root,status,phase,paused,retry_after,force_refresh,last_requested_at,updated_at) VALUES(?,?,?,0,0,0,0,?)", [
             ("model", "queued", "file_card_enrichment", 0), ("index", "waiting", "inventory", 1),
         ])

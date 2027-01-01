@@ -55,6 +55,7 @@ def test_locked_roots_do_not_hide_available_candidates(tmp_path):
             last_requested_at REAL, updated_at REAL, force_refresh INTEGER,
             inventory_request_generation INTEGER, inventory_completed_generation INTEGER
         )''')
+        con.execute("CREATE TABLE file_refs(root, needs_hash)")
         con.executemany("INSERT INTO projects VALUES (?, 'queued', ?, 0, 0, 0, ?, 0, 0, 0)",
                         [("a", "rag", now), ("b", "rag", now)])
     lock = threading.Lock()

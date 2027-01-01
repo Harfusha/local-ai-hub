@@ -86,10 +86,12 @@ def test_due_gpu_contention_waiting_project_reenters_gpu_queue(tmp_path):
         connection.execute("""CREATE TABLE projects (
             root TEXT, status TEXT, phase TEXT, paused INTEGER, retry_after REAL,
             last_requested_at REAL, updated_at REAL, force_refresh INTEGER,
-            next_check_at REAL DEFAULT 0, last_error TEXT
+            next_check_at REAL DEFAULT 0, last_error TEXT,
+            inventory_request_generation INTEGER, inventory_completed_generation INTEGER
         )""")
+        connection.execute("CREATE TABLE file_refs(root, needs_hash)")
         connection.execute(
-            "INSERT INTO projects VALUES (?, 'waiting', 'rag', 0, ?, 0, ?, 0, 0, NULL)",
+            "INSERT INTO projects VALUES (?, 'waiting', 'rag', 0, ?, 0, ?, 0, 0, NULL, 0, 0)",
             ("project", now + 10, now),
         )
 
