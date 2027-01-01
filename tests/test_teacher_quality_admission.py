@@ -87,6 +87,10 @@ def test_v2_requires_each_language_and_independent_negative_groups(tmp_path):
     assert result["status"] == "rejected"
     assert "cs_insufficient_groups" in result["reasons"]
     assert "cs_insufficient_negative_groups" in result["reasons"]
+    assert result["language_readiness"]["cs"] == {
+        "missing_groups": 1, "group_accuracy": None, "answer_coverage": None,
+        "missing_negative_groups": 1, "false_acceptance": None,
+    }
 
 
 def test_v1_real_and_unsafe_v2_policies_fail_closed(tmp_path):

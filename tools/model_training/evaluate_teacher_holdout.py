@@ -367,6 +367,7 @@ def evaluate_teacher_training_admission(database: Path, manifest: dict, gold: li
             reasons.append("false_acceptance_above_policy")
     elif policy["min_negative_groups"] != 0:
         raise ValueError("negative group policy only applies to decision")
+    language_readiness = {}
     if version == "teacher-training-policy-v2":
         for language, rule in policy["language_rules"].items():
             evidence = result["by_language_groups"][language]
@@ -376,6 +377,15 @@ def evaluate_teacher_training_admission(database: Path, manifest: dict, gold: li
             if not total or evidence["all_correct"] / total < rule["min_group_accuracy"]:
                 reasons.append(language + "_group_accuracy_below_policy")
             rows = result["by_language"].get(language, {"total": 0, "answered": 0})
+            language_readiness[language] = {
+                "missing_groups": max(0, rule["min_groups"] - total),
+                "group_accuracy": evidence["all_correct"] / total if total else None,
+                "answer_coverage": rows["answered"] / rows["total"] if rows["total"] else None,
+                "missing_negative_groups": (max(0, max(1, rule["min_negative_groups"]) -
+                    evidence["fully_assessed_negative_groups"]) if result["task"] == "decision" else None),
+                "false_acceptance": (evidence["fully_assessed_negative_groups_with_false_accept"] /
+                    evidence["fully_assessed_negative_groups"] if evidence["fully_assessed_negative_groups"] else None),
+            }
             if not rows["total"] or rows["answered"] / rows["total"] < rule["min_answer_coverage"]:
                 reasons.append(language + "_coverage_below_policy")
             if result["task"] == "decision":
@@ -384,7 +394,8 @@ def evaluate_teacher_training_admission(database: Path, manifest: dict, gold: li
                     reasons.append(language + "_insufficient_negative_groups")
                 if assessed and evidence["fully_assessed_negative_groups_with_false_accept"] / assessed > rule["max_false_acceptance"]:
                     reasons.append(language + "_false_acceptance_above_policy")
-    return {"schema": "teacher-training-assessment-v2" if version == "teacher-training-policy-v2" else "teacher-training-assessment-v1",
+    return {**({"language_readiness": language_readiness} if version == "teacher-training-policy-v2" else {}),
+            "schema": "teacher-training-assessment-v2" if version == "teacher-training-policy-v2" else "teacher-training-assessment-v1",
             "data_class": policy["data_class"],
             "status": "review_required" if not reasons else "rejected", "reasons": reasons,
             "policy_sha256": _digest(policy), "evaluation": result, "training_authorized": False,
