@@ -18,6 +18,21 @@ def request_file(root):
             "request_path": str(path), "request_sha256": hashlib.sha256(raw).hexdigest()}
 
 
+def test_embedding_request_requires_its_own_fields(tmp_path):
+    data = {"comparison_id": "a" * 64, "hardware_sha256": "b" * 64, "memory_limit_mib": 8192,
+            "arms": {}, "dataset_json": "{}", "quality_floor": 0.9, "stage_receipt_b64": "AA==",
+            "stage_receipt_sha256": "c" * 64}
+    path = tmp_path / "embedding.json"
+    raw = json.dumps(data).encode()
+    path.write_bytes(raw)
+    args = {"action": "evaluate_cpu_embedding_recipes", "confirmed": True, "request_path": str(path),
+            "request_sha256": hashlib.sha256(raw).hexdigest()}
+    payload = m.prepare_request(args, root=tmp_path)
+    assert payload["action"] == args["action"] and payload["confirm"] is True
+    with pytest.raises(ValueError):
+        m.prepare_request({**args, "action": "evaluate_cpu_preprocessing_recipes"}, root=tmp_path)
+
+
 def test_request_requires_confirmation_and_exact_file(tmp_path):
     args = request_file(tmp_path)
     payload = m.prepare_request(args, root=tmp_path)

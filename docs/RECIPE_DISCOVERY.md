@@ -312,3 +312,19 @@ The file under `C:/AI/benchmarks` contains `settings_action` and
 The selected action must match the file. The Hub checks the local operator,
 journal identity, expiry and configuration revision. No action restarts a
 service or proves runtime activation.
+
+## Local CPU embedding comparison
+
+The same local operator route accepts `evaluate_cpu_embedding_recipes` for
+the pinned Nomic CPU pack. Use `tools/recipe_preprocessing_execute.py
+--embedding --request <absolute-file> --sha256 <digest> --confirm`.
+The reviewed file under `C:/AI/benchmarks` contains `comparison_id`,
+`hardware_sha256`, `memory_limit_mib`, `arms`, `dataset_json`,
+`quality_floor`, `stage_receipt_b64` and `stage_receipt_sha256`.
+Use the comparison identity from the read-only discovery plan. Both arms
+must use the same held-out dataset and seed, with the baseline using the
+catalog recipe. The candidate must use a supported catalog change.
+The Hub requires the local journal, unexpired confirmation, matching hardware,
+verified staged pack and exclusive resource slot. Results remain unreviewed;
+this action cannot install, activate or promote a model. An uncertain request
+must be checked in the journal before any further attempt.

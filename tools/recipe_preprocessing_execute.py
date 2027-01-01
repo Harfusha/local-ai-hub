@@ -19,14 +19,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--request", required=True, help="Absolute request file under C:/AI/benchmarks")
     parser.add_argument("--sha256", required=True, help="SHA-256 of the reviewed request file")
     parser.add_argument("--config", help="Existing Hub configuration path")
-    parser.add_argument("--smoke-staged", action="store_true", help="Run staged native smoke instead of comparison")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--smoke-staged", action="store_true", help="Run staged native smoke instead of comparison")
+    mode.add_argument("--embedding", action="store_true", help="Compare the pinned CPU embedding recipes")
     parser.add_argument("--confirm", action="store_true", help="Authorize this exact local operation")
     args = parser.parse_args(argv)
     if not args.confirm:
         parser.error("--confirm is required to execute")
     from tools.desktop import HubControl
     result = dispatch_recipe_preprocessing(HubControl(args.config), {
-        "action": "smoke_staged_cpu_preprocessing" if args.smoke_staged else "evaluate_cpu_preprocessing_recipes",
+        "action": ("smoke_staged_cpu_preprocessing" if args.smoke_staged else
+                   "evaluate_cpu_embedding_recipes" if args.embedding else "evaluate_cpu_preprocessing_recipes"),
         "confirmed": True,
         "request_path": args.request, "request_sha256": args.sha256,
     })

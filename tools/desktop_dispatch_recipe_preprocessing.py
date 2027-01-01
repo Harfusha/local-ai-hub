@@ -13,7 +13,7 @@ import uuid
 
 def prepare_request(args: dict, *, root: Path) -> dict:
     if (type(args) is not dict or set(args) != {"action", "confirmed", "request_path", "request_sha256"}
-            or args["action"] not in {"evaluate_cpu_preprocessing_recipes", "smoke_staged_cpu_preprocessing",
+            or args["action"] not in {"evaluate_cpu_preprocessing_recipes", "evaluate_cpu_embedding_recipes", "smoke_staged_cpu_preprocessing",
                 "preview_qualified_cpu_preprocessing_settings", "apply_qualified_cpu_preprocessing_settings",
                 "rollback_qualified_cpu_preprocessing_settings"}
             or args["confirmed"] is not True
@@ -40,6 +40,9 @@ def prepare_request(args: dict, *, root: Path) -> dict:
     fields = ({"settings_action", "settings_request"} if args["action"] in settings_actions else
               {"expected_plan_sha256", "stage_receipt_sha256", "memory_limit_mib"}
               if args["action"] == "smoke_staged_cpu_preprocessing" else
+              {"comparison_id", "hardware_sha256", "memory_limit_mib", "arms", "dataset_json", "quality_floor",
+               "stage_receipt_b64", "stage_receipt_sha256"}
+              if args["action"] == "evaluate_cpu_embedding_recipes" else
               {"comparison_id", "hardware_sha256", "memory_limit_mib", "arms", "cases", "output_schema",
                "stage_receipt_b64", "stage_receipt_sha256"})
     if type(data) is not dict or set(data) != fields:

@@ -19,7 +19,8 @@ def _hold(code: str, status: int = 409, *, uncertain: bool = False) -> dict:
             **({"outcome_unknown": True} if uncertain else {"operation_not_started": True})}
 
 
-def _stage_from_request(encoded: Any, digest: Any, state_dir: Path, model_base: Path) -> Any:
+def _stage_from_request(encoded: Any, digest: Any, state_dir: Path, model_base: Path,
+                        profile_id: str = "gemma-cpu-short-4k") -> Any:
     from .selected_pack_installer import compose_portable_stock_pack, parse_stage_receipt
 
     if (type(encoded) is not str or not 1 <= len(encoded) <= 350000
@@ -27,7 +28,7 @@ def _stage_from_request(encoded: Any, digest: Any, state_dir: Path, model_base: 
         raise ValueError("recipe_cpu_stage_reference_invalid")
     raw = base64.b64decode(encoded, validate=True)
     stage = parse_stage_receipt(raw, expected_sha256=digest)
-    pack = compose_portable_stock_pack("gemma-cpu-short-4k")
+    pack = compose_portable_stock_pack(profile_id)
     if (stage.profile_id != pack.profile_id or stage.manifest_sha256 != pack.manifest_sha256
             or stage.capability_id != pack.capability_id):
         raise ValueError("recipe_cpu_stage_manifest_mismatch")
@@ -61,8 +62,13 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
     required = {"action", "confirm", "run_id", "valid_until", "comparison_id", "hardware_sha256",
                 "memory_limit_mib", "arms", "cases", "output_schema", "stage_receipt_b64", "stage_receipt_sha256"}
     campaign_fields = {"campaign_id", "repetitions"}
-    if (type(payload) is not dict or set(payload) not in (required, required | campaign_fields)
-            or payload.get("action") != "evaluate_cpu_preprocessing_recipes" or payload.get("confirm") is not True):
+    embedding = type(payload) is dict and payload.get("action") == "evaluate_cpu_embedding_recipes"
+    if embedding:
+        required = (required - {"cases", "output_schema"}) | {"dataset_json", "quality_floor"}
+    allowed = (required,) if embedding else (required, required | campaign_fields)
+    if (type(payload) is not dict or set(payload) not in allowed
+            or payload.get("action") not in ("evaluate_cpu_preprocessing_recipes", "evaluate_cpu_embedding_recipes")
+            or payload.get("confirm") is not True):
         return _hold("recipe_cpu_explicit_confirmation_required", 400)
     run_id = payload["run_id"]
     if (type(run_id) is not str or not _RUN.fullmatch(run_id)
@@ -79,7 +85,8 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
         if expiry.utcoffset() != timedelta(0) or not now < expiry <= now + timedelta(minutes=15):
             return _hold("recipe_cpu_expiry_invalid", 400)
         if (type(payload["memory_limit_mib"]) is not int or not 1 <= payload["memory_limit_mib"] <= 32768
-                or type(payload["cases"]) is not list or not 1 <= len(payload["cases"]) <= 8
+                or (not embedding and (type(payload["cases"]) is not list or not 1 <= len(payload["cases"]) <= 8))
+                or (embedding and (type(payload["dataset_json"]) is not str or not payload["dataset_json"]))
                 or type(payload["arms"]) is not dict or set(payload["arms"]) != {"baseline", "candidate"}):
             return _hold("recipe_cpu_limits_invalid", 400)
         if len(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")) > 2_000_000:
@@ -88,8 +95,9 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
         from .recipe_preprocessing_benchmark import preprocessing_comparison_identity
         from .recipe_stock_command import resolve_stock_recipe_profile
         from .selected_pack_installer import selected_stock_recipe_candidates
-        candidates = [c for c in selected_stock_recipe_candidates("preprocessing")
-                      if c["id"] == "gemma-cpu-short-4k"]
+        role = "embedding" if embedding else "preprocessing"
+        profile = "nomic-notebook-cpu-batch8-t4" if embedding else "gemma-cpu-short-4k"
+        candidates = [c for c in selected_stock_recipe_candidates(role) if c["id"] == profile]
         if len(candidates) != 1:
             return _hold("recipe_cpu_catalog_unavailable")
         arms = {}
@@ -98,7 +106,8 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
                     or value["candidate_id"] != candidates[0]["id"] or type(value["spec"]) is not dict):
                 return _hold("recipe_cpu_arm_invalid", 400)
             arms[name] = {"candidate": candidates[0], "spec": value["spec"]}
-        validate_grounded_cases(payload["cases"], payload["output_schema"])
+        if not embedding:
+            validate_grounded_cases(payload["cases"], payload["output_schema"])
         if arms["baseline"]["spec"].get("config") != candidates[0]["recipe"]:
             return _hold("recipe_cpu_baseline_required", 400)
         from .recipe_candidate_store import canonical_experiment_identity
@@ -108,8 +117,14 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
                 return _hold("recipe_cpu_seed_invalid", 400)
             identity = canonical_experiment_identity(arm["candidate"], spec)
             resolve_stock_recipe_profile(arm["candidate"], spec, identity, authorized_experiment_id=identity)
-        inputs = {k: payload[k] for k in ("cases", "output_schema", "hardware_sha256")}
-        comparison = preprocessing_comparison_identity(arms, **inputs)
+        if embedding:
+            from .recipe_embedding_benchmark import embedding_comparison_identity
+            inputs = {"dataset_raw": payload["dataset_json"].encode("utf-8"),
+                      "hardware_sha256": payload["hardware_sha256"], "quality_floor": payload["quality_floor"]}
+            comparison = embedding_comparison_identity(arms, **inputs)
+        else:
+            inputs = {k: payload[k] for k in ("cases", "output_schema", "hardware_sha256")}
+            comparison = preprocessing_comparison_identity(arms, **inputs)
         if comparison != payload["comparison_id"]:
             return _hold("recipe_cpu_comparison_mismatch", 400)
         if "campaign_id" in payload:
@@ -156,8 +171,8 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
             hardware = detect_hardware("auto", include_openvino=False)
             if not payload["hardware_sha256"] or host_fingerprint(hardware) != payload["hardware_sha256"]:
                 return _hold("recipe_cpu_hardware_changed")
-            stage = _stage_from_request(payload["stage_receipt_b64"], payload["stage_receipt_sha256"],
-                                        Path(state), Path("C:/AI/models"))
+            stage_args = (payload["stage_receipt_b64"], payload["stage_receipt_sha256"], Path(state), Path("C:/AI/models"))
+            stage = _stage_from_request(*stage_args, profile) if embedding else _stage_from_request(*stage_args)
             ids = {canonical_experiment_identity(a["candidate"], a["spec"]) for a in arms.values()}
             deadline = time.monotonic() + 600
             last_mode_check = [0.0, snapshot]
@@ -169,19 +184,36 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
                     last_mode_check[:] = [now_mono, load_operational_mode(state)]
                 mode = last_mode_check[1]
                 return mode == snapshot and not mode.degraded
-            owner = CpuPreprocessingOwner(
-                scheduler=scheduler, stages={i: stage for i in ids}, authorized_ids=frozenset(ids),
-                hardware_sha256=payload["hardware_sha256"], memory_limit_mib=payload["memory_limit_mib"],
-                authority_current=current,
-            )
-            dispatched = True
-            if "campaign_id" in payload:
+            if embedding:
+                from .recipe_cpu_embedding_owner import run_cpu_embedding_comparison
+                from .recipe_candidate_store import RecipeCandidateStore
+                if current() is not True:
+                    return _hold("recipe_cpu_cancelled")
+                dispatched = True
+                result = run_cpu_embedding_comparison(
+                    scheduler=scheduler, stages={i: stage for i in ids}, authority_current=current,
+                    memory_limit_mib=payload["memory_limit_mib"], store=RecipeCandidateStore(state),
+                    arms=arms, **inputs, authorized_comparison_id=comparison,
+                )
+            elif "campaign_id" in payload:
+                owner = CpuPreprocessingOwner(
+                    scheduler=scheduler, stages={i: stage for i in ids}, authorized_ids=frozenset(ids),
+                    hardware_sha256=payload["hardware_sha256"], memory_limit_mib=payload["memory_limit_mib"],
+                    authority_current=current,
+                )
+                dispatched = True
                 from .recipe_preprocessing_campaign import run_preprocessing_campaign
                 result = run_preprocessing_campaign(
                     state, owner, arms, **inputs, repetitions=payload["repetitions"],
                     authorized_campaign_id=payload["campaign_id"],
                 )
             else:
+                owner = CpuPreprocessingOwner(
+                    scheduler=scheduler, stages={i: stage for i in ids}, authorized_ids=frozenset(ids),
+                    hardware_sha256=payload["hardware_sha256"], memory_limit_mib=payload["memory_limit_mib"],
+                    authority_current=current,
+                )
+                dispatched = True
                 result = run_recorded_preprocessing_comparison(
                     state, owner, arms, **inputs, authorized_comparison_id=comparison,
                 )

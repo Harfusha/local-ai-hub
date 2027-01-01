@@ -117,6 +117,73 @@ def test_authorized_request_uses_live_owner_and_releases_fence(monkeypatch, tmp_
     assert events == ["owner", "release"]
 
 
+def test_embedding_request_is_bound_to_local_operator_and_exact_stage(monkeypatch, tmp_path):
+    import threading
+    from local_ai_hub import hardware, http_server, model_capability_matrix, operational_mode, state_paths
+    from local_ai_hub import recipe_cpu_embedding_owner
+    from local_ai_hub.recipe_embedding_benchmark import embedding_comparison_identity
+
+    docs = [{"document_id": f"d{i}", "text": f"document {i}", "language": "cs" if i < 20 else "en"}
+            for i in range(40)]
+    cases = [{"case_id": f"q{i}", "text": f"query {i}", "language": docs[i]["language"],
+              "relevant_document_ids": [f"d{i}"],
+              "judged_negative_document_ids": [d["document_id"] for d in docs if d["document_id"] != f"d{i}"]}
+             for i in range(40)]
+    raw = json.dumps({"schema": "embedding_retrieval_dataset.v1", "held_out": True, "operator_id": "test",
+                      "dataset_role": "holdout", "label_scope": "document", "documents": docs, "cases": cases})
+    candidate = next(c for c in selected_stock_recipe_candidates("embedding")
+                     if c["id"] == "nomic-notebook-cpu-batch8-t4")
+    spec = {"role": "embedding", "seed": 0, "workload": {"suite_id": "embedding_retrieval_dataset.v1",
+            "data_sha256": hashlib.sha256(raw.encode()).hexdigest()},
+            "methodology": {"id": "embedding-heldout-retrieval-v1", "metric": "ndcg_at_10"}}
+    specs = {"baseline": {**spec, "config": candidate["recipe"]},
+             "candidate": {**spec, "config": candidate["experiment_options"][0]["parameters"]}}
+    arms = {k: {"candidate": candidate, "spec": v} for k, v in specs.items()}
+    comparison = embedding_comparison_identity(arms, raw.encode(), "a" * 64, 0.9)
+    payload = {"action": "evaluate_cpu_embedding_recipes", "confirm": True, "run_id": "b" * 32,
+               "valid_until": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+               "comparison_id": comparison, "hardware_sha256": "a" * 64, "memory_limit_mib": 8192,
+               "arms": {k: {"candidate_id": candidate["id"], "spec": v} for k, v in specs.items()},
+               "dataset_json": raw, "quality_floor": 0.9, "stage_receipt_b64": "AA==",
+               "stage_receipt_sha256": "c" * 64}
+    h = handler()
+    h.headers["Origin"] = "https://example.org"
+    assert endpoint.handle_cpu_preprocessing_request(h, payload)["status_code"] == 403
+    assert endpoint.handle_cpu_preprocessing_request(handler(), {**payload, "comparison_id": "d" * 64})[
+        "operation_not_started"]
+    events = []
+    jobs = SimpleNamespace(try_begin_exclusive_resource_release=lambda: "e" * 32,
+                           register_resource_release_worker=lambda *a: True,
+                           end_resource_release=lambda t: events.append("release"),
+                           stats=lambda: {"counts": {}, "counts_truncated": False},
+                           inference_actions_active=lambda: False)
+    scheduler = SimpleNamespace(status=lambda: {"inflight": 0, "queued": 0, "pending_jobs_total": 0,
+        "switching": False, "background_gpu_lease": False, "gpu_admission_state": "available",
+        "background_cpu": {"active_leases": 0}})
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={}, async_jobs=jobs, scheduler=scheduler))
+    monkeypatch.setattr(http_server, "_ACTIVE_DELEGATES", SimpleNamespace(active_count=lambda: 0))
+    monkeypatch.setattr(http_server, "_invoke_cancellable_request",
+                        lambda registry, run, payload, **kw: run(payload, cancel_event=threading.Event()))
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(operational_mode, "load_operational_mode", lambda _: SimpleNamespace(mode="active", degraded=False))
+    monkeypatch.setattr(hardware, "detect_hardware", lambda *a, **k: {})
+    monkeypatch.setattr(model_capability_matrix, "host_fingerprint", lambda _: "a" * 64)
+    def stage(*args):
+        assert args[-1] == "nomic-notebook-cpu-batch8-t4"
+        return "verified-stage"
+    monkeypatch.setattr(endpoint, "_stage_from_request", stage)
+    def run(**kw):
+        assert kw["authority_current"]() and kw["scheduler"] is scheduler
+        assert set(kw["stages"].values()) == {"verified-stage"}
+        assert kw["authorized_comparison_id"] == comparison and kw["dataset_raw"] == raw.encode()
+        events.append("run")
+        return {"status": "observed_unreviewed"}
+    monkeypatch.setattr(recipe_cpu_embedding_owner, "run_cpu_embedding_comparison", run)
+    result = endpoint.handle_cpu_preprocessing_request(handler(), payload)
+    assert result["success"] and result["activation_authorized"] is False
+    assert events == ["run", "release"]
+
+
 def test_external_schema_never_reaches_scheduler(request_data):
     request_data["output_schema"]["properties"]["name"] = {"$ref": "https://example.org/schema"}
     result = endpoint.handle_cpu_preprocessing_request(handler(), request_data)
