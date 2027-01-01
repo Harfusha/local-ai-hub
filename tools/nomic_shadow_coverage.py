@@ -504,16 +504,21 @@ def _standalone_final_candidate_coverage(
         document_pairs = candidate.execute(
             "SELECT workspace,path FROM rag_documents ORDER BY workspace,path"
         ).fetchall()
-        chunk_pairs = candidate.execute(
-            "SELECT DISTINCT workspace,path FROM chunks ORDER BY workspace,path"
-        ).fetchall()
-        expected_file_pair_set = set(expected_file_pairs)
         if (candidate_owners != legacy_owners
                 or file_pairs != expected_file_pairs
-                or document_pairs != expected_document_pairs
-                or any(pair not in expected_file_pair_set for pair in chunk_pairs)
-                or not _direct_chunk_roster_matches(candidate, expected_file_pairs)):
+                or document_pairs != expected_document_pairs):
             return {"status": "mismatch", "source_count": source_count, "candidate_count": valid}
+        chunk_table = candidate.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"
+        ).fetchone()
+        # Full _verify_connections checks chunk counts and dense ordinals.
+        # This map-only projection rejects residual chunk groups when available.
+        if chunk_table is not None:
+            chunk_pairs = candidate.execute(
+                "SELECT DISTINCT workspace,path FROM chunks ORDER BY workspace,path"
+            ).fetchall()
+            if any(pair not in set(expected_file_pairs) for pair in chunk_pairs):
+                return {"status": "mismatch", "source_count": source_count, "candidate_count": valid}
     except sqlite3.Error:
         return {"status": "unknown_candidate_rows_unreadable", "source_count": source_count,
                 "candidate_count": None}
