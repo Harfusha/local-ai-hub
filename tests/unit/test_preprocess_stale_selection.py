@@ -67,3 +67,35 @@ def test_step_rejects_replaced_registration_in_same_phase(tmp_path, monkeypatch,
             assert claims == [True]
     finally:
         prep.close()
+
+
+def test_recheck_does_not_clear_replacement_error_during_maintenance(tmp_path, monkeypatch):
+    root = str(tmp_path / "repo")
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "preprocessing": {"enabled": False, "fs_watcher_enabled": False}}
+    prep = ProjectPreprocessor(config, None, None, SimpleNamespace(), None, RepositoryTools(config))
+    try:
+        with closing(prep._connect()) as con, con:
+            con.execute(
+                "INSERT INTO projects(root,workspace,status,phase,generation,registered_at,updated_at) "
+                "VALUES(?, 'original','complete','complete',1,100,100)", (root,),
+            )
+        selected = dict(prep._project_row(root))
+
+        def replace():
+            with closing(prep._connect()) as con, con:
+                con.execute(
+                    "UPDATE projects SET workspace='new',registered_at=200,phase='inventory',"
+                    "status='waiting',last_error='inventory_incomplete',retry_after=500 WHERE root=?", (root,),
+                )
+
+        monkeypatch.setattr(prep, "_run_idle_database_maintenance", replace)
+        advanced = prep._step_complete(selected)
+        current = prep._project_row(root)
+        assert current["workspace"] == "new"
+        assert current["status"] == "waiting"
+        assert current["last_error"] == "inventory_incomplete"
+        assert current["retry_after"] == 500
+        assert advanced is False
+    finally:
+        prep.close()

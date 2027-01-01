@@ -1571,8 +1571,10 @@ class PreprocessSchedulerMixin(PreprocessState):
         root = str(row["root"])
         now = services_module.time.time()
         self._run_idle_database_maintenance()
-        self._set_project(
+        # A maintenance-only call has no selected registration to reschedule.
+        if row.get("registered_at") is None:
+            return False
+        return self._set_project(
             root, status="queued", phase="inventory", next_check_at=now,
-            last_error=None, retry_after=0,
+            last_error=None, retry_after=0, _expected_snapshot=row,
         )
-        return True
