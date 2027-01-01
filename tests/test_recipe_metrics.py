@@ -30,10 +30,18 @@ def test_preprocessing_measurements_use_mib_and_full_elapsed_throughput():
             {"elapsed_ms": 300, "output_tokens": 30, "ram_bytes": 2 ** 21,
              "vram_bytes": 2 ** 20, "ttft_ms": None}]
     metrics = preprocessing_observed_metrics(rows)
-    assert metrics == {"peak_memory_mib": 2, "peak_vram_mib": 1,
-                       "ttft_ms": None, "throughput_per_second": 100}
+    assert metrics == {"peak_memory_mib": 2, "peak_vram_mib": 1, "energy_j": None,
+                       "cold_start_ms": None, "ttft_ms": None, "throughput_per_second": 100}
     rows[1]["ttft_ms"] = 40
     assert preprocessing_observed_metrics(rows)["ttft_ms"] == 30
+    rows[0].update(phase="cold", cold_start_ms=50, energy_j=2)
+    rows[1].update(phase="warm", energy_j=3)
+    measured = preprocessing_observed_metrics(rows)
+    assert measured["energy_j"] == 5 and measured["cold_start_ms"] == 50
+    del rows[0]["energy_j"]
+    assert preprocessing_observed_metrics(rows)["energy_j"] is None
+    rows[1].update(phase="cold", cold_start_ms=None)
+    assert preprocessing_observed_metrics(rows)["cold_start_ms"] is None
 
 
 def test_discovery_limits_do_not_accept_missing_or_excessive_metrics():

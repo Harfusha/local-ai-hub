@@ -68,6 +68,24 @@ def test_paired_results_are_bound_and_never_promoted(comparison):
     assert result["trusted_measurements"] == [] and result["activation_authorized"] is False
 
 
+def test_power_and_startup_observations_reach_recipe_metrics(comparison):
+    arms, inputs = comparison
+    owner = Owner()
+    owner.arms = arms
+    execute = owner.execute
+
+    def measured(prompt, arm, experiment_id):
+        return {**execute(prompt, arm, experiment_id), "energy_j": 2.5, "cold_start_ms": 3}
+
+    owner.execute = measured
+    identity = preprocessing_comparison_identity(arms, **inputs)
+    result = run_recipe_preprocessing_comparison(owner, arms, authorized_comparison_id=identity, **inputs)
+    for metrics in result["measurements"].values():
+        assert metrics["energy_j"] == 2.5
+        assert metrics["cold_start_ms"] == 3
+        assert metrics["duration_ms"] == 10
+
+
 def test_changed_workload_and_missing_cleanup_fail_closed(comparison):
     arms, inputs = comparison
     identity = preprocessing_comparison_identity(arms, **inputs)

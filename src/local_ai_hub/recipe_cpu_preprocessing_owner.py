@@ -52,6 +52,7 @@ class CpuPreprocessingOwner:
         self._lease = self._process = self._born = self._identity = None
         self._experiment = self._port = self._alias = self._seed = self._started_ms = None
         self._used = False
+        self._startup_energy_j = None
         self._binding = None
         self._cleanup_unknown = False
 
@@ -128,6 +129,7 @@ class CpuPreprocessingOwner:
                 if not lease.current() or self.authority_current() is not True:
                     raise RuntimeError("recipe_cpu_owner_admission_lost")
                 started = time.monotonic()
+                power_samples = [(started, self.power_sampler())] if self.power_sampler is not None else []
                 try:
                     self._process = popen_managed(
                         list(invocation.argv), cwd=str(executable.parent), shell=False,
@@ -149,10 +151,19 @@ class CpuPreprocessingOwner:
                 }
                 deadline = started + self.startup_timeout
                 while time.monotonic() < deadline and self._live():
+                    if power_samples and time.monotonic() - power_samples[-1][0] >= 0.25:
+                        power_samples.append((time.monotonic(), self.power_sampler()))
                     base = f"http://127.0.0.1:{port}"
                     if (self._listener_owned() and _http_ok(base + "/health", 0.25)
                             and alias in (_http_model_ids(base + "/v1/models", 0.5) or set())):
-                        self._started_ms = (time.monotonic() - started) * 1000
+                        ready = time.monotonic()
+                        self._started_ms = (ready - started) * 1000
+                        if power_samples:
+                            from .recipe_energy import integrate_power_samples
+                            power_samples.append((ready, self.power_sampler()))
+                            self._startup_energy_j = integrate_power_samples(power_samples)
+                        else:
+                            self._startup_energy_j = None
                         self._used = False
                         self._binding = deepcopy((candidate, spec))
                         return self.current(experiment_id)
@@ -210,6 +221,10 @@ class CpuPreprocessingOwner:
             if not self._listener_owned():
                 raise RuntimeError("recipe_cpu_owner_listener_lost")
             if prompt.get("phase") == "cold":
+                result["cold_start_ms"] = self._started_ms
+                result["energy_j"] = (result.get("energy_j") + self._startup_energy_j
+                                      if result.get("energy_j") is not None and self._startup_energy_j is not None
+                                      else None)
                 result["elapsed_ms"] += self._started_ms
                 if result["ttft_ms"] is not None:
                     result["ttft_ms"] += self._started_ms
@@ -231,6 +246,7 @@ class CpuPreprocessingOwner:
                 self._lease = None
             self._experiment = self._born = self._identity = None
             self._port = self._alias = self._seed = self._started_ms = None
+            self._startup_energy_j = None
             self._used = False
             self._binding = None
             return True

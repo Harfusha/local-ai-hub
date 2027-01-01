@@ -163,8 +163,12 @@ def run_paired_preprocessing(*, cases: list[dict], output_schema: dict, identiti
                 raise ValueError("runtime response identity or format mismatch")
             timing = {key: _number(response.get(key), key) for key in
                       ("elapsed_ms", "output_tokens", "ram_bytes", "vram_bytes")}
-            for key in ("ttft_ms", "prefill_ms"):
+            for key in ("ttft_ms", "prefill_ms", "cold_start_ms", "energy_j"):
                 timing[key] = None if response.get(key) is None else _number(response[key], key)
+            if timing["cold_start_ms"] is not None and (
+                case["phase"] != "cold" or timing["cold_start_ms"] > timing["elapsed_ms"]
+            ):
+                raise ValueError("inconsistent runtime startup timing")
             if any(timing[key] is not None and timing[key] > timing["elapsed_ms"] for key in ("ttft_ms", "prefill_ms")):
                 raise ValueError("inconsistent runtime timing")
             if not timing["output_tokens"].is_integer():
@@ -205,6 +209,10 @@ def run_paired_preprocessing(*, cases: list[dict], output_schema: dict, identiti
             "elapsed_p95_ms": elapsed[math.ceil(0.95 * len(elapsed)) - 1],
             "ttft_p50_ms": statistics.median(values) if (values := [r["ttft_ms"] for r in rows if r["ttft_ms"] is not None]) else None,
             "prefill_p50_ms": statistics.median(values) if (values := [r["prefill_ms"] for r in rows if r["prefill_ms"] is not None]) else None,
+            "energy_j": sum(r["energy_j"] for r in rows) if all(r.get("energy_j") is not None for r in rows) else None,
+            "cold_start_ms": statistics.median(values) if (values := [
+                r["cold_start_ms"] for r in rows if r.get("cold_start_ms") is not None
+            ]) and len(values) == sum(r["phase"] == "cold" for r in rows) else None,
             "peak_ram_bytes": max(r["ram_bytes"] for r in rows),
             "peak_vram_bytes": max(r["vram_bytes"] for r in rows),
             "output_tokens_per_second": (sum(r["output_tokens"] for r in rows) * 1000 /

@@ -61,7 +61,7 @@ def test_owned_lifecycle_uses_lease_and_cleans_up(monkeypatch, tmp_path):
     spec = {"role": "preprocessing", "workload": {"suite_id": "test", "data_sha256": "b" * 64},
             "seed": 7, "methodology": {"id": "test"}, "config": {"batch_size": 128}}
     experiment = canonical_experiment_identity(candidate, spec)
-    instance = owner()
+    instance = owner(power_sampler=lambda: 10.0)
     instance.stages[experiment] = SimpleNamespace(profile_id="gemma-cpu-short-4k", manifest_sha256="c" * 64)
     instance.authorized_ids = frozenset([experiment])
     events = []
@@ -85,5 +85,7 @@ def test_owned_lifecycle_uses_lease_and_cleans_up(monkeypatch, tmp_path):
     monkeypatch.setattr(m, "_stop_job", lambda _: events.append("stop") or True)
     assert instance.admit(candidate, spec, experiment)
     assert instance.current(experiment)
+    assert instance._started_ms > 0
+    assert instance._startup_energy_j == pytest.approx(instance._started_ms / 100)
     assert instance.close()
     assert events == ["acquire", "launch", "stop", "release"]

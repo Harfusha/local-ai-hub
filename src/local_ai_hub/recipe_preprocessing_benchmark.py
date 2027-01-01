@@ -66,6 +66,9 @@ def preprocessing_observed_metrics(rows: list[dict]) -> dict[str, float | None]:
     elapsed = sum(row["elapsed_ms"] for row in rows)
     ttft = [row.get("ttft_ms") for row in rows]
     return {
+        "energy_j": sum(row["energy_j"] for row in rows) if all(row.get("energy_j") is not None for row in rows) else None,
+        "cold_start_ms": median(cold) if (cold := [row["cold_start_ms"] for row in rows
+            if row.get("cold_start_ms") is not None]) and len(cold) == sum(row.get("phase") == "cold" for row in rows) else None,
         "peak_memory_mib": max(row["ram_bytes"] for row in rows) / (1024 ** 2),
         "peak_vram_mib": max(row["vram_bytes"] for row in rows) / (1024 ** 2),
         "ttft_ms": median(ttft) if all(value is not None for value in ttft) else None,
