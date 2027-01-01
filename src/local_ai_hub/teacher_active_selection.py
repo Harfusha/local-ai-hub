@@ -88,14 +88,24 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
         # A prediction is a sampling hint, never a gold label.
         hint = result.get("suggestion")
         hint = hint if type(hint) is str and 0 < len(hint) <= 64 else "unknown"
+        group = row.get("group_id")
+        if group is not None and (type(group) is not str or not group.strip() or len(group) > 256):
+            raise ValueError("invalid queue group identity")
+        group_key = ("group", group) if group is not None else ("queue", qid)
         candidates.append({"id": qid, "created": created, "score": score, "reasons": reasons,
-                           "language": language, "hint": hint, "kind": content_kind, "task": task})
+                           "language": language, "hint": hint, "kind": content_kind, "task": task,
+                           "group": group_key})
     frequencies = Counter((c["task"], c["hint"]) for c in candidates)
     selected, selected_languages, selected_hints, selected_kinds, selected_tasks = [], Counter(), Counter(), Counter(), Counter()
+    selected_groups = set()
     while candidates and len(selected) < limit:
+        # Related observations get at most one slot in a batch.
+        eligible = [c for c in candidates if c["group"] not in selected_groups]
+        if not eligible:
+            break
         # Reserve one slot for the oldest observation when batching.
         if not selected and limit > 1:
-            chosen = min(candidates, key=lambda c: (c["created"], c["id"]))
+            chosen = min(eligible, key=lambda c: (c["created"], c["id"]))
             reason = "oldest"
         else:
             def priority(c):
@@ -106,9 +116,10 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
                 return (-(c["score"] + rarity + diversity + kind_bonus - .5 * selected_hints[hint]
                           - .75 * selected_tasks[c["task"]]),
                         c["created"], c["id"])
-            chosen = min(candidates, key=priority)
+            chosen = min(eligible, key=priority)
             reason = "priority"
         candidates.remove(chosen)
+        selected_groups.add(chosen["group"])
         selected_languages[chosen["language"]] += 1
         selected_kinds[chosen["kind"]] += 1
         selected_tasks[chosen["task"]] += 1

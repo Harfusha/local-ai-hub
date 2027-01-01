@@ -13,6 +13,19 @@ def row(key, created, **sample):
             "created_at": created, "sample": sample}
 
 
+def test_selection_limits_correlated_groups_without_exposing_identity():
+    rows = [row("a", 1), row("b", 2, result={"status": "error"}), row("c", 3)]
+    rows[0]["group_id"] = rows[1]["group_id"] = "private-project"
+    rows[2]["group_id"] = "other-project"
+    selected = select_teacher_candidates(rows, limit=3, now=10)
+    assert [item["queue_id"] for item in selected] == ["a" * 32, "c" * 32]
+    assert "private-project" not in repr(selected)
+    assert select_teacher_candidates(list(reversed(rows)), limit=3, now=10) == selected
+    rows[2]["group_id"] = []
+    with pytest.raises(ValueError, match="group identity"):
+        select_teacher_candidates(rows, limit=3, now=10)
+
+
 def test_selection_reserves_oldest_and_prioritizes_observed_errors():
     rows = [row("a", 1, language="en"),
             row("b", 2, language="en", result={"suggestion": "common"}),
@@ -98,6 +111,27 @@ def test_mixed_batch_balances_roles_when_signals_are_equal():
     rows[-1]["task"] = "embedding"
     chosen = select_teacher_candidates(rows, limit=2, now=10)
     assert [item["queue_id"] for item in chosen] == ["a" * 32, "d" * 32]
+
+
+def test_service_passes_stored_group_identity_to_selection(monkeypatch):
+    from local_ai_hub import training_teacher_service
+
+    rows = [row(key, time.time() - 10 + index) for index, key in enumerate("abc")]
+    groups = {"a": "shared", "b": "shared", "c": "independent"}
+    store = SimpleNamespace(
+        list_teacher_queue=lambda *, status, limit, offset: rows[offset:offset + limit],
+        get_record=lambda key, **_: {"sample": {}, "group_id": groups[key]},
+    )
+    app = SimpleNamespace(model_pipeline=store, config={"training_capture": {"teacher": {"enabled": True}}})
+    scheduled = []
+    def schedule(_app, ids):
+        scheduled.extend(ids)
+        return {"success": True, "scheduled_count": len(ids)}
+
+    monkeypatch.setattr(training_teacher_service, "schedule_teacher_queue_batch", schedule)
+    result = schedule_teacher_next_batch(app, limit=3)
+    assert result["scheduled_count"] == 2
+    assert scheduled == ["a" * 32, "c" * 32]
 
 
 def test_role_selection_reaches_later_pages_without_loading_other_samples(monkeypatch):

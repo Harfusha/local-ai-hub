@@ -206,7 +206,7 @@ def schedule_teacher_next_batch(app: Any, *, limit: int = 8, offset: int = 0,
                 continue
             record = store.get_record(job["record_id"], retrieval_authorized=True)
             if record is not None:
-                rows.append({**job, "sample": record["sample"]})
+                rows.append({**job, "sample": record["sample"], "group_id": record.get("group_id")})
             if len(rows) == 128:
                 break
         if len(page) < take:
