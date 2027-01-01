@@ -72,6 +72,45 @@ def test_public_phase_keeps_partial_counts_between_endpoints(registration, monke
     assert ("<0.1%" if done == 1 else ">99.9%") in project["active_detail"]
 
 
+@pytest.mark.parametrize(("phase", "code", "reason"), [
+    ("rag", "gpu_reserved", "GPU admission"),
+    ("serena_optional", "external_index_background_deferred", "background scheduler"),
+])
+@pytest.mark.parametrize("retry_after", [0.0, 1.0])
+def test_wait_after_cooldown_does_not_claim_ongoing_admission_denial(registration, phase, code, reason, retry_after):
+    prep, root = registration
+    prep._set_project(root, status="waiting", phase=phase, paused=False,
+                      last_error="private diagnostic", retry_after=retry_after,
+                      stats_json=json.dumps({"last_error_code": code}))
+    row = prep.status(root=root)["projects"][0]
+    assert row["waiting_reason"] == row["active_detail"]
+    assert row["waiting_reason"].startswith("Waiting for preprocessing slot")
+    assert "last attempt" in row["waiting_reason"] and reason in row["waiting_reason"]
+    assert "private diagnostic" not in repr(row)
+
+
+def test_gpu_cooldown_does_not_claim_residency_or_expose_raw_reason(registration):
+    prep, root = registration
+    prep._set_project(root, status="waiting", phase="rag", paused=False,
+                      last_error="private diagnostic", retry_after=time.time() + 60,
+                      stats_json=json.dumps({"last_error_code": "gpu_reserved"}))
+    row = prep.status(root=root)["projects"][0]
+    assert row["waiting_reason"] == row["active_detail"] == "RAG indexing deferred by GPU admission"
+    assert row["recovery_action"] == "wait_for_retry"
+    assert "private diagnostic" not in repr(row)
+
+
+@pytest.mark.parametrize("available", [False, None])
+def test_explicit_folder_probe_failure_retains_recovery(registration, monkeypatch, available):
+    prep, root = registration
+    monkeypatch.setattr("local_ai_hub.preprocess_status.project_directory_available", lambda _: available)
+    prep._invalidate_status_cache()
+    row = prep.status(root=root)["projects"][0]
+    assert row["status"] == ("missing" if available is False else "unavailable")
+    assert row["recovery_action"] == "restore_project_access"
+    assert "deferred" not in row["active_detail"]
+
+
 def test_completion_does_not_assert_watcher_or_freshness(registration):
     prep, root = registration
     prep._set_project(root, status="complete", phase="complete")

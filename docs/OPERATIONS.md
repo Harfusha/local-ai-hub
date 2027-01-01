@@ -31,8 +31,10 @@ after Serena acquires the operation lock and detects the project language.
 A denied first launch preserves the previous revision and the open session.
 The project keeps its checkpoint and retries after 60 seconds with
 `external_index_background_deferred`. A waiting project reports “Serena
-indexing deferred by background scheduler” until the next attempt. This
-describes the last admission decision. A recovery attempt also requires
+indexing deferred by background scheduler” during the retry delay. This
+describes the last admission decision. After the retry delay expires, a
+project waiting for a slot shows the prior scheduler or GPU admission
+decision as historical. A recovery attempt also requires
 fresh admission. If that retry is denied after a failed attempt, the first
 failure still counts and built-in processing continues. A matching ready revision
 can advance to modules without launching Serena again. Only an explicit
@@ -46,6 +48,11 @@ the authorized registration list. A slow status read can leave this list
 complete while `preprocessing.status_read_complete` is false. Affected rows
 carry `status_read_complete: false` and an unknown status. Use the registration
 count, but treat null queue totals and absent file counts as unknown.
+
+When `filesystem_identity_state` is `deferred`, the live reader skipped a
+folder check. Current overall progress is unknown. Use
+`recorded_overall_progress_pct` for the last recorded pass. Request a
+project page to verify current folder access.
 
 ## Compare project registrations with retained RAG data
 

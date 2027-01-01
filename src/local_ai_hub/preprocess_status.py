@@ -1660,7 +1660,9 @@ def _derive_preprocess_status(
             elif root_available is None:
                 status_str, phase_str = "unavailable", "inventory"
                 phase_index, phase_pct, overall_progress = 1, 0.0, 0.0
-                waiting_reason = active_detail = "Project folder could not be inspected"
+                waiting_reason = active_detail = (
+                    "Project folder check deferred" if light_status else "Project folder could not be inspected"
+                )
                 is_paused_row, is_waiting_row = bool(row["paused"]), False
                 speed_str, eta_str = "idle", "—"
             elif metadata_only is None:
@@ -1709,10 +1711,20 @@ def _derive_preprocess_status(
             # exception or override a more specific root/checkpoint diagnosis.
             if phase_str == "project" and status_str in {"error", "waiting"} and error_code in _PROJECT_FAILURE_DETAILS:
                 waiting_reason = active_detail = _PROJECT_FAILURE_DETAILS[error_code]
-            elif (status_str == "waiting" and not is_paused_row
-                  and phase_str in {"serena", "serena_optional"}
-                  and error_code == "external_index_background_deferred"):
-                waiting_reason = active_detail = "Serena indexing deferred by background scheduler"
+            elif status_str == "waiting" and not is_paused_row:
+                # A due row can lose its slot while retaining the last denial.
+                # Neither the stored error nor this read probes current capacity.
+                cause = None
+                if phase_str in {"serena", "serena_optional"} and error_code == "external_index_background_deferred":
+                    cause = "background scheduler"
+                elif phase_str == "rag" and error_code == "gpu_reserved":
+                    cause = "GPU admission"
+                if cause:
+                    label = "RAG" if phase_str == "rag" else "Serena"
+                    waiting_reason = active_detail = (
+                        f"{label} indexing deferred by {cause}" if retry_after_val > status_sampled_at
+                        else f"Waiting for preprocessing slot (max {project_limit}) · last attempt deferred by {cause}"
+                    )
 
             # Root availability and metadata-only worktree checks can replace
             # the persisted status. Recompute the public lifecycle projection
@@ -1752,8 +1764,9 @@ def _derive_preprocess_status(
                 "status": projected_status, "index_status": status_str, "phase": phase_str,
                 "paused": is_paused_row, "waiting": is_waiting_row or projected_status == "waiting",
                 "error_class": error_class, "error_code": error_code, "error_age_seconds": error_age_seconds,
+                # A skipped folder probe cannot establish an access failure.
                 "recovery_action": _project_recovery_action(
-                    status_str, is_paused_row, error_code, unknown_cards, terminal_cards,
+                    "unknown" if light_status else status_str, is_paused_row, error_code, unknown_cards, terminal_cards,
                     retry_after_val if has_error else 0),
                 "retry_after": retry_after_val if retry_state_valid else None, "waiting_reason": waiting_reason,
                 "retry_in_seconds": _delay_seconds(row["retry_after"], status_sampled_at),
@@ -1766,7 +1779,7 @@ def _derive_preprocess_status(
                 "phase_progress_pct": phase_pct if projected_status == status_str and (
                     status_str == "complete" or (measured is not None and total_files > 0)
                 ) else None,
-                "overall_progress_pct": overall_progress if projected_status == status_str else None,
+                "overall_progress_pct": overall_progress if not light_status and projected_status == status_str else None,
                 **({"index_progress_pct": overall_progress} if projected_status != status_str else {}),
                 "phase_progress_measured": projected_status == status_str and (
                     status_str == "complete" or (measured is not None and total_files > 0)),

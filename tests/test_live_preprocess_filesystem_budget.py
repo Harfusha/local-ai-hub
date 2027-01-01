@@ -42,6 +42,9 @@ def test_live_status_defers_slow_filesystem_identity(tmp_path, monkeypatch):
         assert code == 200 and calls == []
         row = result["projects"][0]
         assert row["filesystem_identity_state"] == "deferred"
+        assert row["recovery_action"] is None
+        assert row["active_detail"] == row["waiting_reason"] == "Project folder check deferred"
+        assert row["overall_progress_pct"] is None
         assert row["recorded_status"] == "running"
         assert row["recorded_phase"] == "modules"
         assert row["recorded_overall_progress_pct"] > 0
