@@ -16,6 +16,16 @@ The JSON result contains aggregate split counts and identities only. Exit code
 read substantial local files. A successful preflight grants no resource
 admission, training, qualification or activation authority.
 
+## Decision shadow benchmark
+
+`python -m tools.model_training.benchmark_decision_shadow --help` compares two
+pinned local CPU artifacts on the same development rows. Supply the manifest,
+baseline and candidate paths with their file SHA-256 values and the role.
+The report includes quality, cold load and prediction time, warm latency,
+process CPU time and process-wide memory observations. Feature extraction is
+included in prediction time. The test split is never predicted, and no active
+artifact or qualification record is changed. Process memory is not model-exclusive.
+
 Preprocessing Qwen training requires the sealed approved pipeline manifest.
 The shared service supplies it automatically. For the direct CLI, pass
 `train --manifest RUN_JSON --approved-manifest APPROVED_JSON`.
