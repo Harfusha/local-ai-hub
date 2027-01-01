@@ -230,6 +230,23 @@ def _provenance(candidate: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _resource_gaps(required: Any, available: Any) -> list[dict[str, Any]]:
+    if not isinstance(required, Mapping):
+        return []
+    actual = available if isinstance(available, Mapping) else {}
+    gaps = []
+    for key, minimum in sorted(required.items()):
+        if not _text(key) or type(minimum) not in (int, float) or not math.isfinite(minimum) or minimum < 0:
+            continue
+        value = actual.get(key)
+        known = type(value) in (int, float) and math.isfinite(value) and value >= 0
+        if not known or value < minimum:
+            gaps.append({"resource": key, "required": minimum, "available": value if known else None,
+                         "shortfall": minimum - value if known else None,
+                         "status": "below_minimum" if known else "unknown"})
+    return gaps
+
+
 def _resource_failures(required: Any, available: Any) -> list[str]:
     if not isinstance(required, Mapping):
         return []
@@ -460,6 +477,7 @@ def build_recipe_discovery_plan(
     qualification_candidates: list[tuple[Mapping[str, Any], list[str]]] = []
     rejected: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
+    resource_gaps_by_id: dict[str, list[dict[str, Any]]] = {}
     for candidate in candidates:
         candidate_id = candidate.get("id")
         malformed = _malformed_candidate_reasons(candidate)
@@ -471,6 +489,7 @@ def build_recipe_discovery_plan(
         seen_ids.add(candidate_id)
         failures = _candidate_failures(candidate, role, features, resources, hardware.get("capabilities"), hardware)
         if failures:
+            resource_gaps_by_id[candidate_id] = _resource_gaps(candidate.get("min_resources"), resources)
             rejected.append({"candidate_id": candidate_id, "reasons": failures})
             # A candidate that meets every reported hard hardware and role
             # requirement still needs a baseline measurement. Keep it out of
@@ -771,13 +790,16 @@ def build_recipe_discovery_plan(
             for candidate, preferred in compatible
         ],
         "rejected_candidates": sorted(rejected, key=lambda item: str(item["candidate_id"])),
-        "nearest_candidates": sorted(
-            rejected,
-            key=lambda item: (
-                len(item["reasons"]) + 10 * ("candidate_not_qualified" in item["reasons"]),
-                str(item["candidate_id"]),
-            ),
-        )[:5],
+        "nearest_candidates": [
+            {**item, "resource_gaps": resource_gaps_by_id.get(item["candidate_id"], [])}
+            for item in sorted(
+                rejected,
+                key=lambda item: (
+                    len(item["reasons"]) + 10 * ("candidate_not_qualified" in item["reasons"]),
+                    str(item["candidate_id"]),
+                ),
+            )[:5]
+        ],
         "baseline": None if chosen is None else {
             "candidate_id": chosen["id"],
             "model_id": chosen["model_id"],

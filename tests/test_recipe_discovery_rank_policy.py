@@ -28,6 +28,22 @@ def plan(measurements, **options):
     )
 
 
+def test_nearest_candidate_reports_resource_shortfalls_and_unknowns():
+    item = {**candidate("large"), "min_resources": {"ram_gib": 16, "vram_gib": 8, "disk_gib": 10}}
+    result = build_recipe_discovery_plan(
+        hardware={"capabilities": {"cpu": True}, "available_resources": {
+            "ram_gib": 12, "vram_gib": None, "disk_gib": 20,
+        }},
+        candidates=[item], role="embedding",
+    )
+    gaps = result["nearest_candidates"][0]["resource_gaps"]
+    assert gaps == [
+        {"resource": "ram_gib", "required": 16, "available": 12, "shortfall": 4, "status": "below_minimum"},
+        {"resource": "vram_gib", "required": 8, "available": None, "shortfall": None, "status": "unknown"},
+    ]
+    assert result["baseline"] is None
+
+
 def test_qualified_vulkan_is_never_selected_or_scheduled():
     cpu = candidate("cpu")
     vulkan = {**candidate("vulkan"), "backend_id": "llama_cpp:rev:Vulkan"}
