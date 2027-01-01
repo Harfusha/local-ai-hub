@@ -410,5 +410,72 @@ class BundleStockAdapterTests(unittest.TestCase):
         self.assertEqual(result["stage_receipt"], fake_receipt)
 
 
+    def test_portable_stock_plan_binds_across_hardware_fingerprints(self) -> None:
+        target_hardware = "1" * 64
+        requirements = {
+            "os": "windows",
+            "architecture": "amd64",
+            "isa_features": ["avx2"],
+            "minimum_logical_cores": 2,
+            "minimum_physical_ram_bytes": 4_000_000_000,
+        }
+        portable_evidence = {
+            "static_capabilities": {
+                "os": "windows",
+                "architecture": "amd64",
+                "cpu_isa_flags": ["avx2", "sse4_2"],
+                "logical_cpu_threads": 8,
+                "installed_physical_ram_bytes": 16_000_000_000,
+            },
+        }
+        payload = {
+            key: value for key, value in self.plan.items()
+            if key not in {"plan_sha256", "install_authorized", "activation_authorized"}
+        }
+        payload.update(
+            target_hardware_fingerprint=target_hardware,
+            qualified_portable_requirements=requirements,
+            portable_hardware_evidence=portable_evidence,
+        )
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        plan = {
+            **payload, "plan_sha256": digest,
+            "install_authorized": False, "activation_authorized": False,
+        }
+
+        result = bind_bundle_preset_to_stock_plan(
+            self.bundle, preset_id=self.preset.preset_id,
+            hardware_fingerprint=target_hardware, current_route=self.route,
+            stock_plan=plan, stock_pack=self.pack,
+        )
+        self.assertEqual(result.preset_id, self.preset.preset_id)
+        self.assertEqual(result.stock_plan_sha256, digest)
+
+        mismatched_payload = {
+            **payload,
+            "portable_hardware_evidence": {
+                "static_capabilities": {
+                    **portable_evidence["static_capabilities"],
+                    "cpu_isa_flags": ["sse4_2"],
+                },
+            },
+        }
+        mismatched_digest = hashlib.sha256(
+            json.dumps(mismatched_payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        mismatched_plan = {
+            **mismatched_payload, "plan_sha256": mismatched_digest,
+            "install_authorized": False, "activation_authorized": False,
+        }
+        with self.assertRaisesRegex(BundleStockBindingError, "bundle_hardware_mismatch"):
+            bind_bundle_preset_to_stock_plan(
+                self.bundle, preset_id=self.preset.preset_id,
+                hardware_fingerprint=target_hardware, current_route=self.route,
+                stock_plan=mismatched_plan, stock_pack=self.pack,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
