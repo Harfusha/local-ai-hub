@@ -208,6 +208,80 @@ def test_structured_schemas_keep_source_spans_and_literal_values():
     assert status["value"]["type"] == ["integer", "null"]
 
 
+
+
+def test_source_span_schema_deduplicates_before_bound_and_keeps_precise_tail():
+    from local_ai_hub.service_bounded_assist import _source_span_candidates
+
+    source = "Status unchanged.\n" * 70 + "ERROR Disk failed."
+    assert _source_span_candidates(source) == ["Status unchanged.", "ERROR Disk failed."]
+    schema = _classification_schema(["INFO", "ERROR"], source)
+    assert schema["anyOf"][0]["properties"]["spans"]["items"]["enum"] == [
+        "Status unchanged.", "ERROR Disk failed.",
+    ]
+    summary = _structured_assist_schema("summarize", source, {})
+    assert summary["anyOf"][0]["properties"]["spans"]["items"]["enum"] == [
+        "Status unchanged.", "ERROR Disk failed.",
+    ]
+
+
+def test_source_span_overflow_covers_all_source_with_bounded_literal_windows():
+    from local_ai_hub.service_bounded_assist import _source_span_candidates
+
+    tail = "ERROR Disk failed."
+    prefix = "\n".join(f"Záznam {i:03d}: běžná kontrola dokončena." for i in range(220))
+    source = (prefix + " " * 8192)[:8192 - len(tail) - 1] + "\n" + tail
+    assert len(source) == 8192
+    spans = _source_span_candidates(source)
+    assert spans == _source_span_candidates(source)
+    assert len(spans) <= 64 and len(set(spans)) == len(spans)
+    assert tail in spans  # retain precise tail witness alongside coverage windows
+    covered = set()
+    for span in spans:
+        assert 1 <= len(span) <= 240 and span in source
+        start = source.find(span)
+        while start >= 0:
+            covered.update(range(start, start + len(span)))
+            start = source.find(span, start + 1)
+    assert all(char.isspace() or index in covered for index, char in enumerate(source))
+
+    # Ordinary short source retains its exact sentence-level choices.
+    assert _source_span_candidates("INFO Ready. ERROR Disk failed.") == [
+        "INFO Ready.", "ERROR Disk failed.",
+    ]
+
+
+def test_long_evidence_schema_and_final_validation_agree_on_exact_tail():
+    from jsonschema.validators import Draft202012Validator
+    from local_ai_hub.service_bounded_assist import _validate_answer
+
+    tail = "ERROR Disk failed."
+    source = "\n".join(f"Routine report {i}." for i in range(90)) + "\n" + tail
+    for kind, answer, labels in (
+        ("classify", {"label": "ERROR", "spans": [tail]}, ["INFO", "ERROR"]),
+        ("summarize", {"summary": tail, "spans": [tail]}, []),
+    ):
+        request = {"task_kind": kind, "purpose": "fixture_check", "text": source, "language": "en"}
+        if labels:
+            request["labels"] = labels
+        service = Fake(output=answer)
+        result = service.assist(request)
+        assert len(service.calls) == 1
+        args, kwargs = service.calls[0]
+        assert json.loads(args[1])["source_text"] == source
+        schema = kwargs["format"]
+        assert Draft202012Validator(schema).is_valid(answer)
+        assert schema["anyOf"][0]["additionalProperties"] is False
+        assert schema["anyOf"][0]["properties"]["spans"]["maxItems"] == 8
+        assert _validate_answer(kind, answer, text=source, labels=labels, fields={}) == answer
+        assert result["success"] is True and result["complete"] is True
+
+        # No relaxation of exact source evidence membership or closed shape.
+        wrong = {**answer, "spans": ["Fabricated literal."]}
+        assert not Draft202012Validator(schema).is_valid(wrong)
+        assert _validate_answer(kind, wrong, text=source, labels=labels, fields={}) is None
+
+
 def test_extraction_requires_null_pair_without_numeric_source_literals():
     text = "The search returned three results. The server measured one computation and zero retries."
     fields = dict.fromkeys(("results", "computations", "retries"), "integer")

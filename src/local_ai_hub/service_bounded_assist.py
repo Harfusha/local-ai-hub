@@ -23,7 +23,7 @@ _ARITHMETIC_STATEMENT = re.compile(
     r"\s*(?P<left>-?\d{1,32})\s*(?P<operator>[+\-−*×x/÷])\s*"
     r"(?P<right>-?\d{1,32})\s*=\s*(?P<answer>-?\d{1,32})\s*[.!?]?\s*"
 )
-BOUNDED_ASSIST_PROMPT_CONTRACT = "bounded-assist-v21"
+BOUNDED_ASSIST_PROMPT_CONTRACT = "bounded-assist-v22"
 _SUMMARY_NUMBER = re.compile(r"[+−-]?\d+(?:[.,]\d+)*(?:[eE][+-]?\d+)?%?")
 _JSON_LITERAL = re.compile(
     r"(?<![\w.])-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?!\w)|(?<!\w)(?:true|false)(?!\w)"
@@ -86,13 +86,41 @@ def _abstention_schema() -> dict[str, Any]:
 
 
 def _source_span_candidates(text: str) -> list[str]:
+    # Deduplicate before applying the grammar bound: repeated early sentences
+    # must not consume the available slots and hide evidence later in the input.
     spans = []
     for match in re.finditer(r"[^.!?\r\n]+[.!?]*|[.!?]+", text):
         part = match.group().strip()
         spans.extend(part[start:start + 240] for start in range(0, len(part), 240))
-        if len(spans) >= 64:
+    spans = list(dict.fromkeys(part for part in spans if part))
+    if len(spans) <= 64:
+        return spans
+
+    # More than 64 distinct precise spans cannot fit a closed enum. Cover the
+    # entire bounded input with overlapping literal windows (maximum 52 for
+    # 8192 characters), then spend spare slots on precise spans across the
+    # input, including its tail. Windows may include surrounding context.
+    windows = []
+    for start in range(0, len(text), 160):
+        window = text[start:start + 240].strip()
+        if window:
+            windows.append(window)
+        if start + 240 >= len(text):
             break
-    return list(dict.fromkeys(part for part in spans[:64] if part))
+    windows = list(dict.fromkeys(windows))
+    slots = 64 - len(windows)
+    if slots < 0:
+        raise ValueError("source exceeds bounded evidence span capacity")
+    seen = set(windows)
+    precise = [span for span in spans if span not in seen]
+    if len(precise) > slots:
+        if slots == 0:
+            precise = []
+        elif slots == 1:
+            precise = precise[-1:]
+        else:
+            precise = [precise[i * (len(precise) - 1) // (slots - 1)] for i in range(slots)]
+    return [*precise, *windows]
 
 
 def _classification_schema(labels: list[str], text: str) -> dict[str, Any]:
