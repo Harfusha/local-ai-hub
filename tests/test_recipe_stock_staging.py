@@ -86,6 +86,53 @@ def test_staging_rechecks_plan_and_records_only_pending_evidence(tmp_path, monke
     assert records == [(tmp_path, "stage", b"stage", "d" * 64)]
 
 
+def test_staging_materializes_trusted_bundle_before_install(tmp_path, monkeypatch):
+    from local_ai_hub import recipe_qualification_signatures as signatures
+
+    source, state = tmp_path / "source", tmp_path / "state"
+    source.mkdir()
+    state.mkdir()
+    canonical = lambda obj: json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    review = {"schema": "hub-nomic-recipe-review/1", "status": "eligible_for_review",
+              "activation_authorized": False, "observation_sha256": ["a" * 64]}
+    import hashlib
+    review["review_sha256"] = hashlib.sha256(canonical(review)).hexdigest()
+    body = {"schema_version": 1, "candidate_id": "fixture", "qualification_status": "qualified",
+            "qualification_review": review, "benchmark_evidence": [{"receipt_sha256": "a" * 64}]}
+    version = hashlib.sha256(canonical(body)).hexdigest()
+    record = {**body, "version": version}
+    signatures.sign_recipe_record(source, record)
+    signature = json.loads((source / "recipe-signing" / "receipts" / (version + ".json")).read_text())
+    bundle = {"schema": "hub-signed-recipe-bundle/1", "record": record, "signature": signature}
+    key = signature["public_key"]
+    monkeypatch.setattr(signatures, "bundled_signed_recipes", lambda **_kw: [bundle])
+    plan = {"profile_id": "fixture", "manifest_sha256": "a" * 64, "plan_sha256": "b" * 64,
+            "qualified_version": version, "actual_capability": {}}
+    monkeypatch.setattr(staging, "plan_local_qualified_stock_installation", lambda *_a, **_kw: {
+        "plan": plan, "hardware_evidence": {}, "hardware_ceiling": {}})
+    monkeypatch.setattr(staging, "compose_portable_stock_pack", lambda _: SimpleNamespace(
+        profile_id="fixture", manifest_sha256="a" * 64, manifest_bytes=b"fixture"))
+    monkeypatch.setattr(staging, "ManagedArtifactStore", lambda path: path)
+    calls = []
+
+    def install(_raw, **_kwargs):
+        assert signatures.verify_recipe_record(state, record, trusted_public_keys=(key,))
+        calls.append(True)
+        return "stage"
+
+    monkeypatch.setattr(staging, "install_managed_stock_pack_from_store", install)
+    monkeypatch.setattr(staging, "serialize_stage_receipt", lambda _: (b"stage", "c" * 64))
+    monkeypatch.setattr(staging, "_record_evidence", lambda *_a: None)
+    args = dict(expected_plan_sha256="b" * 64, artifact_store_root=tmp_path / "store",
+                model_root=tmp_path / "models", runtime_root=tmp_path / "runtime", staging_authorized=True)
+    with pytest.raises(ValueError, match="untrusted"):
+        staging.stage_local_qualified_stock_recipe(state, "embedding", **args, trusted_public_keys=("wrong",))
+    assert not calls
+    assert staging.stage_local_qualified_stock_recipe(state, "embedding", **args,
+                                                      trusted_public_keys=(key,))["status"] == "staged_pending_smoke"
+    assert calls == [True]
+
+
 def test_cli_requires_explicit_staging_authorization(tmp_path):
     request = tmp_path / "request.json"
     request.write_text(json.dumps({"role": "preprocessing", "expected_plan_sha256": "a" * 64,
