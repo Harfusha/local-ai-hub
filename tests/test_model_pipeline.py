@@ -72,6 +72,30 @@ def test_reads_keep_evidence_in_one_snapshot(tmp_path, monkeypatch, operation):
     assert store.get_record(ids[0], retrieval_authorized=True) is None
 
 
+def test_changed_capture_outcome_is_new_unreviewed_evidence(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    sample = {**_sample(1), "result": {"suggestion": "fast"}}
+    original = store.record(sample, capture_authorized=True)
+    store.transition(original["record_id"], "normalized", {"normalizer": "fixture"})
+    store.transition(original["record_id"], "candidate", {"selection": "fixture"})
+    store.transition(original["record_id"], "approved", {
+        "reviewer": "fixture", "reason": "checked", "label": "fast",
+    })
+    corrected = {**sample, "result": {"suggestion": "quality"}, "feedback": {"correction": "quality"}}
+    variant = store.record(corrected, capture_authorized=True)
+    assert variant["record_id"] != original["record_id"]
+    assert variant["variant_of"] == original["record_id"]
+    assert variant["stage"] == "raw" and not variant["duplicate"]
+    repeated = store.record({**corrected, "task_types": ["retrieval"]}, capture_authorized=True)
+    assert repeated["duplicate"] and repeated["record_id"] == variant["record_id"]
+    assert store.get_record(original["record_id"], retrieval_authorized=True)["sample"]["result"] == sample["result"]
+    saved = store.get_record(variant["record_id"], retrieval_authorized=True)
+    assert saved["sample"]["feedback"] == corrected["feedback"]
+    assert saved["events"][0]["variant_of"] == original["record_id"]
+    assert saved["stage"] == "raw"
+    assert store.record(sample, capture_authorized=True)["stage"] == "approved"
+
+
 def test_capture_requires_authorization_and_deduplicates_across_roles(tmp_path):
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
     sample = _sample(1)

@@ -198,7 +198,7 @@ class ModelPipelineStore:
         return _json(sample["input"]), group_id, sorted(tasks)
 
     def record(self, sample: Mapping[str, Any], *, capture_authorized: bool) -> dict[str, Any]:
-        """Insert a raw example or merge a role onto an exact duplicate."""
+        """Merge identical captures; retain changed outcomes as unreviewed variants."""
         if capture_authorized is not True:
             raise PermissionError("explicit authorized local capture is required")
         _, group_id, tasks = self._validate_example(sample)
@@ -214,17 +214,44 @@ class ModelPipelineStore:
         now = time.time()
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT record_id, task_types, stage FROM examples WHERE exact_sha256=?", (digest,)).fetchone()
+            observation = {key: value for key, value in sample.items() if key != "task_types"}
+            base_digest = digest
+            lookup = "SELECT record_id, task_types, stage, sample_json FROM examples WHERE exact_sha256=?"
+            row = db.execute(lookup, (digest,)).fetchone()
+            variant_of = None
             if row:
-                merged = sorted(set(json.loads(row["task_types"])) | set(tasks))
-                db.execute("UPDATE examples SET task_types=?, updated_at=? WHERE record_id=?", (_json(merged), now, row["record_id"]))
-                return {"record_id": row["record_id"], "duplicate": True, "stage": row["stage"]}
+                previous = json.loads(row["sample_json"])
+                previous = {key: value for key, value in previous.items() if key != "task_types"}
+                if _json(previous) != _json(observation):
+                    # The same input can produce a different result or correction.
+                    # Never inherit the original record's approval for that outcome.
+                    variant_of = row["record_id"]
+                    digest = _sha256(_json({"capture_identity": base_digest,
+                                            "observation": observation}).encode("utf-8"))
+                    row = db.execute(lookup, (digest,)).fetchone()
+                    if row:
+                        previous = json.loads(row["sample_json"])
+                        previous = {key: value for key, value in previous.items() if key != "task_types"}
+                        if _json(previous) != _json(observation):
+                            raise ValueError("capture observation identity collision")
+            if row:
+                old_tasks = set(json.loads(row["task_types"]))
+                merged = sorted(old_tasks | set(tasks))
+                if set(merged) != old_tasks:
+                    db.execute("UPDATE examples SET task_types=?, updated_at=? WHERE record_id=?",
+                               (_json(merged), now, row["record_id"]))
+                return {"record_id": row["record_id"], "duplicate": True, "stage": row["stage"],
+                        **({"variant_of": variant_of} if variant_of else {})}
             record_id = digest[:32]
             db.execute("INSERT INTO examples VALUES (?, ?, ?, ?, ?, 'raw', ?, ?)",
                        (record_id, digest, group_id, _json(tasks), encoded, now, now))
+            event = {"event": "captured", "schema_version": 1}
+            if variant_of:
+                event["variant_of"] = variant_of
             db.execute("INSERT INTO example_events(record_id, stage, event_json, created_at) VALUES (?, 'raw', ?, ?)",
-                       (record_id, _json({"event": "captured", "schema_version": 1}), now))
-            return {"record_id": record_id, "duplicate": False, "stage": "raw"}
+                       (record_id, _json(event), now))
+            return {"record_id": record_id, "duplicate": False, "stage": "raw",
+                    **({"variant_of": variant_of} if variant_of else {})}
 
     def transition(self, record_id: str, stage: str, details: Mapping[str, Any] | None = None) -> None:
         if stage not in _STAGE_EDGES:
