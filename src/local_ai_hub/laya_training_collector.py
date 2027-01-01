@@ -18,6 +18,7 @@ import math
 import os
 import queue
 import re
+import sqlite3
 import stat
 import threading
 import time
@@ -26,6 +27,24 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
+
+
+def _persist_shared_embedding(pipeline, sample) -> str:
+    """Retry only SQLite contention. Both writes are idempotent."""
+    record = None
+    for attempt in range(3):
+        try:
+            if record is None:
+                record = pipeline.record(sample, capture_authorized=True)
+            if record["stage"] in {"raw", "normalized"}:
+                pipeline.enqueue_teacher(record["record_id"], "embedding", capture_authorized=True)
+            return "duplicate" if record["duplicate"] else "persisted"
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & 0xff
+            if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or attempt == 2:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+    raise RuntimeError("unreachable capture retry state")
 # This scope is internal to the RAG retrieval call. A root or client-supplied
 # document ID alone is insufficient to write training content.
 _CAPTURE_SCOPE: ContextVar[tuple[str, tuple[str, ...]] | None] = ContextVar("training_capture_verified_code_scope", default=None)
@@ -711,10 +730,7 @@ class LayaTrainingCollector:
             if path is None and "_shared_embedding_sample" in data:
                 try:
                     pipeline = self._retrieval_store.model_pipeline
-                    record = pipeline.record(data["_shared_embedding_sample"], capture_authorized=True)
-                    if record["stage"] in {"raw", "normalized"}:
-                        pipeline.enqueue_teacher(record["record_id"], "embedding", capture_authorized=True)
-                    disposition = "duplicate" if record["duplicate"] else "persisted"
+                    disposition = _persist_shared_embedding(pipeline, data["_shared_embedding_sample"])
                 except Exception:
                     disposition = "dropped"
                 with self._lock:
