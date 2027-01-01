@@ -244,8 +244,22 @@ and type. A change in enumeration order is harmless. Missing, duplicate or
 changed receipts invalidate the stage. The service rechecks the inventory
 after owner cleanup, then compares the verified workspace and standalone
 counts with the finalizer result. An unreadable inventory or expired request
-prevents owner admission. Waiting for the registered route consumes the
-remaining timeout. The whole-index action accepts at most 300 seconds on
+prevents owner admission. Inventory, retained-index checks and route
+queueing share the original timeout.
+
+Before model admission and again after cleanup, the service compares registered
+workspace IDs with the retained index in a short SQLite read transaction.
+`nomic_shadow_retained_roster_mismatch` means a registered workspace has
+no file entry, or a retained table contains rows outside the registered set.
+`nomic_shadow_retained_publication_incomplete` indicates unresolved reads
+or a pending reindex, even for an otherwise empty workspace.
+`nomic_shadow_retained_store_mismatch` means a routed store differs from
+the retained database that the final verifier will read. Reconcile ownership
+and missing checkouts before retrying. Keep unregistered data for review.
+Never use a subset of workspaces to certify the whole index.
+A changed roster after cleanup leaves the stage unverified.
+
+The whole-index action accepts at most 300 seconds on
 CPU or CUDA. Earlier request, execution and parent deadlines still apply.
 Ordinary candidate requests retain their 30-second limit.
 

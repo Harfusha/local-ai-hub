@@ -259,6 +259,50 @@ _INVENTORY_KEY = "nomic_shadow_final_inventory"
 _MAX_OWNER_BYTES = 16_384
 
 
+def retained_roster_issue(entries: list[dict[str, Any]], *, should_stop: Any = None) -> str | None:
+    """Reject impossible full coverage before admission and after owner cleanup.
+
+    Read only workspace identifiers and publication markers. Close each
+    snapshot before returning to the owner. A clear check cannot certify
+    source content, chunk partitions, retrieval quality or activation.
+    """
+    from .rag_index import _decode_workspace_read_uncertainty
+
+    mismatch = "nomic_shadow_retained_roster_mismatch"
+    incomplete = "nomic_shadow_retained_publication_incomplete"
+    groups: dict[int, tuple[Any, set[str]]] = {}
+    seen: set[str] = set()
+    for entry in entries:
+        workspace, store = entry["workspace"], entry["source_store"]
+        if type(workspace) is not str or not workspace or workspace in seen:
+            return mismatch
+        seen.add(workspace)
+        groups.setdefault(id(store), (store, set()))[1].add(workspace)
+    if not groups:
+        return mismatch
+
+    for store, expected in groups.values():
+        with closing(store._connect()) as con:
+            if should_stop is not None:
+                con.set_progress_handler(should_stop, 4096)
+            con.execute("PRAGMA query_only=ON")
+            con.execute("BEGIN")
+            for key, value in con.execute("""
+                    SELECT key,value FROM rag_meta WHERE key GLOB 'workspace_read_uncertainty:*'
+                        OR key GLOB 'workspace_reindex_target:*'"""):
+                if (type(value) is not str or not value or key.startswith("workspace_reindex_target:")
+                        or _decode_workspace_read_uncertainty(value)):
+                    return incomplete
+            # The final verifier requires equality with the populated files
+            # roster. Other tables may be empty but cannot add a workspace.
+            for table in ("files", "project_file_owners", "rag_documents", "rag_original_sources", "chunks"):
+                rows = con.execute(f"SELECT DISTINCT workspace FROM {table} LIMIT ?", (len(expected) + 1,))
+                actual = {row[0] for row in rows}
+                if not actual <= expected or (table == "files" and actual != expected):
+                    return mismatch
+    return None
+
+
 def _terminal_matches_owner(terminal: dict[str, Any], identity: dict[str, Any]) -> bool:
     # CUDA0 is the native startup label. The owner emits the normalized route
     # device in its terminal receipt, just as in the verified embedding space.

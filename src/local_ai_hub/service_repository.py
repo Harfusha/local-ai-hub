@@ -578,6 +578,12 @@ class ServiceRepositoryMixin:
                 return held("nomic_shadow_request_expired")
         except (TypeError, ValueError, OverflowError):
             return held("nomic_shadow_request_expired")
+        route_deadline = time.monotonic() + min(float(wait_timeout), (expiry - now).total_seconds())
+
+        def inventory_stopped() -> bool:
+            return (time.monotonic() >= route_deadline
+                    or (cancel_event is not None and cancel_event.is_set()))
+
         if current_execution_budget() is None:
             return held("nomic_shadow_execution_budget_unavailable")
 
@@ -650,8 +656,16 @@ class ServiceRepositoryMixin:
             route_before = {}
             count = 0
             for row in rows:
+                if inventory_stopped():
+                    return held("nomic_shadow_request_expired" if time.monotonic() >= route_deadline
+                                else "nomic_shadow_cancelled")
                 entry_workspace, root = row["workspace"], row["root"]
                 selected_rag = rag.store_for_workspace(entry_workspace) if isinstance(rag, RAGWorkspaceRouter) else rag
+                # The closed whole-index verifier compares against the
+                # retained legacy database. A routed structural store is a
+                # different source and cannot stand in for that snapshot.
+                if isinstance(rag, RAGWorkspaceRouter) and selected_rag is not rag.legacy_store:
+                    return held("nomic_shadow_retained_store_mismatch")
                 if selected_rag.workspace_id(root) != entry_workspace:
                     return held("nomic_shadow_workspace_root_mismatch")
                 selected_rag.require_workspace_root(workspace=entry_workspace, root=root)
@@ -668,15 +682,22 @@ class ServiceRepositoryMixin:
                                           "source_receipts": inventory["receipts"]})
                 if isinstance(rag, RAGWorkspaceRouter):
                     route_before[entry_workspace] = rag.route_profile(entry_workspace)
+            from .nomic_shadow_finalizer import retained_roster_issue
+
+            issue = retained_roster_issue(workspace_entries, should_stop=inventory_stopped)
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError, sqlite3.Error):
-            return held("nomic_shadow_source_inventory_unknown")
+            issue = "nomic_shadow_source_inventory_unknown"
+        if inventory_stopped():
+            return held("nomic_shadow_request_expired" if time.monotonic() >= route_deadline
+                        else "nomic_shadow_cancelled")
+        if issue:
+            return held(issue)
 
         from .nomic_candidate_execution import run_nomic_shadow_index_candidate
         from .nomic_shadow_producer import produce_nomic_shadow_final_index_set
-        timeout = min(float(wait_timeout), (expiry - datetime.now(timezone.utc)).total_seconds())
+        timeout = min(route_deadline - time.monotonic(), (expiry - datetime.now(timezone.utc)).total_seconds())
         if timeout <= 0:
             return held("nomic_shadow_request_expired")
-        route_deadline = time.monotonic() + timeout
 
         def run_candidate(shutdown: threading.Event) -> dict[str, Any]:
             if not still_registered() or build_inputs() != original_inputs:
@@ -748,6 +769,16 @@ class ServiceRepositoryMixin:
                         return stale_candidate("nomic_shadow_source_inventory_changed", result)
                 except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError, sqlite3.Error):
                     return stale_candidate("nomic_shadow_source_inventory_unknown", result)
+            try:
+                issue = retained_roster_issue(workspace_entries, should_stop=inventory_stopped)
+            except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError, sqlite3.Error):
+                issue = "nomic_shadow_source_inventory_unknown"
+            if cancel_event is not None and cancel_event.is_set():
+                return cancelled_after_dispatch(result)
+            if time.monotonic() >= route_deadline:
+                return stale_candidate("nomic_shadow_request_expired", result)
+            if issue:
+                return stale_candidate(issue, result)
             if (result.get("standalone_inventory_verified") is not True
                     or type(result.get("workspace_count")) is not int
                     or result["workspace_count"] != len(workspace_entries)

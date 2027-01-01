@@ -252,6 +252,27 @@ class ShadowServiceTests(unittest.TestCase):
         def __init__(self, inventory, workspace_roots=None):
             self.inventory = inventory
             self.workspace_roots = workspace_roots or {WORKSPACE: "C:/project"}
+            self.extra_roster_rows = []
+            self.reindex_targets = {}
+
+        def _connect(self):
+            import sqlite3
+
+            con = sqlite3.connect(":memory:")
+            con.row_factory = sqlite3.Row
+            con.execute("CREATE TABLE rag_meta (key TEXT, value TEXT)")
+            for table in ("files", "chunks", "rag_documents", "project_file_owners", "rag_original_sources"):
+                con.execute(f"CREATE TABLE {table} (workspace TEXT)")
+            con.executemany("INSERT INTO files VALUES (?)", ((ws,) for ws in self.workspace_roots))
+            for table, workspace in self.extra_roster_rows:
+                if table not in ("files", "chunks", "rag_documents", "project_file_owners", "rag_original_sources"):
+                    raise ValueError("invalid fixture table")
+                con.execute(f"INSERT INTO {table} VALUES (?)", (workspace,))
+            con.executemany("INSERT INTO rag_meta VALUES (?, ?)",
+                            ((f"workspace_reindex_target:{ws}", value)
+                             for ws, value in self.reindex_targets.items()))
+            con.commit()
+            return con
 
         def workspace_id(self, root):
             return next((workspace for workspace, registered_root in self.workspace_roots.items()
@@ -409,6 +430,87 @@ class ShadowServiceTests(unittest.TestCase):
         service._run_embedding_route.assert_not_called()
         self.assertEqual(result["error_code"], "nomic_shadow_source_inventory_unknown")
         self.assertTrue(result["operation_not_started"])
+
+    def test_retained_global_roster_rejects_unregistered_rows_before_owner(self):
+        for table in ("files", "chunks", "rag_documents", "project_file_owners", "rag_original_sources"):
+            with self.subTest(table=table):
+                service = self._service({"status": "verified", "count": 0, "receipts": []})
+                service.rag.extra_roster_rows.append((table, "private-unregistered"))
+                service._run_embedding_route = Mock(return_value={})
+                result = self._call(service)
+                service._run_embedding_route.assert_not_called()
+                self.assertEqual(result["error_code"], "nomic_shadow_retained_roster_mismatch")
+                self.assertTrue(result["operation_not_started"])
+                self.assertNotIn("private-unregistered", repr(result))
+
+    def test_retained_read_failure_never_admits_or_leaks_paths(self):
+        import sqlite3
+
+        service = self._service({"status": "verified", "count": 0, "receipts": []})
+        service._run_embedding_route = Mock()
+        service.rag._connect = Mock(side_effect=sqlite3.OperationalError("private/retained.db locked"))
+        result = self._call(service)
+        service._run_embedding_route.assert_not_called()
+        self.assertEqual(result["error_code"], "nomic_shadow_source_inventory_unknown")
+        self.assertTrue(result["operation_not_started"])
+        self.assertNotIn("private", repr(result))
+
+    def test_structural_target_cannot_replace_the_retained_database(self):
+        from local_ai_hub.rag_workspace_router import RAGWorkspaceRouter
+
+        service = self._service({"status": "verified", "count": 0, "receipts": []})
+        service.rag.config = service.config
+        service.rag = RAGWorkspaceRouter(service.rag)
+        service.rag.store_for_workspace = Mock(return_value=self._Store({}))
+        service._run_embedding_route = Mock()
+        result = self._call(service)
+        service._run_embedding_route.assert_not_called()
+        self.assertEqual(result["error_code"], "nomic_shadow_retained_store_mismatch")
+
+    def test_retained_inventory_consumes_existing_owner_timeout(self):
+        service = self._service({"status": "verified", "count": 0, "receipts": []})
+        service._run_embedding_route = Mock()
+        connect = service.rag._connect
+        clock = SimpleNamespace(now=100.0)
+        clock.monotonic = lambda: clock.now
+
+        def late_connect():
+            clock.now += 13.0
+            return connect()
+
+        service.rag._connect = late_connect
+        with patch.object(service_repository, "time", clock):
+            result = self._call(service)
+        service._run_embedding_route.assert_not_called()
+        self.assertEqual(result["error_code"], "nomic_shadow_request_expired")
+        self.assertTrue(result["operation_not_started"])
+
+    def test_retained_incomplete_empty_workspace_holds_before_owner(self):
+        service = self._service({"status": "verified", "count": 0, "receipts": []})
+        service.rag.reindex_targets[WORKSPACE] = "a" * 64
+        service._run_embedding_route = Mock(return_value={})
+        result = self._call(service)
+        service._run_embedding_route.assert_not_called()
+        self.assertEqual(result["error_code"], "nomic_shadow_retained_publication_incomplete")
+        self.assertTrue(result["operation_not_started"])
+
+    def test_retained_roster_change_after_cleanup_keeps_safe_candidate_binding(self):
+        service = self._service({"status": "verified", "count": 0, "receipts": []})
+
+        def runner(*args, **kwargs):
+            service.rag.extra_roster_rows.append(("chunks", "private-unregistered"))
+            return {"success": True, "candidate_only": True, "production_authorized": False,
+                    "activation_allowed": False, "full_coverage_verified": False,
+                    "owner_receipt_verified": True, "standalone_inventory_verified": True,
+                    "workspace_count": 1, "standalone_receipt_count": 0,
+                    "index_path": "private-stage.sqlite3", "artifact_binding": {"artifact_sha256": "a" * 64}}
+
+        with patch.object(nomic_candidate_execution, "run_nomic_shadow_index_candidate", runner):
+            result = self._call(service)
+        self.assertFalse(result["success"])
+        self.assertTrue(result["stale_candidate_retained"])
+        self.assertEqual(result["artifact_binding"]["artifact_sha256"], "a" * 64)
+        self.assertNotIn("private-unregistered", repr(result))
 
     def test_authorization_expiring_during_inventory_never_dispatches(self):
         now = datetime.now(timezone.utc)
