@@ -183,9 +183,13 @@ class _DisconnectCancellation:
                     # cancellation or disconnect and always run local cleanup.
                     logging.getLogger(__name__).warning("MCP cancellation notification failed", exc_info=True)
 
-            task = asyncio.create_task(self.app(scope, replay, send))
-            disconnected = asyncio.create_task(receive())
+            # ASGI callables return Awaitable, which may be a Future rather than
+            # a coroutine. ensure_future accepts both forms.
+            task = None
+            disconnected = None
             try:
+                task = asyncio.ensure_future(self.app(scope, replay, send))
+                disconnected = asyncio.ensure_future(receive())
                 done, _ = await asyncio.wait((task, disconnected), return_when=asyncio.FIRST_COMPLETED)
                 if task in done:
                     await task
@@ -195,14 +199,17 @@ class _DisconnectCancellation:
                     return
                 await notify_cancel("HTTP client disconnected")
             except asyncio.CancelledError:
-                if not task.done():
+                if task is not None and not task.done():
                     await notify_cancel("HTTP request cancelled")
                 raise
             finally:
-                disconnected.cancel()
-                if not task.done():
+                if disconnected is not None:
+                    disconnected.cancel()
+                if task is not None and not task.done():
                     task.cancel()
-                await asyncio.gather(task, disconnected, return_exceptions=True)
+                pending = [future for future in (task, disconnected) if future is not None]
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
         finally:
             if active_key is not None:
                 self._active_requests.discard(active_key)

@@ -12,6 +12,38 @@ from mcp.server.fastmcp import FastMCP
 from local_ai_hub.mcp_http import _DisconnectCancellation, create_app
 
 
+def test_disconnect_guard_accepts_asgi_futures():
+    async def run():
+        loop = asyncio.get_running_loop()
+        body = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call"}).encode()
+        response = loop.create_future()
+        response.set_result(None)
+        request = loop.create_future()
+        request.set_result({"type": "http.request", "body": body, "more_body": False})
+        disconnected = loop.create_future()
+        def receive():
+            nonlocal request
+            if request is not None:
+                current, request = request, None
+                return current
+            return disconnected
+
+        def sdk(scope, receive, send):
+            return response
+
+        async def send(_message):
+            pass
+
+        scope = {"type": "http", "method": "POST", "path": "/mcp",
+                 "headers": [(b"mcp-session-id", b"fixture")]}
+        guard = _DisconnectCancellation(sdk)
+        await asyncio.wait_for(guard(scope, receive, send), 1)
+        assert not guard._active_requests
+        assert disconnected.cancelled()
+
+    asyncio.run(run())
+
+
 def test_excessively_nested_json_is_rejected_without_dispatch():
     async def run():
         async def sdk(scope, receive, send):
