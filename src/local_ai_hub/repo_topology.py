@@ -10,6 +10,19 @@ from pathlib import Path
 from typing import Any, Callable
 
 
+def python_import_base(source_module: str, package_file: bool, module: str | None, level: int) -> str | None:
+    """Resolve the base name of an AST import in its known package; invalid levels are unresolved."""
+    package_parts = source_module.split(".")[:-1]
+    if package_file:
+        package_parts = source_module.split(".")
+    if level > len(package_parts):
+        return None
+    prefix = package_parts[: len(package_parts) - level + 1] if level else []
+    if module:
+        prefix.extend(module.split("."))
+    return ".".join(prefix)
+
+
 def repo_topology(
     root: str,
     *,
@@ -244,17 +257,13 @@ def repo_topology(
             if isinstance(node, ast.Import):
                 imports = [(alias.name, node.lineno, False) for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
-                package_parts = source_module.split(".")[:-1]
-                if Path(rel).name == "__init__.py":
-                    package_parts = source_module.split(".")
-                if node.level > len(package_parts):
+                base_module = python_import_base(
+                    source_module, Path(rel).name == "__init__.py", node.module, node.level,
+                )
+                if base_module is None:
                     # An invalid relative level cannot become a root import.
                     imports = [("." * node.level + (node.module or ""), node.lineno, True)]
                 else:
-                    prefix = package_parts[: len(package_parts) - node.level + 1] if node.level else []
-                    if node.module:
-                        prefix.extend(node.module.split("."))
-                    base_module = ".".join(prefix)
                     base_matches = module_paths.get(base_module, [])
                     modules = [base_module] if base_matches else []
                     base_is_package = not base_matches or all(

@@ -10,8 +10,8 @@ from __future__ import annotations
 import logging
 import sqlite3
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Sequence
+from pathlib import Path, PurePosixPath
+from typing import Callable, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,72 @@ class NeighborSummary:
     epistemic_class: str = "unknown"
 
 
+def _relative_neighbor_paths(
+    path: str,
+    source_text: str,
+    resolve: Callable[[str], tuple[str, bool] | None],
+    limit: int,
+) -> list[str]:
+    """Only explicit, statically resolvable relative imports in the supplied source."""
+    import ast
+    from pathlib import PurePosixPath
+    from .repo_topology import python_import_base
+
+    parts = list(PurePosixPath(path).parts)
+    if not parts or PurePosixPath(path).suffix.lower() != ".py":
+        return []
+    if parts[0] == "src":
+        parts = parts[1:]
+    elif len(parts) > 3 and parts[0] == "packages" and parts[2] == "src":
+        parts = parts[3:]
+    if not parts:
+        return []
+    parts[-1] = PurePosixPath(parts[-1]).stem
+    package_file = parts[-1] == "__init__"
+    if package_file:
+        parts.pop()
+    if not parts or any(not part.isidentifier() for part in parts):
+        return []
+    try:
+        tree = ast.parse(source_text)
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+    source_module = ".".join(parts)
+    found: list[str] = []
+    attempted: dict[str, tuple[str, bool] | None] = {}
+
+    def resolve_once(module: str) -> tuple[str, bool] | None:
+        if module not in attempted:
+            if len(attempted) >= 32:
+                return None
+            attempted[module] = resolve(module)
+        return attempted[module]
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom) or node.level == 0:
+            continue
+        base = python_import_base(source_module, package_file, node.module, node.level)
+        if not base:
+            continue
+        resolved = resolve_once(base)
+        if resolved is None:
+            continue
+        candidates = [resolved[0]]
+        if resolved[1]:
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                child = resolve_once(f"{base}.{alias.name}")
+                if child is not None:
+                    candidates.append(child[0])
+        for candidate in candidates:
+            if candidate != path and candidate not in found:
+                found.append(candidate)
+                if len(found) >= limit:
+                    return found
+    return found
+
+
 def find_file_neighbors(
     db_con: sqlite3.Connection,
     root: str,
@@ -35,6 +101,7 @@ def find_file_neighbors(
     *,
     facts_con: sqlite3.Connection | None = None,
     expected_content_hash: str = "",
+    complete_source: str | None = None,
 ) -> list[NeighborSummary]:
     """Retrieve distinct neighboring facts and matching card hints.
 
@@ -62,10 +129,52 @@ def find_file_neighbors(
         return bool(digest and row and row[0] == digest and row[1] == 0)
 
     try:
-        if facts_con is not None and (
-            not expected_content_hash or indexed_hash(norm_path) != expected_content_hash
-        ):
-            return []
+        if facts_con is not None:
+            if (limit < 1 or not complete_source or not expected_content_hash
+                    or indexed_hash(norm_path) != expected_content_hash):
+                return []
+            # The old deterministic import facts omit relative levels. Do not
+            # guess absolute or reverse module relations from their bare stems.
+            parts = PurePosixPath(norm_path).parts
+            prefix = ("src/" if parts and parts[0] == "src" else
+                      "/".join(parts[:3]) + "/" if len(parts) > 3 and parts[0] == "packages" and parts[2] == "src"
+                      else "")
+
+            def resolve(module: str) -> tuple[str, bool] | None:
+                stem = prefix + module.replace(".", "/")
+                candidates = (stem + ".py", stem + "/__init__.py")
+                present = [path for path in candidates if indexed_hash(path) or db_con.execute(
+                    "SELECT 1 FROM file_refs WHERE root=? AND path=?", (root, path),
+                ).fetchone()]
+                if len(present) != 1 or not matching_ref(present[0]):
+                    return None
+                return present[0], present[0].endswith("/__init__.py")
+
+            import json
+            for path in _relative_neighbor_paths(norm_path, complete_source, resolve, limit):
+                purpose = "Indexed relative import"
+                syms: tuple[str, ...] = ()
+                epistemic_class = "deterministic_fact"
+                card_rows = db_con.execute(
+                    "SELECT c.card_json,f.path,f.content_hash,c.card_key,c.model FROM content_cards c "
+                    "JOIN file_refs f ON c.card_key=f.card_key WHERE f.root=? AND f.path=? LIMIT 2",
+                    (root, path),
+                ).fetchall()
+                if len(card_rows) == 1 and path_file_card_identity_matches(
+                    str(card_rows[0][3]), str(card_rows[0][2]), str(card_rows[0][4]), root, path,
+                ):
+                    try:
+                        card = json.loads(card_rows[0][0])
+                        if isinstance(card, dict):
+                            purpose = str(card.get("purpose", purpose))
+                            symbols = card.get("symbols")
+                            if isinstance(symbols, list):
+                                syms = tuple(symbol for symbol in symbols[:5] if isinstance(symbol, str))
+                            epistemic_class = str(card.get("epistemic_class") or "unknown")
+                    except (TypeError, ValueError):
+                        pass
+                neighbors.append(NeighborSummary(path, "imports", purpose[:200], syms, epistemic_class))
+            return neighbors
         # 1. Files imported by this exact indexed target. Distinct values,
         # in first-observed order, occupy the bounded neighborhood slots.
         imported_rows = fact_db.execute(

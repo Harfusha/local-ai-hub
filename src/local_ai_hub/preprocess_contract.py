@@ -28,7 +28,7 @@ FILE_CARD_SYSTEM = (
 )
 
 # Optional compact model contract; canonical persisted cards remain unchanged.
-COMPACT_FILE_CARD_PROMPT_VERSION = "file-card-compact-v2"
+COMPACT_FILE_CARD_PROMPT_VERSION = "file-card-compact-v3"
 COMPACT_FILE_CARD_OUTPUT_SCHEMA_ID = "preprocess.file-card.compact.v1"
 COMPACT_FILE_CARD_SYSTEM = (
     "Summarize what CURRENT SOURCE actually does, not its name or signature. "

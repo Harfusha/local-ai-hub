@@ -2488,9 +2488,46 @@ class PreprocessCardsMixin(PreprocessState):
 
             item_model = background_model
 
+            neighborhood_section = ""
+            try:
+                from .preprocess_context import find_file_neighbors, format_neighborhood_prompt_section
+                # Only a complete current Python slice can establish relative
+                # import syntax. Never infer callers from truncated or bare
+                # indexed module names.
+                if (self.deterministic is not None
+                        and services_module.Path(str(item["path"])).suffix.lower() == ".py"):
+                    current_lines = _compact_source_lines(file_text)
+                    line_cap = int(self.cfg.get("file_card_max_lines", 900))
+                    if _compact_slice_is_complete(slice_result, current_lines, line_cap):
+                        complete_source = "\n".join(current_lines.values())
+                        if re.search(r"\bfrom\s+\.", complete_source):
+                            deadline = services_module.time.monotonic() + 1.0
+                            with services_module.closing(services_module.connect_sqlite(
+                                self.deterministic.db_path,
+                                timeout_seconds=min(1.0, self._sqlite_busy_seconds),
+                                read_only=True, wal=False,
+                            )) as facts_con:
+                                facts_con.set_progress_handler(
+                                    lambda: int(services_module.time.monotonic() >= deadline), 1000,
+                                )
+                                facts_con.execute("BEGIN")
+                                with self._db_lock, services_module.closing(self._read_connection(deadline=deadline)) as con:
+                                    neighbors = find_file_neighbors(
+                                        con, root, str(item["path"]), facts_con=facts_con,
+                                        expected_content_hash=source_hash, complete_source=complete_source,
+                                    )
+                                    for count in range(len(neighbors), 0, -1):
+                                        section = format_neighborhood_prompt_section(neighbors[:count])
+                                        if len(section) <= 800:
+                                            neighborhood_section = section + "\n\n"
+                                            break
+            except Exception as exc:
+                services_module.logger.debug("Neighborhood resolution failed for %s: %s", item["path"], exc)
+
             if compact:
                 # The parser baseline remains authoritative at the host; do not
-                # spend model tokens reproducing it. Preserve numbered source.
+                # spend model tokens reproducing it. Keep the numbered source
+                # prompt exact; any neighborhood hint is separate optional data.
                 prompt_text = f"FILE: {item['path']}\n\nCURRENT SOURCE (authority):\n{file_text}"
             else:
                 from .preprocess_context import bounded_file_card_hint, complete_minor_source_diff
@@ -2523,30 +2560,6 @@ class PreprocessCardsMixin(PreprocessState):
                                 if diff_section is not None:
                                     old_card_text = bounded_file_card_hint(str(prev["card_json"]), 800)
 
-                neighborhood_section = ""
-                try:
-                    from .preprocess_context import find_file_neighbors, format_neighborhood_prompt_section
-                    if self.deterministic is not None:
-                        deadline = services_module.time.monotonic() + 1.0
-                        with services_module.closing(services_module.connect_sqlite(
-                            self.deterministic.db_path,
-                            timeout_seconds=min(1.0, self._sqlite_busy_seconds),
-                            read_only=True, wal=False,
-                        )) as facts_con:
-                            facts_con.set_progress_handler(
-                                lambda: int(services_module.time.monotonic() >= deadline), 1000,
-                            )
-                            facts_con.execute("BEGIN")
-                            with self._db_lock, services_module.closing(self._read_connection(deadline=deadline)) as con:
-                                neighbors = find_file_neighbors(
-                                    con, root, str(item["path"]), facts_con=facts_con,
-                                    expected_content_hash=source_hash,
-                                )
-                                if neighbors:
-                                    neighborhood_section = format_neighborhood_prompt_section(neighbors) + "\n\n"
-                except Exception as exc:
-                    services_module.logger.debug("Neighborhood resolution failed for %s: %s", item["path"], exc)
-
                 if old_card_text and old_card_text != "none" and diff_section is not None:
                     prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}PREVIOUS SUMMARY:\n{old_card_text}\n\nDIFF (<15% lines changed):\n{diff_section}\n\nCURRENT SOURCE (authority):\n{file_text}"
                 else:
@@ -2566,6 +2579,7 @@ class PreprocessCardsMixin(PreprocessState):
                 # contain strings resembling prompt delimiters.
                 "_file_card_path": str(item["path"]),
                 "_file_card_source": file_text,
+                **({"_file_card_neighborhood_hint": neighborhood_section.rstrip()} if compact and neighborhood_section else {}),
                 "model": item_model,
                 "system": COMPACT_FILE_CARD_SYSTEM if compact else FILE_CARD_SYSTEM,
                 "schema": (compact_file_card_schema(services_module.CARD_SCHEMA["properties"]["process_flow"])

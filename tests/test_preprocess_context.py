@@ -155,82 +155,72 @@ def _split_neighborhood_fixture():
     """)
     parser = object.__new__(DeterministicIndexMixin)
     sources = {
-        "src/main.py": "from storage import A\nfrom storage import B\nfrom storage import C\n"
-                       "from . import sibling\nimport config\nimport contracts\nimport main",
-        "src/caller_a.py": "from main import A\nfrom main import B\nfrom main import C",
-        "src/caller_b.py": "from main import D",
-        "src/caller_c.py": "from main import E",
+        "src/alpha/use.py": "from .storage import A\nfrom .storage import B\n"
+                           "from .config import Config\nfrom beta.storage import C\n"
+                           "from ..outer import O",
+        "src/alpha/storage.py": "A = 1\nB = 2",
+        "src/alpha/config.py": "Config = 1",
+        "src/beta/storage.py": "C = 1",
+        "src/outer.py": "O = 1",
     }
     hashes = {}
     for path, text in sources.items():
         digest = hashlib.sha256(text.encode()).hexdigest()
         hashes[path] = digest
         facts.execute("INSERT INTO files VALUES('root', ?, ?)", (path, digest))
-        cards.execute("INSERT INTO file_refs VALUES('root', ?, ?, NULL, 0)", (path, digest))
+        data = {"purpose": f"{path} summary", "symbols": ["load"], "epistemic_class": "llm_draft"}
+        cards.execute("INSERT INTO content_cards VALUES(?, ?, 'model', ?)",
+                      (path, digest, json.dumps(data)))
+        cards.execute("INSERT INTO file_refs VALUES('root', ?, ?, ?, 0)", (path, digest, path))
         rows = parser._extract_python_ast(text)
         facts.executemany("INSERT INTO facts VALUES('root', ?, ?, ?, ?)",
                           [(path, row["kind"], row["value"], row["line"]) for row in rows])
-    facts.execute("INSERT INTO facts VALUES('other', 'src/main.py', 'import', 'foreign', 1)")
-    for name in ("storage", "config", "contracts"):
-        path = f"src/{name}.py"
-        digest = hashlib.sha256(name.encode()).hexdigest()
-        data = {"purpose": f"{name} summary", "symbols": [name],
-                "epistemic_class": "llm_draft"}
-        cards.execute("INSERT INTO content_cards VALUES(?, ?, 'model', ?)",
-                      (name, digest, json.dumps(data)))
-        cards.execute("INSERT INTO file_refs VALUES('root', ?, ?, ?, 0)", (path, digest, name))
-        facts.execute("INSERT INTO files VALUES('root', ?, ?)", (path, digest))
-    return cards, facts, hashes["src/main.py"]
+    return cards, facts, hashes, sources
 
 
-def test_split_neighborhood_uses_distinct_indexed_imports_and_callers():
+def test_split_neighborhood_uses_only_exact_relative_current_neighbors():
     from contextlib import closing
 
-    cards, facts, digest = _split_neighborhood_fixture()
+    cards, facts, hashes, sources = _split_neighborhood_fixture()
     with closing(cards), closing(facts):
-        assert find_file_neighbors(cards, "root", "src/main.py") == []
-        neighbors = find_file_neighbors(cards, "root", "src/main.py",
-                                        facts_con=facts, expected_content_hash=digest)
-        assert [row.rel_path for row in neighbors] == [
-            "storage", "config", "contracts", "src/caller_a.py", "src/caller_b.py", "src/caller_c.py",
-        ]
+        path = "src/alpha/use.py"
+        neighbors = find_file_neighbors(cards, "root", path, facts_con=facts,
+                                        expected_content_hash=hashes[path], complete_source=sources[path])
+        assert [row.rel_path for row in neighbors] == ["src/alpha/storage.py", "src/alpha/config.py"]
+        assert all(row.relation == "imports" for row in neighbors)
         section = format_neighborhood_prompt_section(neighbors)
-        assert section.count("Imports 'storage'") == 1
-        assert section.count("caller_a.py") == 1
-        assert "foreign" not in section and "Imports ''" not in section
-        assert "storage summary (exports: storage) [epistemic_class=llm_draft]" in section
+        assert section.count("Imports 'src/alpha/storage.py'") == 1
+        assert "src/beta/storage.py" not in section and "src/outer.py" not in section
+        assert "summary (exports: load) [epistemic_class=llm_draft]" in section
+        wrong = "src/beta/storage.py"
+        assert find_file_neighbors(cards, "root", wrong, facts_con=facts,
+                                   expected_content_hash=hashes[wrong], complete_source=sources[wrong]) == []
 
 
-def test_split_neighborhood_omits_stale_target_caller_and_card():
+def test_split_neighborhood_omits_stale_target_or_card_and_partial_source():
     from contextlib import closing
 
-    cards, facts, digest = _split_neighborhood_fixture()
+    cards, facts, hashes, sources = _split_neighborhood_fixture()
     with closing(cards), closing(facts):
-        assert find_file_neighbors(cards, "root", "src/main.py",
-                                   facts_con=facts, expected_content_hash="wrong") == []
-        assert find_file_neighbors(cards, "root", "src/main.py", facts_con=facts) == []
-        cards.execute("UPDATE file_refs SET content_hash='changed' WHERE root='root' AND path='src/caller_a.py'")
-        cards.execute("UPDATE file_refs SET needs_hash=1 WHERE root='root' AND path='src/config.py'")
-        neighbors = find_file_neighbors(cards, "root", "src/main.py",
-                                        facts_con=facts, expected_content_hash=digest)
-        assert [row.rel_path for row in neighbors] == [
-            "storage", "config", "contracts", "src/caller_b.py", "src/caller_c.py",
-        ]
-        config = next(row for row in neighbors if row.rel_path == "config")
-        assert config.purpose == "Module config" and config.key_symbols == ()
+        path = "src/alpha/use.py"
+        assert find_file_neighbors(cards, "root", path, facts_con=facts,
+                                   expected_content_hash="wrong", complete_source=sources[path]) == []
+        assert find_file_neighbors(cards, "root", path, facts_con=facts,
+                                   expected_content_hash=hashes[path]) == []
+        cards.execute("UPDATE file_refs SET needs_hash=1 WHERE root='root' AND path='src/alpha/config.py'")
+        neighbors = find_file_neighbors(cards, "root", path, facts_con=facts,
+                                        expected_content_hash=hashes[path], complete_source=sources[path])
+        assert [row.rel_path for row in neighbors] == ["src/alpha/storage.py"]
 
 
-def test_split_neighborhood_does_not_choose_ambiguous_stem_card():
+def test_split_neighborhood_omits_ambiguous_file_and_package():
     from contextlib import closing
 
-    cards, facts, digest = _split_neighborhood_fixture()
+    cards, facts, hashes, sources = _split_neighborhood_fixture()
     with closing(cards), closing(facts):
-        cards.execute("INSERT INTO content_cards VALUES('other-storage', 'other-digest', 'model', ?)",
-                      (json.dumps({"purpose": "unrelated storage summary", "epistemic_class": "llm_draft"}),))
-        cards.execute("INSERT INTO file_refs VALUES('root', 'pkg/storage.py', 'other-digest', 'other-storage', 0)")
-        facts.execute("INSERT INTO files VALUES('root', 'pkg/storage.py', 'other-digest')")
-        neighbors = find_file_neighbors(cards, "root", "src/main.py",
-                                        facts_con=facts, expected_content_hash=digest)
-        storage = next(row for row in neighbors if row.rel_path == "storage")
-        assert storage.purpose == "Module storage" and storage.key_symbols == ()
-        assert "storage summary" not in format_neighborhood_prompt_section(neighbors)
+        cards.execute("INSERT INTO file_refs VALUES('root', 'src/alpha/storage/__init__.py', 'other-digest', NULL, 0)")
+        facts.execute("INSERT INTO files VALUES('root', 'src/alpha/storage/__init__.py', 'other-digest')")
+        path = "src/alpha/use.py"
+        neighbors = find_file_neighbors(cards, "root", path, facts_con=facts,
+                                        expected_content_hash=hashes[path], complete_source=sources[path])
+        assert [row.rel_path for row in neighbors] == ["src/alpha/config.py"]

@@ -659,3 +659,41 @@ def test_grounded_card_bounds_legacy_parser_arrays_without_mutating_underlying_f
     assert prep._valid_grounded_file_card(grounded) and _has_grounded_purpose_claim(grounded, source)
     assert grounded["keywords"] == ["Alpha"] + [f"key_{i:02}" for i in range(31)]
     assert len(legacy["keywords"]) == 43
+
+
+
+def test_optional_compact_indexed_neighborhood_keeps_exact_source_and_budget(monkeypatch):
+    from local_ai_hub.background_gpu import _fit_optional_compact_neighborhood
+    from local_ai_hub.budget import estimate_tokens, fit_text
+    from local_ai_hub.preprocess_contract import compact_file_card_schema
+    from local_ai_hub import request_budget
+
+    marker = "\n\nCURRENT SOURCE (authority):\n"
+    original = "FILE: fixture.py" + marker + SOURCE
+    prepared = fit_text(original, 4096)
+    hint = "Indexed relative import: fixture/storage.py\nUnverified draft summary."
+    task = {"_file_card_path": "fixture.py", "_file_card_source": SOURCE,
+            "_file_card_neighborhood_hint": hint}
+    schema = compact_file_card_schema({})
+    monkeypatch.setattr(request_budget, "current_execution_budget", lambda: SimpleNamespace(
+        snapshot=lambda: {"limits": {"max_input_tokens_per_call": 100000, "max_input_tokens": 100000},
+                          "usage": {"input_tokens": 0}}))
+    def fit(budget=4096, excerpt=False, item=task, source=prepared):
+        return _fit_optional_compact_neighborhood(item, source, source_excerpt=excerpt,
+                                                 prompt_budget=budget, system="Cite source.", schema=schema,
+                                                 fixed_input_tokens=estimate_tokens("Cite source."))
+    packed, receipt = fit()
+    assert receipt["included"] is True and receipt["added_estimated_tokens"] > 0
+    assert packed.text.split(marker, 1)[1] == SOURCE
+    assert json.dumps(hint, ensure_ascii=False) in packed.text
+    for budget, excerpt, expected in ((prepared.estimated_tokens + 1, False, "context_budget"),
+                                       (4096, True, "source_excerpt")):
+        result, info = fit(budget, excerpt)
+        assert result == prepared and info == {"included": False, "reason": expected, "added_estimated_tokens": 0}
+    result, info = fit(item={**task, "_file_card_neighborhood_hint": "x" * 801})
+    assert result == prepared and info["reason"] == "invalid_hint"
+    result, info = fit(source=fit_text(original + "\nextra", 4096))
+    assert info["reason"] == "noncanonical_source"
+    monkeypatch.setattr(request_budget, "current_execution_budget", lambda: None)
+    result, info = fit()
+    assert result == prepared and info["reason"] == "execution_budget"
