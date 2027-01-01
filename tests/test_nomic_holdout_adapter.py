@@ -13,7 +13,7 @@ from local_ai_hub.nomic_candidate_measurements import RUNTIME_ROSTER_SHA
 from local_ai_hub.nomic_retrieval_config import nomic_cuda_runtime_fingerprint
 
 
-def _holdout_bytes(per_language=20) -> bytes:
+def _holdout_bytes(per_language=20, *, typed=False) -> bytes:
     documents = [
         {"document_id": f"d-{language}-{index}",
          "text": f"doc\r\n{language} {index}", "language": language}
@@ -26,8 +26,18 @@ def _holdout_bytes(per_language=20) -> bytes:
                                            if row["document_id"] != f"d-{language}-{index}"]}
         for language in ("cs", "en") for index in range(per_language)
     ]
+    if typed:
+        for index, case in enumerate(cases):
+            case["content_type"] = "code" if index % 2 == 0 else "text"
+            if case["content_type"] == "text":
+                # Both languages share the same synthetic vector for this number.
+                other = "en" if case["language"] == "cs" else "cs"
+                equivalent = f"d-{other}-{index % per_language}"
+                case["relevant_document_ids"].append(equivalent)
+                case["judged_negative_document_ids"].remove(equivalent)
     return json.dumps({
-        "schema": "embedding_retrieval_dataset.v1", "held_out": True,
+        "schema": "embedding_retrieval_dataset.v2" if typed else "embedding_retrieval_dataset.v1",
+        "held_out": True,
         "operator_id": "operator-1", "dataset_role": "holdout", "label_scope": "document",
         "documents": documents, "cases": cases,
     }, separators=(",", ":")).encode()
@@ -68,7 +78,7 @@ def test_holdout_rejects_nonindependent_input_before_dispatch_and_replay(section
     assert result["operation_not_started"] is True and result["production_authorized"] is False
 
 
-@pytest.mark.parametrize("producer_case", ["valid", "missing", "wrong_digest", "unverified", "wrong_manifest",
+@pytest.mark.parametrize("producer_case", ["valid", "typed", "missing", "wrong_digest", "unverified", "wrong_manifest",
                                            "wrong_input", "duplicate_request", "wrong_expiry", "wrong_item_count",
                                            "reordered", "partial", "cleanup_unknown", "failure_vectors",
                                            "stale_startup", "unknown_startup", "source_changed", "unreadable",
@@ -113,7 +123,7 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
         return result
 
     service._run_embedding_route = run_route
-    raw = _holdout_bytes()
+    raw = _holdout_bytes(typed=producer_case == "typed")
     dataset_sha = hashlib.sha256(raw).hexdigest()
     now = datetime.now(timezone.utc)
     valid_until = (now + timedelta(minutes=10)).isoformat()
@@ -277,7 +287,7 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
         assert result["cleanup_unconfirmed"] and not result["terminal"]
         assert all(not row["embedding"] for row in returned_vectors)
         return
-    if producer_case != "valid":
+    if producer_case not in ("valid", "typed"):
         assert result["success"] is False
         assert result["error_code"] == "nomic_holdout_candidate_receipt_invalid"
         assert all(not row["embedding"] for row in returned_vectors)
@@ -339,6 +349,26 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
 
     checked = review(result)
     assert checked["review_result"] == "candidate_review_passed", checked["reasons"]
+    field = "retrieval_metrics_by_query_content_type"
+    if producer_case == "typed":
+        assert set(result[field]) == {"code", "text"}
+        assert result[field]["text"]["mrr"] == 1.0
+        assert result[field]["code"]["mrr"] == 0.75
+        assert checked["observations"][field] == result[field]
+        for change in ("missing", "changed", "extra"):
+            altered = deepcopy(result)
+            if change == "missing":
+                del altered[field]
+            elif change == "changed":
+                altered[field]["code"]["recall_at_5"] = 0.0
+            else:
+                altered[field]["unknown"] = dict(altered[field]["text"])
+            invalid = review(altered)
+            assert invalid["review_result"] == "candidate_review_incomplete"
+            assert "candidate_content_type_metrics_mismatch" in invalid["reasons"]
+        return
+    assert field not in result and field not in checked["observations"]
+    assert "candidate_content_type_metrics_unlabelled" in review({**result, field: {}})["reasons"]
     assert checked["activation_allowed"] is False
     assert checked["observations"]["query_samples"] == 40
     assert checked["observations"]["query_embedding_p95_ms"] == 2.0
@@ -534,8 +564,8 @@ def _cpu_admin_response(tmp_path, result, raw, cpu_manifest, attestation, *, ski
         return response
 
 
-@pytest.mark.parametrize("per_language", [20, 40])
-def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp_path, per_language):
+@pytest.mark.parametrize("per_language,typed", [(20, False), (40, False), (20, True)])
+def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp_path, per_language, typed):
     from local_ai_hub.nomic_candidate_measurements import canonical_digest
     from local_ai_hub.nomic_contract import apply_nomic_prefix
     from tools import qualify_embedding_retrieval as qualification
@@ -565,7 +595,7 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
         return callback(threading.Event())
 
     service._run_embedding_route = run_route
-    raw = _holdout_bytes(per_language)
+    raw = _holdout_bytes(per_language, typed=typed)
     dataset_sha = hashlib.sha256(raw).hexdigest()
     cpu_manifest = json.dumps({"schema": 1, "backend": "llama_cpp", "device": "cpu",
                                "engine": "llama-server.exe", "build": "b1384000",
@@ -729,6 +759,11 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
     assert checked["activation_allowed"] is False
     assert checked["observations"]["query_embedding_p95_ms"] == 1
     assert checked["observations"]["retained_job_peak_bytes"] == 950_000_000
+    if typed:
+        field = "retrieval_metrics_by_query_content_type"
+        assert set(response[field]) == {"code", "text"}
+        assert checked["observations"][field] == response[field]
+        return
     budgets = {role: {lang: {"latency_budget_ms": 2, "memory_budget_bytes": 950_000_000}
                       for lang in ("cs", "en")} for role in ("query", "document")}
     limits["by_role_and_language"] = budgets

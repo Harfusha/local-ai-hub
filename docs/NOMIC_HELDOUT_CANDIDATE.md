@@ -132,6 +132,13 @@ confirmed refusal before dispatch can report `operation_not_started`.
 The original experiment claim stays in place for operator review. Do not
 repeat the measurement on an ambiguous response.
 
+Registered CPU and CUDA evaluations accept document holdouts in v1 or v2.
+In `embedding_retrieval_dataset.v2`, each query declares `content_type` as
+`code` or `text`. Both categories must occur in each language. The reviewer
+recomputes `retrieval_metrics_by_query_content_type` from the complete rankings
+and rejects missing or altered categories. Version 1 has no such labels.
+The per-language quality thresholds still apply to both versions.
+
 Successful output contains input digests, per-request latency, owner and
 runtime fingerprints, one retained-owner peak, cold-load time, and terminal
 cleanup digests, plus rankings and retrieval metrics. It contains no vectors

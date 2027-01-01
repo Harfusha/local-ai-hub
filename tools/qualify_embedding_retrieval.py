@@ -53,6 +53,7 @@ from local_ai_hub.cache import stable_hash
 from local_ai_hub.embedding_retrieval_eval import (
     evaluate_retrieval_vectors, rank_embedding_vectors,
     retrieval_metrics as _shared_retrieval_metrics,
+    retrieval_metrics_by_content_type,
     retrieval_metrics_by_language as _shared_retrieval_metrics_by_language,
 )
 
@@ -1301,7 +1302,11 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
         incomplete.append("candidate_report_schema_invalid")
         report = {}
     dataset_valid = False
-    if not isinstance(dataset, dict) or dataset.get("schema") != "embedding_retrieval_dataset.v1":
+    if registered:
+        # _registered_nomic_report already parsed these exact bytes with the
+        # strict document holdout parser, including v2 code/text labels.
+        dataset_valid = True
+    elif not isinstance(dataset, dict) or dataset.get("schema") != "embedding_retrieval_dataset.v1":
         incomplete.append("dataset_schema_invalid")
         dataset = {}
     else:
@@ -1516,12 +1521,19 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
 
     verified_overall: dict[str, float] | None = None
     by_language: dict[str, dict[str, float]] = {}
+    by_content_type: dict[str, dict[str, float]] = {}
     if dataset_valid and rankings_valid and set(rankings) == expected_case_ids:
         verified_overall, by_language = _dataset_metrics(dataset, rankings)
         if not _reported_metrics_match(report.get("retrieval_metrics"), verified_overall):
             incomplete.append("candidate_retrieval_metrics_mismatch")
         if not _reported_language_metrics_match(report.get("retrieval_metrics_by_query_language"), by_language):
             incomplete.append("candidate_language_metrics_mismatch")
+        if registered and dataset["schema"] == "embedding_retrieval_dataset.v2":
+            by_content_type = retrieval_metrics_by_content_type(cases, rankings, full_relevance=full_relevance)
+            if not _reported_language_metrics_match(report.get("retrieval_metrics_by_query_content_type"), by_content_type):
+                incomplete.append("candidate_content_type_metrics_mismatch")
+        elif registered and "retrieval_metrics_by_query_content_type" in report:
+            incomplete.append("candidate_content_type_metrics_unlabelled")
         if scope == "file" and not _valid_no_match_observations(report.get("negative_no_match"), dataset, rankings):
             incomplete.append("candidate_no_match_observations_mismatch")
     else:
@@ -1635,6 +1647,7 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
         "case_count_by_query_language": case_counts,
         "recomputed_retrieval_metrics": verified_overall,
         "retrieval_metrics_by_query_language": by_language,
+        **({"retrieval_metrics_by_query_content_type": by_content_type} if by_content_type else {}),
         ("query_embedding_p95_ms" if registered else "query_embedding_plus_bruteforce_p95_ms"): p95,
         "query_samples": samples,
         **({"measurement_groups": groups} if groups else {}),

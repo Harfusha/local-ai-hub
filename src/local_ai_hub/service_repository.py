@@ -985,9 +985,10 @@ class ServiceRepositoryMixin:
                 identities[request_id] = identity
         documents = [{"document_id": row["document_id"], "language": row["language"]}
                      for row in dataset["documents"]]
-        cases = [{key: row[key] for key in (
-            "case_id", "language", "relevant_document_ids", "judged_negative_document_ids")}
-                 for row in dataset["cases"]]
+        case_fields: tuple[str, ...] = ("case_id", "language", "relevant_document_ids", "judged_negative_document_ids")
+        if dataset["schema"] == "embedding_retrieval_dataset.v2":
+            case_fields += ("content_type",)
+        cases = [{key: row[key] for key in case_fields} for row in dataset["cases"]]
         for row in [*dataset["documents"], *dataset["cases"]]:
             row["text"] = ""
 
