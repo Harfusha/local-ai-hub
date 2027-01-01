@@ -33,6 +33,13 @@ minimum grounding, reference precision and recall limits for each language.
 The report binds these scores to the paired case output hashes and reviewed
 holdout. Unsupported contract versions fail closed.
 
+Candidate qualification reports p95 TTFT and prefill time and end-to-end
+output tokens per second. End-to-end throughput includes all measured elapsed
+time. For reviewed local evidence, supply positive `max_p95_ttft_ms`,
+`max_p95_prefill_ms` and `min_e2e_tokens_per_second` limits. Both arms need
+complete timing measurements for the timing gates to pass. Gates apply overall
+and per language and phase. Unknown timing remains unknown.
+
 Measurements alone cannot qualify or activate a model. Review the real holdout,
 runtime provenance, resource measurements and training receipt before any
 separate qualification or activation.

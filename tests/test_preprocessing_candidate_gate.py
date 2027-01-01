@@ -20,7 +20,8 @@ def fixture(target="qwen35_4b_q4_dflash2", evidence_class="synthetic-fixture"):
 
         def execute(prompt, arm):
             return {"identity": identities[arm], "input_sha256": _digest(prompt), "text": '{"name":"Alpha"}',
-                    "complete": True, "elapsed_ms": 10, "output_tokens": 2, "ram_bytes": 100, "vram_bytes": 50}
+                    "complete": True, "elapsed_ms": 10, "ttft_ms": 3, "prefill_ms": 2,
+                    "output_tokens": 2, "ram_bytes": 100, "vram_bytes": 50}
 
         result = run_paired_preprocessing(cases=cases, output_schema={"type": "object"},
             identities=identities, admitted=lambda *_: True, execute=execute, evidence_class=evidence_class)
@@ -36,7 +37,8 @@ def fixture(target="qwen35_4b_q4_dflash2", evidence_class="synthetic-fixture"):
     limits = {"min_exact_rate": .8, "min_schema_rate": .9, "min_completion_rate": .9,
               "min_fact_recall": .8, "max_exact_regression": 0, "max_fact_regression": 0,
               "max_p95_ms": 20, "max_ram_bytes": 200, "max_vram_bytes": 100,
-              "min_cases_per_language_phase": 1, "min_draft_acceptance": .5, "min_draft_speedup": 1.1}
+              "min_cases_per_language_phase": 1, "min_draft_acceptance": .5, "min_draft_speedup": 1.1,
+              "max_p95_ttft_ms": 5, "max_p95_prefill_ms": 4, "min_e2e_tokens_per_second": 150}
     qwen = target == "qwen35_4b_q4_dflash2"
     export = {"schema": "qwen_preprocessing_q4_export.v1" if qwen else "gemma_qat_q4_export.v1",
               "status": "exported_unqualified", "data_class": evidence_class,
@@ -202,6 +204,32 @@ def test_draft_speed_and_memory_regression_blocks_shadow():
     assert not result["checks"]["draft_speedup"]
     assert not result["checks"]["draft_vram"]
     assert result["recommendation"] == "retain_baseline"
+
+
+def test_runtime_timing_coverage_and_throughput_gate():
+    args = fixture()
+    result = qualify_preprocessing_candidate(**args)
+    assert result["metrics"]["candidate"]["e2e_tokens_per_second"] == 200
+    assert result["metrics"]["candidate"]["p95_ttft_ms"] == 3
+    args["reports"][0]["cases"]["baseline"][0]["ttft_ms"] = None
+    args["report_sha256"][0] = _digest(args["reports"][0])
+    args["limits"]["min_e2e_tokens_per_second"] = 201
+    result = qualify_preprocessing_candidate(**args)
+    assert result["checks"]["p95_ttft_ms"] is False
+    assert result["checks"]["e2e_throughput"] is False
+    assert result["recommendation"] == "retain_baseline"
+
+
+def test_invalid_or_missing_reviewed_timing_is_rejected():
+    args = fixture(evidence_class="operator-reviewed-local")
+    del args["limits"]["max_p95_prefill_ms"]
+    with pytest.raises(ValueError, match="max_p95_prefill_ms"):
+        qualify_preprocessing_candidate(**args)
+    args = fixture()
+    args["reports"][0]["cases"]["candidate"][0]["prefill_ms"] = 11
+    args["report_sha256"][0] = _digest(args["reports"][0])
+    with pytest.raises(ValueError, match="timing"):
+        qualify_preprocessing_candidate(**args)
 
 
 def test_quality_regression_blocks_shadow():

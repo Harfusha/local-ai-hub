@@ -21,6 +21,18 @@ def _number(value, name, *, positive=False):
     return value
 
 
+def _timing_metrics(rows):
+    """Report only complete measurements; elapsed throughput includes all overhead."""
+    elapsed = sum(row["elapsed_ms"] for row in rows)
+    result = {"e2e_tokens_per_second": 1000 * sum(row["output_tokens"] for row in rows) / elapsed}
+    for key in ("ttft_ms", "prefill_ms"):
+        values = [row[key] for row in rows if row.get(key) is not None]
+        result[key + "_measured"] = len(values)
+        result["p95_" + key] = (sorted(values)[math.ceil(.95 * len(values)) - 1]
+                               if len(values) == len(rows) else None)
+    return result
+
+
 def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipeline_sha256,
                                     contract_version, schema_sha256, target, limits,
                                     export_manifest, export_manifest_sha256,
@@ -133,6 +145,11 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
                     raise ValueError("invalid case measurements")
                 for key in ("elapsed_ms", "ram_bytes", "vram_bytes", "output_tokens"):
                     _number(case.get(key), key, positive=key == "elapsed_ms")
+                if not float(case["output_tokens"]).is_integer():
+                    raise ValueError("output_tokens must be an integer")
+                for key in ("ttft_ms", "prefill_ms"):
+                    if case.get(key) is not None and _number(case[key], key) > case["elapsed_ms"]:
+                        raise ValueError("inconsistent runtime timing")
                 key = (case["id"], case["phase"])
                 if key in arms[arm]:
                     raise ValueError("duplicate measured case")
@@ -166,6 +183,7 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
             "p95_ms": elapsed[math.ceil(.95 * len(elapsed)) - 1],
             "peak_ram_bytes": max(c["ram_bytes"] for c in rows),
             "peak_vram_bytes": max(c["vram_bytes"] for c in rows),
+            **_timing_metrics(rows),
         }
     b, c = metrics["baseline"], metrics["candidate"]
     checks = {"exact": c["exact_rate"] >= limits["min_exact_rate"],
@@ -177,6 +195,15 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
               "latency": c["p95_ms"] <= limits["max_p95_ms"],
               "ram": c["peak_ram_bytes"] <= limits["max_ram_bytes"],
               "vram": c["peak_vram_bytes"] <= limits["max_vram_bytes"]}
+    timing_limits = ("max_p95_ttft_ms", "max_p95_prefill_ms", "min_e2e_tokens_per_second")
+    reviewed_reports = any(report["evidence_class"] == "operator-reviewed-local" for report in reports)
+    if reviewed_reports or any(name in limits for name in timing_limits):
+        for name in timing_limits:
+            _number(limits.get(name), name, positive=True)
+        for key in ("p95_ttft_ms", "p95_prefill_ms"):
+            checks[key] = (all(metrics[arm][key] is not None for arm in metrics)
+                           and c[key] <= limits["max_" + key])
+        checks["e2e_throughput"] = (c["e2e_tokens_per_second"] >= limits["min_e2e_tokens_per_second"])
     subgroup = {}
     for language in ("cs", "en"):
         for phase in ("cold", "warm"):
@@ -188,7 +215,8 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
                     "exact_rate": sum(c["complete"] and c["schema_pass"] and c["exact_match"] for c in rows) / len(rows),
                     "fact_recall": sum(c["required_fact_hits"] for c in rows if c["complete"] and c["schema_pass"]) /
                                    sum(c["required_fact_count"] for c in rows),
-                    "p95_ms": sorted(c["elapsed_ms"] for c in rows)[math.ceil(.95 * len(rows)) - 1]}
+                    "p95_ms": sorted(c["elapsed_ms"] for c in rows)[math.ceil(.95 * len(rows)) - 1],
+                    **_timing_metrics(rows)}
             subgroup[key] = group_metrics
             gb, gc = group_metrics["baseline"], group_metrics["candidate"]
             checks[f"{key}/exact"] = (gc["exact_rate"] >= limits["min_exact_rate"]
@@ -196,6 +224,11 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
             checks[f"{key}/facts"] = (gc["fact_recall"] >= limits["min_fact_recall"]
                 and gb["fact_recall"] - gc["fact_recall"] <= limits["max_fact_regression"])
             checks[f"{key}/latency"] = gc["p95_ms"] <= limits["max_p95_ms"]
+            if reviewed_reports or any(name in limits for name in timing_limits):
+                for metric in ("p95_ttft_ms", "p95_prefill_ms"):
+                    checks[f"{key}/{metric}"] = (gb[metric] is not None and gc[metric] is not None
+                                                 and gc[metric] <= limits["max_" + metric])
+                checks[f"{key}/throughput"] = gc["e2e_tokens_per_second"] >= limits["min_e2e_tokens_per_second"]
     if target == "qwen35_4b_q4_dflash2":
         if (not isinstance(draft_receipt, dict) or not isinstance(draft_receipt_sha256, str)
                 or not _SHA.fullmatch(draft_receipt_sha256) or _digest(draft_receipt) != draft_receipt_sha256
