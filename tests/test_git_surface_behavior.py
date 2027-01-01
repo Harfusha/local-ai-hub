@@ -177,6 +177,63 @@ def test_http_delta_pagination_returns_stable_complete_pages(git_surface):
     assert last["continuation_revision"] is None
 
 
+def test_delta_pagination_continuation_binds_snapshot_identity():
+    from local_ai_hub.change_plan_delta import _continuation_revision
+
+    result = {
+        "root": "C:/repo",
+        "git_snapshot_metadata": {"git_dir": "C:/repo/.git"},
+        "snapshot_fingerprint": "fingerprint-a",
+        "observed_change_set_id": "a" * 64,
+    }
+    empty = {}
+    original = _continuation_revision(result, "b" * 64, empty, empty, 1)
+    for changed in (
+        {**result, "root": "C:/other"},
+        {**result, "git_snapshot_metadata": {"git_dir": "C:/other/.git"}},
+        {**result, "snapshot_fingerprint": "fingerprint-b"},
+    ):
+        assert _continuation_revision(changed, "b" * 64, empty, empty, 1) != original
+
+
+@pytest.mark.parametrize("failure", ["session", "page"])
+def test_delta_pagination_fails_closed_when_snapshot_persistence_fails(git_surface, monkeypatch, failure):
+    from pathlib import Path
+    from local_ai_hub import change_snapshot_sessions
+
+    base = _http(git_surface, "POST", "/api/repo/split_changes", mode="summary")
+    _, _, root = git_surface
+    (Path(root) / "alpha.py").write_text("VALUE = 'alpha'\n", encoding="utf-8")
+    (Path(root) / "bravo.py").write_text("VALUE = 'bravo'\n", encoding="utf-8")
+    current = _http(git_surface, "POST", "/api/repo/split_changes", mode="summary")
+
+    def fail_persistence(*_args, **_kwargs):
+        raise OSError("snapshot persistence unavailable")
+
+    if failure == "session":
+        monkeypatch.setattr(change_snapshot_sessions, "read_finalized_observation", lambda *_a, **_k: None)
+        monkeypatch.setattr(change_snapshot_sessions, "create_session", fail_persistence)
+    else:
+        monkeypatch.setattr(change_snapshot_sessions, "read_path_page", fail_persistence)
+    status, result = _post(
+        git_surface[0],
+        "/api/repo/split_changes",
+        {
+            "root": root,
+            "mode": "delta",
+            "expected_revision": base["observed_change_set_id"],
+            "current_observed_change_set_id": current["observed_change_set_id"],
+            "limit": 1,
+            "offset": 0,
+        },
+    )
+    assert 400 <= status < 600
+    assert result["success"] is False
+    assert result.get("has_more") is not True
+    assert result.get("continuation_revision") is None
+    assert result.get("continuation_token") is None
+
+
 @pytest.fixture
 def git_mcp(git_surface, monkeypatch):
     base, _, root = git_surface

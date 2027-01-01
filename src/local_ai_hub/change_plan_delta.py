@@ -121,8 +121,15 @@ def _continuation_revision(
     result: dict[str, Any], previous: str, current: dict[str, dict[str, str]],
     old: dict[str, dict[str, str]], cursor_offset: int,
 ) -> str:
+    metadata = result.get("git_snapshot_metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
     parts = [
-        str(result.get("observed_change_set_id", "")), previous, str(cursor_offset),
+        str(result.get("root", "")),
+        str(metadata.get("git_dir", "")),
+        str(result.get("snapshot_fingerprint", "")),
+        str(result.get("observed_change_set_id", "")),
+        previous,
+        str(cursor_offset),
     ]
     for label, snapshot in (("current", current), ("previous", old)):
         parts.append(label)
