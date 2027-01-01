@@ -349,6 +349,66 @@ def _preserve_source_version(con: sqlite3.Connection, row: dict[str, Any],
         raise ValueError("Nomic staged standalone payload or write receipt changed")
 
 
+def _initialize_empty_stage_sources(con: sqlite3.Connection) -> None:
+    """Materialize the lazy original-source schema in a project-only private stage.
+
+    Only called after every retained inventory has verified zero twice. Never
+    create source rows or execute schema text supplied by a retained database.
+    Keep this DDL in sync with rag_workspaces._write_original_document_source.
+    """
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS rag_original_sources (
+            workspace TEXT NOT NULL,
+            path TEXT NOT NULL,
+            root_path_sha256 TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation>0),
+            raw_content_sha256 TEXT NOT NULL,
+            indexed_input_sha256 TEXT NOT NULL,
+            raw_content TEXT NOT NULL,
+            title TEXT NOT NULL,
+            metadata_json TEXT NOT NULL,
+            content_bytes INTEGER NOT NULL CHECK(typeof(content_bytes)='integer' AND content_bytes>=0),
+            updated_at_ns INTEGER NOT NULL CHECK(typeof(updated_at_ns)='integer' AND updated_at_ns>0),
+            PRIMARY KEY(workspace,path),
+            UNIQUE(workspace,source_id)
+        )
+    """)
+    con.execute("""
+        CREATE TRIGGER IF NOT EXISTS rag_original_sources_delete_document
+        AFTER DELETE ON rag_documents
+        BEGIN
+            DELETE FROM rag_original_sources
+             WHERE workspace=OLD.workspace AND path=OLD.path;
+        END
+    """)
+
+
+def _require_current_inventory(source_store: Any, workspace: str, rows: list[dict[str, Any]]) -> None:
+    reader = getattr(source_store, "list_original_document_source_receipts", None)
+    if not callable(reader):
+        raise ValueError("Nomic final index authoritative standalone inventory unavailable")
+    inventory = reader(workspace, standalone_only=True)
+    if (type(inventory) is not dict or inventory.get("status") != "verified"
+            or type(inventory.get("count")) is not int
+            or type(inventory.get("receipts")) is not list
+            or inventory["count"] != len(inventory["receipts"])):
+        raise ValueError("Nomic final index authoritative standalone inventory unknown")
+
+    # The store enumerates paths, while snapshot identities use source IDs.
+    # Consume each validated snapshot once, without changing its digest order.
+    expected = {row["receipt"]["source_id"]: row["receipt"] for row in rows}
+    for receipt in inventory["receipts"]:
+        if type(receipt) is not dict or type(receipt.get("source_id")) is not str:
+            raise ValueError("Nomic final index standalone receipt inventory invalid")
+        original = expected.pop(receipt["source_id"], None)
+        if (original is None or original != receipt
+                or any(type(receipt[key]) is not type(value) for key, value in original.items())):
+            raise ValueError("Nomic final index standalone receipt inventory changed")
+    if expected:
+        raise ValueError("Nomic final index standalone receipt inventory incomplete")
+
+
 def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                                           workspace_entries: list[dict[str, Any]],
                                           owner_identity: dict[str, Any], services: Any,
@@ -374,17 +434,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                 raise ValueError("Nomic final index workspace roots duplicate or invalid")
             seen_workspaces.add(workspace); seen_roots.add(str(canonical).casefold())
             rows = validate_final_source_snapshots(canonical, workspace, entry["source_snapshots"])
-            inventory_reader = getattr(source_store, "list_original_document_source_receipts", None)
-            if not callable(inventory_reader):
-                raise ValueError("Nomic final index authoritative standalone inventory unavailable")
-            inventory = inventory_reader(workspace, standalone_only=True)
-            if (type(inventory) is not dict or inventory.get("status") != "verified"
-                    or type(inventory.get("count")) is not int or inventory["count"] < 0
-                    or type(inventory.get("receipts")) is not list
-                    or inventory["count"] != len(inventory["receipts"])):
-                raise ValueError("Nomic final index authoritative standalone inventory unknown")
-            if [row["receipt"] for row in rows] != inventory["receipts"]:
-                raise ValueError("Nomic final index standalone receipt inventory changed")
+            _require_current_inventory(source_store, workspace, rows)
             source_store.require_workspace_root_metadata(workspace=workspace, root=str(canonical))
             entries.append({"workspace": workspace, "root": canonical, "source_store": source_store, "rows": rows})
             all_rows.extend(rows)
@@ -441,6 +491,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                 locks.enter_context(source_store._get_workspace_lock(entry["workspace"]))
             for entry in entries:
                 source_store, workspace, rows = entry["source_store"], entry["workspace"], entry["rows"]
+                _require_current_inventory(source_store, workspace, rows)
                 reader = source_store._read_original_document_source
                 for row in rows:
                     current = reader(row["receipt"])
@@ -449,6 +500,8 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                     if type(current) is not dict or current != expected:
                         raise ValueError("Nomic original source changed during final index staging")
             with closing(sqlite3.connect(stage)) as con:
+                if not all_rows:
+                    _initialize_empty_stage_sources(con)
                 con.execute("""CREATE TABLE nomic_shadow_final_source_map(
                     candidate_workspace TEXT NOT NULL,candidate_path TEXT NOT NULL,
                     original_workspace TEXT NOT NULL,root_path_sha256 TEXT NOT NULL,

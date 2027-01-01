@@ -336,6 +336,59 @@ def test_final_source_roster_digest_binds_project_owner_and_source_hash(tmp_path
     assert before != after
 
 
+def test_inventory_is_order_independent_but_rejects_duplicate_or_missing_receipts(tmp_path):
+    from local_ai_hub.nomic_shadow_finalizer import _require_current_inventory
+
+    rows = [_snapshot(tmp_path, path="doc:first"), _snapshot(tmp_path, path="doc:second")]
+    receipts = [row["receipt"] for row in reversed(rows)]
+
+    class Inventory:
+        def list_original_document_source_receipts(self, workspace, *, standalone_only):
+            assert workspace == WORKSPACE and standalone_only is True
+            return {"status": "verified", "count": len(receipts), "receipts": receipts}
+
+    _require_current_inventory(Inventory(), WORKSPACE, rows)
+    receipts[1] = receipts[0]
+    with pytest.raises(ValueError, match="inventory changed"):
+        _require_current_inventory(Inventory(), WORKSPACE, rows)
+    receipts.pop()
+    with pytest.raises(ValueError, match="inventory incomplete"):
+        _require_current_inventory(Inventory(), WORKSPACE, rows)
+
+
+@pytest.mark.parametrize("fault", ["typed_drift", "lost_after_scan"])
+def test_final_inventory_requires_exact_receipts_through_the_locked_recheck(tmp_path, fault):
+    root = tmp_path / "repo"
+    root.mkdir()
+    # A previously empty inventory also needs revalidation. There are no
+    # individual documents for the per-source reader to check in this case.
+    snapshot = _snapshot(root) if fault == "typed_drift" else None
+    source = _SourceStore(tmp_path / "source.sqlite3", snapshot)
+    original = source.list_original_document_source_receipts
+    calls = []
+
+    def inventory(workspace, *, standalone_only):
+        calls.append(workspace)
+        observed = original(workspace, standalone_only=standalone_only)
+        if fault == "typed_drift":
+            observed["receipts"][0]["generation"] = float(snapshot["receipt"]["generation"])
+        elif len(calls) > 1:
+            return {"status": "unknown", "count": None, "receipts": None}
+        return observed
+
+    source.list_original_document_source_receipts = inventory
+    result = build_final_nomic_candidate_index(
+        config={"server": {"state_dir": str(tmp_path / "state")}, "models": {}},
+        root=str(root), workspace=WORKSPACE, source_store=source,
+        source_snapshots=[snapshot] if snapshot else [], owner_identity=_owner_identity(),
+        services=object(), store_factory=lambda config, services: _CandidateStore(config, services, source),
+    )
+    assert result["success"] is False
+    assert "inventory" in result["error"]
+    assert result["staging_retained"] is False
+    assert len(calls) == (1 if fault == "typed_drift" else 2)
+
+
 def test_final_candidate_builder_preserves_original_roster_and_is_not_activation(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
