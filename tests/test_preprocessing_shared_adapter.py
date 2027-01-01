@@ -48,9 +48,14 @@ def test_contract_pins_manifests_and_reports_real_trainer_blockers(tmp_path):
     assert contract["training_seed"] == 7
     assert contract["approved_split_counts"] == {"train": 2, "dev": 1, "test": 1}
     assert contract["model_resume_supported"] is True
-    assert contract["runnable"] is False
-    assert any("deployment Q4/QAT conversion" in blocker for blocker in contract["blockers"])
-    assert not any("checkpoint resume" in blocker for blocker in contract["blockers"])
+    assert contract["training_runnable"] is True
+    assert contract["runnable"] is True
+    assert contract["training_blockers"] == []
+    assert contract["export_runnable"] is False
+    assert any("candidate-bound DFlash2 compatibility probe receipt" in blocker
+               for blocker in contract["export_blockers"])
+    assert any("deployment conversion" in blocker for blocker in contract["export_blockers"])
+    assert not any("checkpoint resume" in blocker for blocker in contract["training_blockers"])
 
 
 def test_contract_hashes_the_same_bytes_it_parses(tmp_path, monkeypatch):
@@ -89,6 +94,9 @@ def test_shared_runner_requires_current_admission(tmp_path):
 
 def test_non_runnable_target_is_failed_before_training_callback(tmp_path):
     run, approved = _manifests(tmp_path)
+    value = json.loads(run.read_text(encoding="utf-8"))
+    value["training"]["device"] = "cpu"
+    _write(run, value)
     orchestrator = TrainingOrchestrator(ModelPipelineStore(tmp_path / "jobs.sqlite"))
     called = []
     trainer_id = register_preprocessing_shared_adapter(
@@ -105,6 +113,9 @@ def test_non_runnable_target_is_failed_before_training_callback(tmp_path):
 
 def test_blocked_contract_is_not_queued(tmp_path):
     run, approved = _manifests(tmp_path)
+    value = json.loads(run.read_text(encoding="utf-8"))
+    value["training"].pop("seed")
+    _write(run, value)
     orchestrator = TrainingOrchestrator(ModelPipelineStore(tmp_path / "jobs.sqlite"))
     with pytest.raises(RuntimeError, match="not runnable"):
         enqueue_preprocessing_shared_job(
