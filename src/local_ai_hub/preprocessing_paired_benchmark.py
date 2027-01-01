@@ -33,6 +33,14 @@ def _number(value: Any, name: str) -> float:
     return number
 
 
+def _byte_count(value: Any, name: str) -> int:
+    """Retain exact integral memory counts instead of converting them to timings."""
+    number = _number(value, name)
+    if not number.is_integer():
+        raise ValueError(f"{name} must be an integer byte count")
+    return value if type(value) is int else int(number)
+
+
 def _field(value: Any, path: str) -> Any:
     for key in path.split("."):
         if type(value) is not dict or key not in value:
@@ -162,7 +170,9 @@ def run_paired_preprocessing(*, cases: list[dict], output_schema: dict, identiti
                     or type(response.get("complete")) is not bool):
                 raise ValueError("runtime response identity or format mismatch")
             timing = {key: _number(response.get(key), key) for key in
-                      ("elapsed_ms", "output_tokens", "ram_bytes", "vram_bytes")}
+                      ("elapsed_ms", "output_tokens")}
+            for key in ("ram_bytes", "vram_bytes"):
+                timing[key] = _byte_count(response.get(key), key)
             for key in ("ttft_ms", "prefill_ms", "cold_start_ms", "energy_j"):
                 timing[key] = None if response.get(key) is None else _number(response[key], key)
             if timing["cold_start_ms"] is not None and (

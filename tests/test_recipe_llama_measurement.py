@@ -6,7 +6,8 @@ from local_ai_hub import recipe_llama_measurement as m
 
 
 def event(content=None, finish=None, model="owned", usage=None):
-    choices = [] if usage else [{"index": 0, "delta": {"content": content}, "finish_reason": finish}]
+    choices = [] if usage is not None and content is None and finish is None else [
+        {"index": 0, "delta": {"content": content}, "finish_reason": finish}]
     return b"data: " + json.dumps({"model": model, "choices": choices, "usage": usage}).encode() + b"\n"
 
 
@@ -54,6 +55,15 @@ def test_stream_measures_complete_output_and_closes(monkeypatch):
     assert result["input_sha256"] == m._digest(args["prompt"])
 
 
+def test_terminal_usage_may_share_the_finish_frame(monkeypatch):
+    conn, args = setup(monkeypatch, [event('{"x":'), event('1}', finish="stop",
+                                                          usage={"completion_tokens": 4}),
+                                     b"data: [DONE]\n"])
+    result = m.measure_owned_llama_chat(**args)
+    assert result["text"] == '{"x":1}' and result["complete"]
+    assert result["output_tokens"] == 4 and conn.closed
+
+
 def test_length_is_incomplete(monkeypatch):
     conn, args = setup(monkeypatch, [event("partial"), event(finish="length"),
                                      event(usage={"completion_tokens": 40}), b"data: [DONE]\n"])
@@ -65,6 +75,19 @@ def test_length_is_incomplete(monkeypatch):
     [event("wrong", model="other")],
     [event("partial"), b"data: [DONE]\n"],
     [event("partial"), event(finish="stop"), b"data: [DONE]\n"],
+    # Usage before the finish cannot account for the complete output.
+    [event('{"x":'), event(usage={"completion_tokens": 2}), event("1}"),
+     event(finish="stop"), b"data: [DONE]\n"],
+    [event('{"x":', usage={"completion_tokens": 2}), event("1}"),
+     event(finish="stop"), b"data: [DONE]\n"],
+    # A generation/empty metadata frame after finish is not a usage receipt.
+    [event('{"x":1}'), event(finish="stop"), event(),
+     event(usage={"completion_tokens": 4}), b"data: [DONE]\n"],
+    [event('{"x":1}'), event(finish="stop"),
+     b'data: {"model":"owned","choices":[],"usage":null}\n',
+     event(usage={"completion_tokens": 4}), b"data: [DONE]\n"],
+    [event('{"x":1}'), event(finish="stop"), event(usage={"completion_tokens": 4}),
+     event(usage={"completion_tokens": 4}), b"data: [DONE]\n"],
 ])
 def test_invalid_stream_fails_closed(monkeypatch, lines):
     conn, args = setup(monkeypatch, lines)

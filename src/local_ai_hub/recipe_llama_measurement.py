@@ -101,14 +101,13 @@ def measure_owned_llama_chat(
             if type(event) is not dict or event.get("model") != model_alias:
                 raise ValueError("recipe_llama_measurement_identity_mismatch")
             usage = event.get("usage")
-            if usage is not None:
-                count = usage.get("completion_tokens") if type(usage) is dict else None
-                if type(count) is not int or count < 0 or tokens is not None:
-                    raise ValueError("recipe_llama_measurement_usage_invalid")
-                tokens = count
             choices = event.get("choices")
             if type(choices) is not list or len(choices) > 1:
                 raise ValueError("recipe_llama_measurement_choices_invalid")
+            # After the unique finish, only its optional usage-only receipt
+            # may precede [DONE]. Do not accept further generation frames.
+            if finish is not None and (choices or usage is None):
+                raise ValueError("recipe_llama_measurement_finish_invalid")
             for choice in choices:
                 if type(choice) is not dict or choice.get("index") != 0:
                     raise ValueError("recipe_llama_measurement_choices_invalid")
@@ -132,6 +131,13 @@ def measure_owned_llama_chat(
                     if finish is not None or reason not in ("stop", "length"):
                         raise ValueError("recipe_llama_measurement_finish_invalid")
                     finish = reason
+            if usage is not None:
+                count = usage.get("completion_tokens") if type(usage) is dict else None
+                # Usage may share the finish frame or follow it once. Earlier
+                # counters cannot establish the completed output's token count.
+                if type(count) is not int or count < 0 or tokens is not None or finish is None:
+                    raise ValueError("recipe_llama_measurement_usage_invalid")
+                tokens = count
             sample()
         guard()
         sample()

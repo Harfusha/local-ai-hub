@@ -77,8 +77,11 @@ def test_cuda_live_facts_bind_the_leased_uuid(monkeypatch):
     assert not owner.portable_device_matches(facts)
 
 
-@pytest.mark.parametrize("allocation_bytes", [0, 1024**2])
-def test_cuda_campaign_requires_native_owner_and_positive_allocation(tmp_path, monkeypatch, allocation_bytes):
+@pytest.mark.parametrize(("allocation_bytes", "error"), [
+    (0, "placement_unconfirmed"), (1024**2, None), (float(1024**2), None),
+    (1.5, "vram_bytes"), (True, "vram_bytes"),
+])
+def test_cuda_campaign_requires_native_owner_and_positive_allocation(tmp_path, monkeypatch, allocation_bytes, error):
     candidate = next(c for c in selected_stock_recipe_candidates("preprocessing")
                      if c["id"] == "qwen-cuda-short-q4-dflash2-n7")
     cases = [{"id": "case1", "language": "cs", "source": "Alpha", "phase": "cold",
@@ -97,33 +100,54 @@ def test_cuda_campaign_requires_native_owner_and_positive_allocation(tmp_path, m
     monkeypatch.setattr(campaign, "_observed_portable_requirements", lambda _h, *, cuda: _portable() if cuda else {})
 
     class FakeCuda:
+        active = None
+
         def portable_device_matches(self, facts):
             return facts == _portable()["cuda_device"]
 
-        def close(self):
+        def admit(self, candidate, spec, experiment_id):
+            self.active = experiment_id
             return True
 
+        def current(self, experiment_id):
+            return self.active == experiment_id
+
+        def execute(self, prompt, arm, experiment_id):
+            selected, spec = arms[arm]["candidate"], arms[arm]["spec"]
+            return {"identity": {"artifact_sha256": selected["model_identity"]["sha256"],
+                                 "runtime_sha256": selected["runtime_identity"]["closure_sha256"],
+                                 "hardware_sha256": args["hardware_sha256"],
+                                 "generation_sha256": _digest(spec["config"])},
+                    "input_sha256": _digest(prompt), "text": '{"name":"Alpha"}', "complete": True,
+                    "elapsed_ms": 10, "output_tokens": 2, "ram_bytes": 100,
+                    "vram_bytes": allocation_bytes}
+
+        def close(self):
+            self.active = None
+            return True
+
+    # Exercise the actual paired benchmark + CUDA campaign producer/consumer
+    # instead of supplying precomputed integer peak counters to the campaign.
     monkeypatch.setattr(cuda, "CudaPreprocessingOwner", FakeCuda)
     owner = FakeCuda()
-    allocation = [allocation_bytes]
-    def compare(_owner, _arms, **_kwargs):
-        from local_ai_hub.recipe_candidate_store import canonical_experiment_identity
-        measurements = {arm: {"experiment_id": canonical_experiment_identity(v["candidate"], v["spec"]),
-                        "peak_vram_bytes": allocation[0]} for arm, v in arms.items()}
-        return {"cleanup_confirmed": True, "measurements": measurements,
-                "evaluation": {"cases": {arm: [{"complete": True, "schema_pass": True}] for arm in arms}}}
-    monkeypatch.setattr(campaign, "run_recipe_preprocessing_comparison", compare)
     identity = campaign.preprocessing_campaign_identity(arms, **args)
     with pytest.raises(ValueError, match="native_owner_required"):
         campaign.run_preprocessing_campaign(tmp_path, object(), arms, authorized_campaign_id=identity, **args)
-    if not allocation_bytes:
-        with pytest.raises(ValueError, match="placement_unconfirmed"):
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
             campaign.run_preprocessing_campaign(tmp_path, owner, arms, authorized_campaign_id=identity, **args)
     else:
         result = campaign.run_preprocessing_campaign(tmp_path, owner, arms, authorized_campaign_id=identity, **args)
         assert len(result["receipt_sha256"]) == 3
+        for index in range(3):
+            path = tmp_path / "recipe-preprocessing-campaigns" / identity / f"{index}.json"
+            measurement = json.loads(path.read_bytes())["body"]["measurements"]["candidate"]
+            assert type(measurement["peak_vram_bytes"]) is int
+            assert measurement["peak_vram_bytes"] == allocation_bytes
+            assert type(measurement["peak_ram_bytes"]) is int
         _, rows, _, portable = campaign._campaign_evidence(tmp_path, arms, **args)
         assert portable == _portable()
         assert rows["candidate"][0]["peak_vram_mib"] == 1
+        assert rows["candidate"][0]["peak_memory_mib"] == 100 / 1024**2
         assert rows["baseline"][0]["physical_device_placement"] is True
         assert result["activation_authorized"] is False
