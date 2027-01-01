@@ -465,6 +465,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="review three recorded Nomic observations without publishing or activating")
     mode.add_argument("--stage-qualified-install", metavar="JSON",
                       help="stage a signed local recipe without smoke or activation")
+    mode.add_argument("--stage-model-release-bundle", metavar="JSON",
+                      help="stage a pinned model release bundle into the canonical CAS without qualification or activation")
     mode.add_argument("--preprocessing-settings", metavar="JSON",
                       help="preview, apply or roll back a qualified preprocessing settings projection")
     mode.add_argument("--vision-settings", metavar="JSON",
@@ -498,6 +500,7 @@ def main(argv: list[str] | None = None) -> int:
         args.review_nomic is not None, args.plan_qualified_install is not None, args.plan_experiments is not None,
         args.preprocessing_settings is not None, args.vision_settings is not None,
         args.nomic_settings is not None, args.stage_qualified_install is not None,
+        args.stage_model_release_bundle is not None,
     )):
         parser.error("--probe-request is only valid for discovery planning")
     try:
@@ -529,6 +532,16 @@ def main(argv: list[str] | None = None) -> int:
             result = _signed_recipe(action, value, args.state_dir, args.trusted_public_key)
         elif args.probe_staged_runtime is not None:
             result = _probe_staged_runtime(args.probe_staged_runtime)
+        elif args.stage_model_release_bundle is not None:
+            if args.authorize_artifact_downloads:
+                parser.error("--authorize-artifact-downloads is not valid with --stage-model-release-bundle")
+            if __package__:
+                from tools.stage_model_release_bundle import stage_request
+            else:
+                from stage_model_release_bundle import stage_request
+            result = stage_request(
+                Path(args.stage_model_release_bundle), staging_authorized=args.authorize_staging,
+            )
         elif args.stage_qualified_install is not None:
             if not args.state_dir:
                 parser.error("--state-dir is required with --stage-qualified-install")
