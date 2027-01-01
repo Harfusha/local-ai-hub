@@ -236,6 +236,17 @@ class LayaTrainingCollector:
         self._candidate_skips: Counter[str] = Counter()
         self._candidate_omissions: Counter[str] = Counter()
 
+    def restrict_personal_roots(self, registered_roots: Sequence[str | Path]) -> None:
+        """Keep configured personal roots only when present in complete project registry."""
+        registered = frozenset(
+            canonical for root in registered_roots
+            if (canonical := _canonical_personal_root(root)) is not None
+        )
+        self._personal_code_routes = {
+            root: paths for root, paths in self._personal_code_routes.items() if root in registered
+        }
+        self.personal_roots = frozenset(self._personal_code_routes)
+
     def bind_retrieval_store(self, store: Any) -> None:
         if not self.personal_roots or not store.state_store.enabled:
             return

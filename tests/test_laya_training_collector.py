@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from pathlib import Path
 from src.local_ai_hub.laya_training_collector import LayaTrainingCollector
@@ -25,6 +26,28 @@ def test_retrieval_capture_gate_reports_configuration_without_exposing_roots(tmp
     assert str(tmp_path) not in stats["retrieval_capture_gate"]
     scoped._stop_event.set()
     assert scoped.get_stats()["retrieval_capture_gate"] == "stopped"
+
+
+def test_personal_capture_roots_require_registry_membership(tmp_path):
+    roots = [tmp_path / "approved", tmp_path / "unregistered"]
+    for root in roots:
+        (root / "src").mkdir(parents=True)
+    collector = LayaTrainingCollector(
+        tmp_path / "laya.jsonl", tmp_path / "dpo.jsonl", tmp_path / "triplet.jsonl",
+        enabled=True, mode="personal",
+        personal_roots=[str(root) for root in roots],
+        personal_code_roots=[str(root / "src") for root in roots],
+    )
+
+    collector.restrict_personal_roots([str(roots[0])])
+
+    approved_root = os.path.normcase(str(roots[0].resolve()))
+    approved_code_root = os.path.normcase(str((roots[0] / "src").resolve()))
+    assert collector.personal_roots == frozenset({approved_root})
+    assert collector._personal_code_routes == {approved_root: frozenset({approved_code_root})}
+    collector.restrict_personal_roots(())
+    assert collector.personal_roots == frozenset()
+    assert collector._personal_code_routes == {}
 
 
 def _source_row(root, relative):

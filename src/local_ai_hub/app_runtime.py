@@ -304,6 +304,12 @@ class AppRuntimeMixin:
         self.services.set_rag(self.rag)
         self.preprocessor = ProjectPreprocessor(self.config, self.services, self.rag, self.scheduler, self.runtime, self.repo_tools, self.code_index, self.learner, self.deterministic, telemetry=self.telemetry, background_gpu=self.background_gpu, external_tools=self.external_tools, debug_traces=self.debug_traces)
         self.services.set_preprocessor(self.preprocessor)
+        from .registered_project_snapshot import registered_project_roots
+        capture_registry = registered_project_roots(
+            self.preprocessor, deadline=time.monotonic() + 0.25, count_partial=False,
+        )
+        self.training_collector.restrict_personal_roots(
+            tuple(row.root for row in capture_registry.rows) if capture_registry.complete else ()
         self.code_index.set_reindex_callback(self.preprocessor.notify_path_changed)
         self.code_index.set_eviction_callback(self.preprocessor.note_code_index_evictions)
         self.code_index.set_evicted_root_request_callback(self.preprocessor.request_code_index_rebuild)
