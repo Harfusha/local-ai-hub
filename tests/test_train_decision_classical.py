@@ -129,7 +129,7 @@ def test_shared_orchestrator_runs_bound_decision_trainer_without_persisting_rows
     }
     queued = orchestrator.enqueue("decision-cpu-fixture", recipe, manifest["sha256"])
 
-    receipt = orchestrator.run("decision-cpu-fixture")
+    receipt = orchestrator.run("decision-cpu-fixture", admit=lambda _recipe: True)
     stored = store.get_job("decision-cpu-fixture")
 
     assert queued["state"] == "queued"
@@ -213,7 +213,7 @@ def test_shared_orchestrator_retries_after_partial_decision_output_write(tmp_pat
 
     monkeypatch.setattr(trainer_module, "write_report", fail_once)
     with pytest.raises(OSError, match="synthetic report write interruption"):
-        orchestrator.run("decision-cpu-retry")
+        orchestrator.run("decision-cpu-retry", admit=lambda _recipe: True)
     assert store.get_job("decision-cpu-retry")["state"] == "failed"
     assert artifact_path.exists()
     assert not report_path.exists()
@@ -221,7 +221,7 @@ def test_shared_orchestrator_retries_after_partial_decision_output_write(tmp_pat
     monkeypatch.setattr(trainer_module, "write_report", original_write_report)
     failed = store.get_job("decision-cpu-retry")
     orchestrator.resume("decision-cpu-retry", expected_revision=failed["revision"])
-    receipt = orchestrator.run("decision-cpu-retry")
+    receipt = orchestrator.run("decision-cpu-retry", admit=lambda _recipe: True)
 
     assert receipt["state"] == "complete"
     assert report_path.exists()
