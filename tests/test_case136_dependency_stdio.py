@@ -18,6 +18,7 @@ def test_case136_cycle_and_dependency_slice_exclude_disconnected_sources(tmp_pat
         "archive.py": "import storage\n\ndef archive():\n    return storage.persist()\n",
         "storage.py": "def persist():\n    return True\n",
     }
+    sources["requirements.txt"] = "sample-package==1.2.3\n"
     for path, code in sources.items():
         (root / path).write_text(code, encoding="utf-8")
 
@@ -25,11 +26,17 @@ def test_case136_cycle_and_dependency_slice_exclude_disconnected_sources(tmp_pat
         async with repo_session(config) as call:
             cycles = await call("circular_dependencies", root, language="python")
             dependencies = await call("dependency_slice", root, query="subtotal", path="cart.py", depth=2)
-            return cycles, dependencies
+            audit = await call("audit_dependencies", root)
+            return cycles, dependencies, audit
 
     with repo_hub(tmp_path, monkeypatch, root) as (app, config, _):
         index_fixture(app, root, sources)
-        cycles, dependencies = asyncio.run(exchange(config))
+        monkeypatch.setattr(
+            app.services.deterministic,
+            "_osv_audit",
+            lambda _dependencies: ([], "offline test fixture"),
+        )
+        cycles, dependencies, audit = asyncio.run(exchange(config))
 
     assert cycles["complete"] is True and cycles["truncated"] is False, cycles
     assert cycles["has_cycles"] and cycles["cycles_found"] == 1, cycles
@@ -46,4 +53,11 @@ def test_case136_cycle_and_dependency_slice_exclude_disconnected_sources(tmp_pat
     expected = ast.parse(sources["cart.py"]).body[1:]
     actual = ast.parse(dependencies["sliced_code"]).body
     assert [ast.dump(node) for node in actual] == [ast.dump(node) for node in expected]
+    assert audit["success"] is True, audit
+    assert audit["root"] == str(root.resolve()), audit
+    assert audit["total_dependencies"] == 1, audit
+    assert audit["vulnerability_count"] == 0, audit
+    assert audit["audit_coverage"] == "limited_static_signatures", audit
+    assert audit["advisory_data_current"] is False, audit
+    assert audit["advisory_error"] == "offline test fixture", audit
     assert all((root / path).read_text(encoding="utf-8") == code for path, code in sources.items())
