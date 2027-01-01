@@ -2,6 +2,81 @@ from pathlib import Path
 
 import pytest
 
+
+def test_install_selection_policy_ranks_only_comparable_qualified_evidence(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import recipe_stock_installation as install
+
+    def candidate(cid, quality, duration, group="suite"):
+        measurement = dict(candidate_id=cid, measurement_id=cid, experiment_id=cid,
+                           comparison_key=group, receipt_sha256="a" * 64, quality_score=quality,
+                           duration_ms=duration, completed=True, truncated=False, fallback_used=False,
+                           synthetic=False, native_execution=True, physical_device_placement=True,
+                           cleanup_confirmed=True, stable_repeated_runs=True)
+        return dict(id=cid, model_id=cid, backend_id="cpu", roles=["embedding"],
+                    qualification_status="qualified", source_profile_id=cid, qualification_evidence=cid,
+                    recipe={}, qualified_measurement=measurement)
+
+    candidates = [candidate("quality", 1.0, 100), candidate("speed", 0.95, 10)]
+    monkeypatch.setattr(install, "selected_stock_recipe_candidates", lambda role: candidates)
+    monkeypatch.setattr(install, "owned_qualified_stock_candidates", lambda *a, **k: candidates)
+    monkeypatch.setattr(install, "portable_capability_for_profile", lambda _: {})
+    monkeypatch.setattr(install, "_capability_matches", lambda *a: True)
+    monkeypatch.setattr(install, "_normalize_actual_capability", lambda a: a)
+    monkeypatch.setattr(install, "compose_portable_stock_pack",
+                        lambda cid: SimpleNamespace(profile_id=cid, manifest_sha256="b" * 64))
+    def select(policy):
+        return install.plan_qualified_stock_installation(
+            tmp_path, "embedding", hardware={"capabilities": {"cpu": True}},
+            hardware_ceiling={}, actual_capabilities=[{}], selection_policy=policy,
+        )
+
+    fast = select({"priority": ["speed", "quality"], "quality_floor": 0.9})
+    strict = select({"priority": ["speed", "quality"], "quality_floor": 0.99})
+    assert fast["profile_id"] == "speed" and strict["profile_id"] == "quality"
+    assert fast["plan_sha256"] != strict["plan_sha256"]
+    assert fast["selection_policy"]["priority"] == ["speed", "quality"]
+    with pytest.raises(install.PortablePackError, match="energy_evidence_required"):
+        select({"priority": ["energy"]})
+    candidates[1]["qualified_measurement"]["comparison_key"] = "other"
+    with pytest.raises(install.PortablePackError, match="comparable_evidence_required"):
+        select({"priority": ["speed"]})
+    assert select({"priority": ["speed"], "comparison_key": "suite"})["profile_id"] == "quality"
+    for policy in ({"quality_floor": True}, {"priority": []}, {"priority": ["speed", "speed"]}, {"bad": 1}):
+        with pytest.raises(install.PortablePackError, match="selection_policy_invalid"):
+            select(policy)
+
+
+def test_cli_forwards_install_selection_policy(tmp_path, monkeypatch, capsys):
+    import json
+    from tools import recipe_discovery
+    from local_ai_hub import recipe_stock_installation
+
+    seen = {}
+    monkeypatch.setattr(recipe_stock_installation, "plan_local_qualified_stock_installation",
+                        lambda *a, **kw: seen.update(kw) or {"status": "planned"})
+    policy = {"priority": ["speed"], "quality_floor": 0.9}
+    assert recipe_discovery.main(["--plan-qualified-install", "embedding", "--state-dir", str(tmp_path),
+                                  "--selection-policy", json.dumps(policy)]) == 0
+    assert seen["selection_policy"] == policy
+    assert json.loads(capsys.readouterr().out)["status"] == "planned"
+
+
+def test_api_forwards_install_selection_policy(tmp_path, monkeypatch):
+    from local_ai_hub.http_routes_post import build_recipe_discovery_response
+    from local_ai_hub import recipe_stock_installation, state_paths
+
+    seen = {}
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda config, create: tmp_path)
+    monkeypatch.setattr(recipe_stock_installation, "plan_local_qualified_stock_installation",
+                        lambda *a, **kw: seen.update(kw) or {})
+    policy = {"priority": ["speed"], "quality_floor": 0.9}
+    build_recipe_discovery_response({"local_qualified_install_plan": True, "role": "embedding",
+                                     "selection_policy": policy}, config={})
+    assert seen["selection_policy"] == policy
+
+
+
 def test_api_local_plan_uses_only_operator_config(tmp_path, monkeypatch):
     from local_ai_hub.http_routes_post import build_recipe_discovery_response
     from local_ai_hub import state_paths

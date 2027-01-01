@@ -4,10 +4,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any
 
-from .recipe_discovery import build_recipe_discovery_plan
+from .recipe_discovery import _valid_measurement, build_recipe_discovery_plan
 from .recipe_nomic_publication import owned_qualified_stock_candidates
 from .selected_pack_installer import (
     PortablePackError, _capability_matches, _normalize_actual_capability,
@@ -16,15 +17,33 @@ from .selected_pack_installer import (
 )
 
 
+def _selection_policy(value: Mapping[str, Any] | None) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping) or set(value) - {"priority", "quality_floor", "comparison_key"}:
+        raise PortablePackError("qualified_install_selection_policy_invalid")
+    priority = value.get("priority", ["quality", "speed", "energy"])
+    floor = value.get("quality_floor")
+    group = value.get("comparison_key")
+    if (not isinstance(priority, (list, tuple)) or not priority
+            or any(type(p) is not str or p not in {"quality", "speed", "energy"} for p in priority)
+            or len(set(priority)) != len(priority)
+            or (floor is not None and (type(floor) not in (int, float) or not math.isfinite(floor) or not 0 <= floor <= 1))
+            or (group is not None and (type(group) is not str or not group.strip()))):
+        raise PortablePackError("qualified_install_selection_policy_invalid")
+    return {"priority": list(priority), "quality_floor": floor, "comparison_key": group}
+
+
 def plan_qualified_stock_installation(
     state_dir: Path, role: str, *, hardware: Mapping[str, Any],
     hardware_ceiling: Mapping[str, Any], actual_capabilities: Sequence[Mapping[str, Any]],
-    trusted_public_keys: tuple[str, ...] = (),
+    trusted_public_keys: tuple[str, ...] = (), selection_policy: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Select a signed compatible recipe using hardware ceilings, without installing."""
     if (not isinstance(hardware, Mapping) or not isinstance(hardware_ceiling, Mapping)
             or not isinstance(actual_capabilities, (list, tuple))):
         raise PortablePackError("qualified_install_inventory_invalid")
+    policy = _selection_policy(selection_policy)
     candidates = owned_qualified_stock_candidates(
         state_dir, selected_stock_recipe_candidates(role), trusted_public_keys=trusted_public_keys, hardware=hardware,
     )
@@ -49,9 +68,23 @@ def plan_qualified_stock_installation(
     # permanently select a different recipe.
     measurements = [candidate["qualified_measurement"] for candidate in compatible
                     if isinstance(candidate.get("qualified_measurement"), Mapping)]
+    if policy is not None:
+        measurements = [m for m in measurements if _valid_measurement(m)
+                        and (policy["comparison_key"] is None or m.get("comparison_key") == policy["comparison_key"])
+                        and (policy["quality_floor"] is None or m["quality_score"] >= policy["quality_floor"])]
+        groups = {m["comparison_key"] for m in measurements}
+        if len(groups) != 1:
+            raise PortablePackError("qualified_install_comparable_evidence_required")
+        if policy["priority"][0] == "energy" and not any(m.get("energy_j") is not None for m in measurements):
+            raise PortablePackError("qualified_install_energy_evidence_required")
+        eligible_ids = {m["candidate_id"] for m in measurements}
+        compatible = [c for c in compatible if c["id"] in eligible_ids]
+    suite = ({key: value for key, value in policy.items()
+              if key in {"quality_floor", "comparison_key"} and value is not None} if policy else None)
     selection = build_recipe_discovery_plan(
         hardware={**hardware, "available_resources": dict(hardware_ceiling)},
         candidates=compatible, role=role, measurements=measurements, trusted_measurements=True,
+        benchmark_suite=suite, priority=policy["priority"] if policy else ("quality", "speed", "energy"),
     )
     baseline = selection["baseline"]
     if baseline is None:
@@ -64,6 +97,8 @@ def plan_qualified_stock_installation(
             "actual_capability": actual_by_id[candidate["id"]]}
     if role == "preprocessing":
         plan["recipe"] = candidate["recipe"]
+    if policy is not None:
+        plan["selection_policy"] = policy
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {**plan, "plan_sha256": digest, "install_authorized": False, "activation_authorized": False}
 
@@ -71,6 +106,7 @@ def plan_qualified_stock_installation(
 def plan_local_qualified_stock_installation(
     state_dir: Path, role: str, *, trusted_public_keys: tuple[str, ...] = (),
     hardware_detector: Any = None, inventory_detector: Any = None,
+    selection_policy: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Plan from local inventory. Runtime execution still requires native smoke."""
     if not state_dir.is_absolute():
@@ -130,7 +166,7 @@ def plan_local_qualified_stock_installation(
                 continue
     plan = plan_qualified_stock_installation(
         state_dir, role, hardware=hardware, hardware_ceiling={"ram_mib": ram // (1024 * 1024)},
-        actual_capabilities=actual, trusted_public_keys=trusted_public_keys,
+        actual_capabilities=actual, trusted_public_keys=trusted_public_keys, selection_policy=selection_policy,
     )
     return {"plan": plan, "hardware_evidence": hardware,
             "accelerator_compatibility": accelerator_compatibility,
@@ -300,6 +336,7 @@ def install_qualified_stock_recipe(
     owner_idle: Any, register: Any, unregister: Any, activate: Any, restore_active: Any,
     artifact_paths: Mapping[str, str] | None = None, artifact_urls: Mapping[str, str] | None = None,
     smoke: Any = None, register_qualified: Any = None, gpu_admission: Any = None, cpu_admission: Any = None,
+    selection_policy: Mapping[str, Any] | None = None,
 ) -> Any:
     """Revalidate the selected version and delegate the transaction to the managed installer."""
     if install_authorized is not True or activation_authorized is not True:
@@ -307,6 +344,7 @@ def install_qualified_stock_recipe(
     plan = plan_qualified_stock_installation(
         state_dir, role, hardware=hardware, hardware_ceiling=hardware_ceiling,
         actual_capabilities=actual_capabilities, trusted_public_keys=trusted_public_keys,
+        selection_policy=selection_policy,
     )
     if plan["plan_sha256"] != expected_plan_sha256:
         raise PortablePackError("qualified_install_plan_changed")

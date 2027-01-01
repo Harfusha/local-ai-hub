@@ -433,6 +433,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="select a signed qualified recipe using local hardware, without installing")
     mode.add_argument("--plan-experiments", metavar="JSON",
                       help="plan exact baseline-first experiment identities without running them")
+    parser.add_argument("--selection-policy", metavar="JSON",
+                        help="JSON priority, quality_floor and comparison_key for qualified install planning")
     parser.add_argument("--probe-request", metavar="JSON",
                         help="explicitly probe a staged runtime while planning stock candidates")
     parser.add_argument("--trusted-public-key", action="append", default=[],
@@ -446,6 +448,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="authorize the requested local settings write or rollback")
     parser.add_argument("--output", help="write JSON result to this file (default: stdout)")
     args = parser.parse_args(argv)
+    if args.selection_policy is not None and args.plan_qualified_install is None:
+        parser.error("--selection-policy requires --plan-qualified-install")
     if args.probe_request is not None and any((
         args.list_candidates, args.record_attempt is not None, args.get_attempt is not None,
         args.inspect_task_qualification is not None, args.verify_staged_pack is not None,
@@ -547,6 +551,7 @@ def main(argv: list[str] | None = None) -> int:
             from local_ai_hub.recipe_stock_installation import plan_local_qualified_stock_installation
             result = plan_local_qualified_stock_installation(
                 Path(args.state_dir), args.plan_qualified_install, trusted_public_keys=tuple(args.trusted_public_key),
+                **({"selection_policy": json.loads(args.selection_policy)} if args.selection_policy is not None else {}),
             )
         elif args.plan_experiments is not None:
             if not args.state_dir:

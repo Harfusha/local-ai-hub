@@ -120,7 +120,8 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
             trusted_public_keys=tuple(key for key in keys if isinstance(key, str)) if isinstance(keys, list) else (),
         )
     if "local_qualified_install_plan" in payload:
-        if payload["local_qualified_install_plan"] is not True or set(payload) != {"local_qualified_install_plan", "role"}:
+        if (payload["local_qualified_install_plan"] is not True
+                or set(payload) - {"local_qualified_install_plan", "role", "selection_policy"}):
             raise ValueError("qualified_install_request_invalid")
         role = payload.get("role")
         if not isinstance(role, str) or not role.strip():
@@ -135,6 +136,7 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
         trusted_keys = tuple(key for key in keys if isinstance(key, str)) if isinstance(keys, list) else ()
         return plan_local_qualified_stock_installation(
             configured_state_dir(effective_config, create=False), role.strip(), trusted_public_keys=trusted_keys,
+            **({"selection_policy": payload["selection_policy"]} if "selection_policy" in payload else {}),
         )
     candidates = payload.get("candidates")
     if payload.get("candidate_catalog") is not None:
