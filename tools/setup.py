@@ -450,6 +450,79 @@ def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE
     return actual_revision
 
 
+def verify_candidate_runtime_overlay(source_root: Path, install_dir: Path, revision: str) -> None:
+    """Refuse an incremental runtime payload that silently drops a prior overlay."""
+    package = "src/local_ai_hub"
+    installed = install_dir / package
+    if _update_transaction_module._has_link_component(installed):
+        raise RuntimeError("installed runtime package is linked; candidate update refused")
+    if not installed.exists():
+        return  # Fresh installation, no previous runtime overlay to preserve.
+    if not installed.is_dir():
+        raise RuntimeError("installed runtime package is unavailable; candidate update refused")
+
+    report_path = install_dir / "setup-report.json"
+    try:
+        if _update_transaction_module._has_link_component(report_path) or not report_path.is_file():
+            raise ValueError("missing ordinary prior setup report")
+        with report_path.open("rb") as stream:
+            raw = stream.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            raise ValueError("prior setup report exceeds limit")
+        report = json.loads(raw)
+        prior = report.get("source_revision") if isinstance(report, dict) else None
+        if not isinstance(prior, str) or not re.fullmatch(r"[a-f0-9A-F]{40}", prior):
+            raise ValueError("missing prior source revision")
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(
+            "Cannot verify the previous candidate runtime baseline. Review a complete source install before updating."
+        ) from exc
+
+    def changed_paths(worktree: Path, base: str) -> set[str]:
+        # A temporary Git index identifies actual changes, including prior
+        # added/deleted files, without touching either repository's index.
+        with tempfile.TemporaryDirectory(prefix="hub-overlay-check-") as temporary:
+            env = {**os.environ, "GIT_INDEX_FILE": str(Path(temporary) / "index"), "GIT_OPTIONAL_LOCKS": "0"}
+            git = ["git", "-C", str(source_root), "--work-tree", str(worktree),
+                   "-c", "core.fsmonitor=false", "-c", "core.ignorestat=false",
+                   "-c", "core.sparseCheckout=false"]
+            loaded = run([*git, "read-tree", base], check=False, capture=True, timeout=60, env=env)
+            if loaded.returncode != 0:
+                raise RuntimeError("Cannot resolve the previous or candidate source revision; candidate update refused")
+            tracked = run([*git, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                           "--name-only", "-z", base, "--", package],
+                          check=False, capture=True, timeout=120, env=env)
+            added = run([*git, "ls-files", "--others", "-z", "--", package],
+                        check=False, capture=True, timeout=60, env=env)
+            if tracked.returncode != 0 or added.returncode != 0:
+                raise RuntimeError("Cannot compare runtime overlay paths; candidate update refused")
+        paths = {path for output in (tracked.stdout, added.stdout) for path in (output or "").split("\0") if path}
+        if any(not path.startswith(package + "/") or ".." in path.split("/") for path in paths):
+            raise RuntimeError("Cannot identify runtime overlay paths; candidate update refused")
+        return {
+            path for path in paths
+            if not any(fnmatch.fnmatch(part, pattern)
+                       for part in path.split("/") for pattern in _update_transaction_module.PAYLOAD_IGNORED)
+        }
+
+    previous = changed_paths(install_dir, prior.lower())
+    if not previous:
+        return
+    selected = changed_paths(source_root, revision)
+    def file_digest(file: Path) -> str | None:
+        if _update_transaction_module._has_link_component(file):
+            raise RuntimeError("linked candidate runtime path; candidate update refused")
+        return _update_transaction_module._file_digest(file) if file.exists() else None
+
+    omitted = [path for path in sorted(previous - selected)
+               if file_digest(install_dir / path) != file_digest(source_root / path)]
+    if omitted:
+        raise RuntimeError(
+            "Candidate update would drop previous runtime overlay paths: " + ", ".join(omitted)
+            + ". Include the complete reviewed dirty-path candidate instead of an incremental subset."
+        )
+
+
 def _verified_portable_source_root() -> Path | None:
     revision = VERIFIED_SOURCE_REVISION
     if revision is None:
@@ -6709,6 +6782,8 @@ def main() -> int:
         action="store_true",
         help="Development only: install current working-tree files while still pinning HEAD to --expected-revision.",
     )
+    parser.add_argument("--candidate-runtime-overlay", action="store_true",
+                        help="Development candidate: refuse silently dropping previously installed runtime overlay paths.")
     parser.add_argument("--setup-choices", type=Path, help="Explicit setup choices JSON for non-interactive runs")
     parser.add_argument("--progress-events", action="store_true", help="Emit installation phase events for a setup front end")
     parser.add_argument("--expected-install-config", help="Reviewed configuration revision to match before changing the install")
@@ -6783,6 +6858,9 @@ def main() -> int:
         parser.error("--with-desktop requires --expected-revision")
     if args.setup_choices is not None and not args.non_interactive:
         parser.error("--setup-choices requires --non-interactive")
+    if args.candidate_runtime_overlay and (not args.allow_dirty_source or not args.expected_revision
+                                           or args.generate_only or args.full_reinstall):
+        parser.error("--candidate-runtime-overlay requires a pinned development update")
     if args.expected_install_config and not re.fullmatch(r"[a-f0-9]{64}", args.expected_install_config):
         parser.error("--expected-install-config must be a SHA-256 revision")
 
@@ -6827,6 +6905,8 @@ def main() -> int:
         with installation_update_lock(install_dir):
             if args.expected_install_config:
                 verify_install_config_revision(install_dir, args.expected_install_config)
+            if args.candidate_runtime_overlay:
+                verify_candidate_runtime_overlay(SOURCE_ROOT, install_dir, args.expected_revision)
             try:
                 return run_installation(args, config_source, cfg, install_dir)
             except (Exception, KeyboardInterrupt) as exc:

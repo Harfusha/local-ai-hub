@@ -193,6 +193,7 @@ $SetupArgs = @(
     '--expected-revision', $ExpectedRevision,
     '--allow-dirty-source'
 )
+if ($CandidateMode) { $SetupArgs += '--candidate-runtime-overlay' }
 if ($Profile) { $SetupArgs += @('--profile', $Profile) }
 if ($Config) {
     $SetupArgs += @('--config', $Config)

@@ -87,6 +87,7 @@ def test_candidate_dry_run_contains_only_selected_mixed_dirty_paths(
     assert f"  modified.txt sha256={expected_hash}" in result.stdout
     assert "  deleted.txt deleted" in result.stdout
     assert "setup.py" in result.stdout
+    assert "--candidate-runtime-overlay" in result.stdout
 
     candidate = re.search(r"(local-ai-hub-candidate-[a-f0-9]{32})", result.stdout)
     assert candidate is not None, result.stdout
@@ -125,6 +126,7 @@ def test_default_dry_run_keeps_full_dirty_checkout_mode(candidate_repo: tuple[Pa
     assert f"Development install from HEAD {revision}" in result.stdout
     assert "Dirty entries in source tree: 4" in result.stdout
     assert "Exact dirty-path candidate" not in result.stdout
+    assert "--candidate-runtime-overlay" not in result.stdout
     assert f"{root / 'tools' / 'setup.py'}" in result.stdout
 
 
