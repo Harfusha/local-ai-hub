@@ -229,6 +229,7 @@ def _bind_recommended_recipe(
         options = candidate.get("experiment_options", ())
         if not isinstance(recipe, Mapping) or not isinstance(options, (list, tuple)):
             break
+        eligible_options = []
         for option in ({"id": "baseline", "parameters": recipe}, *options):
             if (not isinstance(option, Mapping) or not _text(option.get("id"))
                     or not isinstance(option.get("parameters"), Mapping)):
@@ -241,6 +242,8 @@ def _bind_recommended_recipe(
                         ("backend", "backend_id", "device", "accelerator", "runtime"))]
             if any(type(value) is str and "vulkan" in value.casefold() for value in backends):
                 continue
+            if option["id"] != "baseline":
+                eligible_options.append(option)
             identity, kind, source = _scheduled_experiment_identity(
                 candidate, option, role=role, benchmark_suite=benchmark_suite,
             )
@@ -248,6 +251,43 @@ def _bind_recommended_recipe(
                 return {"status": "canonical_experiment", "experiment_id": identity,
                         "option_id": option["id"], "recipe": {**recipe, **parameters},
                         "spec": source["spec"], "activation_authorized": False}
+        # A measured combination must bind to the same canonical identity as
+        # the tuner. Search only disjoint, eligible catalog options.
+        measured_id = measurement.get("experiment_id")
+        if (type(measured_id) is not str or len(measured_id) != 64
+                or any(char not in "0123456789abcdef" for char in measured_id)
+                or not all(isinstance(candidate.get(key), Mapping)
+                           for key in ("model_identity", "runtime_identity", "capability_predicates"))):
+            break
+        queue = [({}, [], 0)]
+        seen_configs = set()
+        checks = 0
+        for changes, option_ids, start in queue:
+            for index in range(start, min(len(eligible_options), 64)):
+                option = eligible_options[index]
+                parameters = option["parameters"]
+                if set(changes) & set(parameters):
+                    continue
+                combined = {**changes, **parameters}
+                batch = combined.get("batch_size", recipe.get("batch_size"))
+                micro = combined.get("ubatch_size", recipe.get("ubatch_size"))
+                if type(batch) is int and type(micro) is int and not 0 < micro <= batch:
+                    continue
+                identity, kind, source = _scheduled_experiment_identity(
+                    candidate, {"id": "combined", "parameters": combined}, role=role, benchmark_suite=benchmark_suite,
+                )
+                if identity in seen_configs or kind != "recipe_experiment_store_v1" or not source:
+                    continue
+                seen_configs.add(identity)
+                checks += 1
+                ids = [*option_ids, option["id"]]
+                if identity == measurement.get("experiment_id"):
+                    return {"status": "canonical_experiment", "experiment_id": identity,
+                            "option_id": "combined", "option_ids": ids, "recipe": {**recipe, **combined},
+                            "spec": source["spec"], "activation_authorized": False}
+                if checks >= 256:
+                    return {"status": "unbound_measurement"}
+                queue.append((combined, ids, index + 1))
         break
     return {"status": "unbound_measurement", "activation_authorized": False}
 
