@@ -523,10 +523,7 @@ class ServiceRepositoryMixin:
                 result.update(operation_not_started=True, request_not_sent=True)
             return result
 
-        def cancelled_after_dispatch(result: dict[str, Any] | None = None) -> dict[str, Any]:
-            response = {"success": False, "error_code": "nomic_shadow_cancelled", "cancelled": True,
-                        "candidate_only": True, "production_authorized": False, "qualified": False,
-                        "activation_allowed": False, "terminal": True, "retryable": False}
+        def retained_candidate_reference(result: dict[str, Any] | None) -> dict[str, Any]:
             if (result is not None and result.get("success") is True
                     and result.get("candidate_only") is True
                     and result.get("production_authorized") is False
@@ -535,15 +532,21 @@ class ServiceRepositoryMixin:
                     and result.get("owner_receipt_verified") is True
                     and type(result.get("index_path")) is str
                     and type(result.get("artifact_binding")) is dict):
-                response.update(stale_candidate_retained=True, index_path=result["index_path"],
-                                artifact_binding=result["artifact_binding"])
-            return response
+                return {"stale_candidate_retained": True, "index_path": result["index_path"],
+                        "artifact_binding": result["artifact_binding"]}
+            return {}
 
-        def stale_candidate(code: str) -> dict[str, Any]:
+        def cancelled_after_dispatch(result: dict[str, Any] | None = None) -> dict[str, Any]:
+            return {"success": False, "error_code": "nomic_shadow_cancelled", "cancelled": True,
+                    "candidate_only": True, "production_authorized": False, "qualified": False,
+                    "activation_allowed": False, "terminal": True, "retryable": False,
+                    **retained_candidate_reference(result)}
+
+        def stale_candidate(code: str, result: dict[str, Any]) -> dict[str, Any]:
             return {"success": False, "error_code": code, "candidate_only": True,
                     "production_authorized": False, "qualified": False,
                     "activation_allowed": False, "full_coverage_verified": False,
-                    "terminal": True, "retryable": False, "stale_candidate_retained": True}
+                    "terminal": True, "retryable": False, **retained_candidate_reference(result)}
 
         if (type(workspace) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,255}", workspace)
                 or type(device) is not str or device not in {"cpu", "cuda:0"}
@@ -663,10 +666,10 @@ class ServiceRepositoryMixin:
             finally:
                 con.close()
             if current_roster != registered_roster:
-                return stale_candidate("nomic_shadow_workspace_roster_changed")
+                return stale_candidate("nomic_shadow_workspace_roster_changed", result)
             if isinstance(rag, RAGWorkspaceRouter) and any(
                     rag.route_profile(ws) != profile for ws, profile in route_before.items()):
-                return stale_candidate("nomic_shadow_workspace_route_changed")
+                return stale_candidate("nomic_shadow_workspace_route_changed", result)
             # This count covers standalone receipts; finalizer rebuilds project rows.
             return {**result, "qualified": False, "source_count": count}
         except Exception:

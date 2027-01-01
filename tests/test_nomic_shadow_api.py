@@ -394,7 +394,8 @@ class ShadowServiceTests(unittest.TestCase):
         def producer(_config, **_kwargs):
             return {"success": True, "candidate_only": True, "production_authorized": False,
                     "activation_allowed": False, "full_coverage_verified": False,
-                    "owner_receipt_verified": True}
+                    "owner_receipt_verified": True, "index_path": "private-stage.sqlite3",
+                    "artifact_binding": {"artifact_sha256": "a" * 64}}
 
         with patch.object(service_repository, "current_execution_budget", return_value=object()), \
              patch.object(embeddings, "EmbeddingModel", self._Owner), \
@@ -405,6 +406,8 @@ class ShadowServiceTests(unittest.TestCase):
         self.assertEqual(result["error_code"], "nomic_shadow_workspace_roster_changed")
         self.assertTrue(result["terminal"])
         self.assertTrue(result["stale_candidate_retained"])
+        self.assertEqual(result["index_path"], "private-stage.sqlite3")
+        self.assertEqual(result["artifact_binding"]["artifact_sha256"], "a" * 64)
         self.assertNotIn("cleanup_unconfirmed", result)
         self.assertFalse(result["activation_allowed"])
 
