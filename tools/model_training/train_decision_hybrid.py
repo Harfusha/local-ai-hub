@@ -32,7 +32,9 @@ def train(manifest, role, seed=17, *, evaluate_test=True):
     splits = {name: [{**row, "features": hybrid_features(row["typed"], row["text"], idf)}
                      for row in rows if row["split"] == name] for name in ("train", "dev", "test")}
     l2, grouped = _grouped_regularization(splits["train"], options, seed, fold_transform=_fold)
-    bias, weights = _fit([row for row in splits["train"] if row["label"] is not None], options, seed=seed, l2=l2)
+    weighting = grouped.get("selected_class_weighting", "inverse_frequency")
+    bias, weights = _fit([row for row in splits["train"] if row["label"] is not None], options,
+                         seed=seed, l2=l2, class_weighting=weighting)
     temperature, minimum, dev = _dev_thresholds(splits["dev"], bias, weights, options)
     linear = {"format": _FORMAT, "role": role, "options": options, "bias": bias, "weights": weights,
               "temperature": temperature, "min_probability": minimum, "min_margin": dev["min_margin"]}
@@ -40,7 +42,7 @@ def train(manifest, role, seed=17, *, evaluate_test=True):
     report = {"schema_version": 1, "role": role, "dataset_manifest_sha256": digest,
               "recipe": {"algorithm": "typed-tfidf-sparse-multinomial-logistic-sgd",
                          "vocabulary_limit": 1024, "typed_transform": "signed-log1p-clipped",
-                         "epochs": 400, "learning_rate": 0.15, "l2": l2, "class_weighting": "inverse_frequency"},
+                         "epochs": 400, "learning_rate": 0.15, "l2": l2, "class_weighting": weighting},
               "grouped_validation": grouped, "seed": seed,
               "split_counts": {key: len(value) for key, value in splits.items()},
               "group_counts": {key: len({row["group_id"] for row in value}) for key, value in splits.items()},

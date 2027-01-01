@@ -79,7 +79,9 @@ def train(manifest, role, seed=17, *, evaluate_test=True):
         row["features"] = vectorize(text, idf)
     splits = {name: [row for row in rows if row["split"] == name] for name in ("train", "dev", "test")}
     l2, grouped_validation = _grouped_regularization(splits["train"], options, seed, fold_transform=_text_fold)
-    bias, weights = _fit([row for row in splits["train"] if row["label"] is not None], options, seed=seed, l2=l2)
+    weighting = grouped_validation.get("selected_class_weighting", "inverse_frequency")
+    bias, weights = _fit([row for row in splits["train"] if row["label"] is not None], options,
+                         seed=seed, l2=l2, class_weighting=weighting)
     known_dev = [row for row in splits["dev"] if row["features"]]
     if not known_dev:
         raise ValueError("development split has no known vocabulary")
@@ -90,7 +92,7 @@ def train(manifest, role, seed=17, *, evaluate_test=True):
     artifact = {"format": FORMAT, "linear": linear, "idf": idf}
     report = {"schema_version": 1, "role": role, "dataset_manifest_sha256": digest,
               "recipe": {"algorithm": "tfidf-sparse-multinomial-logistic-sgd", "vocabulary_limit": 1024,
-                         "epochs": 400, "learning_rate": 0.15, "l2": l2, "class_weighting": "inverse_frequency"},
+                         "epochs": 400, "learning_rate": 0.15, "l2": l2, "class_weighting": weighting},
               "grouped_validation": grouped_validation,
               "seed": seed, "split_counts": {k: len(v) for k, v in splits.items()},
               "group_counts": {k: len({r["group_id"] for r in v}) for k, v in splits.items()},
