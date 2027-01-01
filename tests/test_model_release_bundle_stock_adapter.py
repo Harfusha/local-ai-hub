@@ -129,7 +129,7 @@ class BundleStockAdapterTests(unittest.TestCase):
         bundle = replace(self.bundle, presets=(preset,))
         plan_payload = {
             key: value for key, value in self.plan.items()
-            if key not in {"plan_sha256", "install_authorized", "activation_authorized"}
+            if key not in {"plan_sha256", "install_authorized", "activation_authorized", "qualified_version"}
         }
         plan_payload["role"] = "vision"
         digest = hashlib.sha256(
@@ -138,7 +138,7 @@ class BundleStockAdapterTests(unittest.TestCase):
         plan = {**plan_payload, "plan_sha256": digest,
                 "install_authorized": False, "activation_authorized": False}
 
-        with self.assertRaisesRegex(BundleStockBindingError, "bundle_stock_model_mismatch"):
+        with self.assertRaisesRegex(BundleStockBindingError, "stock_plan_qualification_missing"):
             bind_bundle_preset_to_stock_plan(
                 bundle, preset_id=preset.preset_id, hardware_fingerprint=self.hardware,
                 current_route=self.route, stock_plan=plan, stock_pack=self.pack,
