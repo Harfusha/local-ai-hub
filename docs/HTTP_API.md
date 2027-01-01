@@ -168,6 +168,10 @@ The service defaults to `127.0.0.1:11435`. `/health` is a lightweight liveness e
 training dashboards. Response includes role and per-role stage counts, approved
 group counts, example stage counts, teacher queue counts by status, training job
 counts by state, and an `open` job count for queued, running, and paused jobs.
+`capture_configuration` reports configured enablement, mode and root counts
+without disclosing paths. `content_capture_configured` requires personal mode,
+enablement and at least one configured personal root. It does not prove that
+any example was collected or approved. Invalid or missing configuration is null.
 It never returns sample inputs, labels, teacher response bodies, local paths, or
 secrets. Decision artifact integrity, contract version, qualification ID, SHA-256, and
 activation revision appear per role in `decision_artifacts` without local paths.
