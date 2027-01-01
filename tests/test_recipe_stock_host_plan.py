@@ -29,20 +29,30 @@ def test_install_selection_policy_ranks_only_comparable_qualified_evidence(tmp_p
     monkeypatch.setattr(install, "_normalize_actual_capability", lambda a: a)
     monkeypatch.setattr(install, "compose_portable_stock_pack",
                         lambda cid: SimpleNamespace(profile_id=cid, manifest_sha256="b" * 64))
-    def select(policy):
+    def select(policy, current_resources=None):
         return install.plan_qualified_stock_installation(
             tmp_path, "embedding", hardware={
                 "capabilities": {"cpu": True},
+                "available_resources": current_resources or {},
                 "static_capabilities": {
                     "os": "windows", "architecture": "amd64", "cpu_isa_flags": ["avx", "avx2"],
                     "logical_cpu_threads": 8, "installed_physical_ram_bytes": 16 * 1024**3,
                 },
-            }, hardware_ceiling={}, actual_capabilities=[{}], selection_policy=policy,
+            }, hardware_ceiling={"ram_mib": 16384, "vram_mib": 8192},
+            actual_capabilities=[{}], selection_policy=policy,
         )
 
     fast = select({"priority": ["speed", "quality"], "quality_floor": 0.9})
     strict = select({"priority": ["speed", "quality"], "quality_floor": 0.99})
     assert fast["profile_id"] == "speed" and strict["profile_id"] == "quality"
+    low_transient_memory = select(
+        {"priority": ["speed", "quality"], "quality_floor": 0.9}, {"ram_mib": 256, "vram_mib": 0}
+    )
+    high_transient_memory = select(
+        {"priority": ["speed", "quality"], "quality_floor": 0.9}, {"ram_mib": 65536, "vram_mib": 32768}
+    )
+    assert low_transient_memory["profile_id"] == high_transient_memory["profile_id"] == "speed"
+    assert low_transient_memory["plan_sha256"] == high_transient_memory["plan_sha256"]
     assert fast["qualified_portable_requirements"]["isa_features"] == ["avx2"]
     assert fast["portable_hardware_evidence"]["static_capabilities"]["cpu_isa_flags"] == ["avx", "avx2"]
     assert fast["plan_sha256"] != strict["plan_sha256"]
