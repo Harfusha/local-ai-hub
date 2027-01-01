@@ -58,6 +58,7 @@ def test_staging_rechecks_plan_and_records_only_pending_evidence(tmp_path, monke
         profile_id="fixture", manifest_sha256="a" * 64, manifest_bytes=b"manifest"))
     monkeypatch.setattr(staging, "ManagedArtifactStore", lambda path: path)
     calls = []
+    monkeypatch.setattr(staging, "ensure_qualified_recipe_local", lambda *a, **kw: None)
 
     def install(raw, **kwargs):
         calls.append(kwargs)
@@ -105,6 +106,7 @@ def test_staging_receipt_failure_preserves_stage_for_recovery(tmp_path, monkeypa
     monkeypatch.setattr(staging, "compose_portable_stock_pack", lambda _: SimpleNamespace(
         profile_id="fixture", manifest_sha256="a" * 64, manifest_bytes=b"manifest"))
     monkeypatch.setattr(staging, "ManagedArtifactStore", lambda path: path)
+    monkeypatch.setattr(staging, "ensure_qualified_recipe_local", lambda *a, **kw: None)
     monkeypatch.setattr(staging, "install_managed_stock_pack_from_store", lambda *_a, **_kw: "stage")
     monkeypatch.setattr(staging, "serialize_stage_receipt", lambda _: (b"stage", "d" * 64))
     def fail(*_args):

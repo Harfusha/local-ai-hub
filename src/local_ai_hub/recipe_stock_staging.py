@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .managed_artifact_store import ManagedArtifactStore
+from .recipe_nomic_publication import ensure_qualified_recipe_local
 from .recipe_stock_installation import _record_evidence, plan_local_qualified_stock_installation
 from .selected_pack_installer import (
     PortablePackError, compose_portable_stock_pack, install_managed_stock_pack_from_store,
@@ -51,6 +52,7 @@ def stage_local_qualified_stock_recipe(
     pack = compose_portable_stock_pack(plan["profile_id"])
     if pack.manifest_sha256 != plan["manifest_sha256"]:
         raise PortablePackError("qualified_install_plan_changed")
+    ensure_qualified_recipe_local(state, plan["qualified_version"], trusted_public_keys=trusted_public_keys)
     stage = install_managed_stock_pack_from_store(
         pack.manifest_bytes, expected_sha256=pack.manifest_sha256, profile_id=pack.profile_id,
         actual_capability=plan["actual_capability"], artifact_store=ManagedArtifactStore(artifact_store_root),

@@ -235,6 +235,18 @@ verify the installation again and obtain scheduler capacity before starting its
 owned CPU process. No service restart, model download or runtime success is
 implied by a settings receipt.
 
+## Fresh setup staging
+
+Fresh setup stages compatible signed stock recipes when model provisioning is
+enabled and `recipe_discovery.trusted_public_keys` contains approved release
+signers. Existing installations and explicit Ollama-only selections are left
+unchanged. Set `recipe_discovery.models_root` or
+`LOCAL_AI_HUB_MODELS_ROOT` to an absolute central model directory. Windows
+defaults to `C:/AI/models`. The content store lives under that directory.
+No compatible signed recipe means no staging for that role. Setup does not
+run native smoke or activate the staged recipe. Use the reviewed preparation
+flow for those separate steps.
+
 ## Stage a qualified stock pack
 
 The local desktop HTTP route `POST /api/models/manage` also accepts

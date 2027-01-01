@@ -6902,6 +6902,13 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             # This marker scopes candidate access to the reviewed provisioning
             # run. It is intentionally absent from the persisted runtime config.
             effective["_setup_ollama_models"] = set(args.ollama_model)
+        from local_ai_hub.recipe_stock_setup import fresh_stock_staging_request
+        stock_request = fresh_stock_staging_request(
+            effective, install_dir, allow_download=not getattr(args, "skip_model_pull", False)
+            and not getattr(args, "ollama_model", None),
+        )
+        if stock_request is not None:
+            effective["_setup_qualified_stock"] = stock_request
         return install_managed_runtime(args, prepared, effective, install_dir, setup_choices)
 
 
@@ -7306,6 +7313,10 @@ def install_managed_runtime(
             native_preprocessing_report = provision_native_preprocessing_models(
                 cfg, skip_download=bool(args.skip_model_pull),
             )
+            if cfg.get("_setup_qualified_stock"):
+                from local_ai_hub.recipe_stock_setup import stage_fresh_stock_recipes
+                stock_report = stage_fresh_stock_recipes(cfg["_setup_qualified_stock"])
+                log("Qualified stock staging (runtime inactive): " + json.dumps(stock_report, ensure_ascii=False))
             managed_llama_cpp_selected = (llama_cpp_managed_selected(cfg)
                                           or llama_cpp_backend_selection(cfg) == "ollama + llama.cpp (managed)")
             managed_llama_cpp_ok = ensure_llama_cpp_for_setup(cfg)
