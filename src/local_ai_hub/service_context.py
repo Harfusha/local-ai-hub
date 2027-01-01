@@ -310,10 +310,12 @@ class ServiceContextMixin:
                 return {"success": False, "degraded": True, "degraded_reason": "no_authoritative_evidence", "warnings": []}
             focus = [self._adaptive_label(item, 80) for item in tuple(getattr(request, "focus", ()) or ())[:16]]
             model_focus = ["focus-" + hashlib.sha256(item.encode("utf-8", "replace")).hexdigest()[:12] for item in focus if item]
-            phase = self._adaptive_label(request.phase, 80)
+            phase_label = self._adaptive_label(request.phase, 80)
+            phase = phase_label
             if phase.casefold() not in {"plan", "discover", "edit", "implementation", "review", "test", "handoff"}:
                 phase = "other"
-            preload_profile = self._adaptive_label(request.preload_profile, 120)
+            preload_label = self._adaptive_label(request.preload_profile, 120)
+            preload_profile = preload_label
             if preload_profile.casefold() not in {"", "default", "plan", "edit", "review", "test", "handoff"}:
                 preload_profile = "profile-" + hashlib.sha256(preload_profile.encode("utf-8", "replace")).hexdigest()[:12]
             payload = {
@@ -337,10 +339,10 @@ class ServiceContextMixin:
                 "repository_revision": str(revision)[:200],
                 "task_id": request.task_id,
                 "session_id": request.session_id,
-                "phase": self._adaptive_label(request.phase, 80),
+                "phase": phase_label,
                 "memory_revision": str(memory_revision)[:200],
                 "focus": tuple(focus),
-                "preload_profile": self._adaptive_label(request.preload_profile, 120),
+                "preload_profile": preload_label,
                 "changed_paths": tuple(request.changed_paths),
                 "query": self._adaptive_label(request.query, 800),
                 "retrieval_config_revision": stable_hash({

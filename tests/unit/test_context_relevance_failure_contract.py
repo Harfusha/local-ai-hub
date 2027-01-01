@@ -68,6 +68,66 @@ def test_adaptive_relevance_prefers_configured_context_relevance_model():
     assert captured["model"] == "fixture-context"
 
 
+@pytest.mark.parametrize(
+    ("phase", "preload_profile", "payload_phase", "payload_profile"),
+    [
+        ("edit", "default", "edit", "default"),
+        ("private-" + "x" * 100, "private-" + "y" * 140, "other", None),
+    ],
+)
+def test_adaptive_relevance_reuses_bounded_labels_without_changing_projections(
+    phase, preload_profile, payload_phase, payload_profile
+):
+    import hashlib
+    import json
+
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.consistency_guard = _Guard()
+    service.config = {"models": {"context_relevance_model": "fixture-context"}}
+    calls = []
+    original_label = service._adaptive_label
+
+    def label(value, limit=160):
+        calls.append((value, limit))
+        return original_label(value, limit)
+
+    service._adaptive_label = label
+    captured = {}
+
+    def generate(_model, prompt, *_args, **_kwargs):
+        captured["payload"] = json.loads(prompt)
+        return {"success": False, "error_code": "model_request_timeout", "timed_out": True}
+
+    service._generate = generate
+    service._repo_cached = lambda _op, _root, params, compute: captured.update(params=params) or compute()
+    request = SimpleNamespace(
+        root="C:/repo",
+        task_id="task-1",
+        session_id="session-1",
+        phase=phase,
+        preload_profile=preload_profile,
+        focus=(),
+        changed_paths=(),
+        query="inspect code",
+        token_budget=512,
+    )
+
+    service._adaptive_relevance(
+        request, ({"evidence_id": "evidence-1", "path": "src/main.py"},), "rev-1", "mem-1"
+    )
+
+    phase_label = original_label(phase, 80)
+    preload_label = original_label(preload_profile, 120)
+    assert calls.count((phase, 80)) == 1
+    assert calls.count((preload_profile, 120)) == 1
+    assert captured["params"]["phase"] == phase_label
+    assert captured["params"]["preload_profile"] == preload_label
+    assert captured["payload"]["phase"] == payload_phase
+    if payload_profile is None:
+        payload_profile = "profile-" + hashlib.sha256(preload_label.encode("utf-8", "replace")).hexdigest()[:12]
+    assert captured["payload"]["preload_profile"] == payload_profile
+
+
 def test_semantic_critic_returns_only_findings_with_current_evidence():
     service = LocalAIServices.__new__(LocalAIServices)
     accepted = []
