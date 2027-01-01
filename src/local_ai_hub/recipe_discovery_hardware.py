@@ -145,6 +145,44 @@ def _windows_cpu_isa(processor_feature_present: Callable[[int], Any] | None = No
         return None
 
 
+def _darwin_sysctl_bool(name: str) -> bool | None:
+    """Read one explicit Boolean hw.optional sysctl value on macOS."""
+    try:
+        import ctypes
+
+        native = ctypes.CDLL(None, use_errno=True).sysctlbyname
+        native.argtypes = [
+            ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
+            ctypes.c_void_p, ctypes.c_size_t,
+        ]
+        native.restype = ctypes.c_int
+        value = ctypes.c_uint32()
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        if (native(name.encode("ascii"), ctypes.byref(value), ctypes.byref(size), None, 0) != 0
+                or size.value != ctypes.sizeof(value) or value.value not in (0, 1)):
+            return None
+        return value.value == 1
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
+def _darwin_cpu_isa(
+    sysctl_reader: Callable[[str], Any] | None = None,
+) -> dict[str, bool] | None:
+    """Report only ARM AdvSIMD explicitly confirmed by macOS sysctls."""
+    query = sysctl_reader or _darwin_sysctl_bool
+    try:
+        arm64 = query("hw.optional.arm64")
+        if type(arm64) is not bool or not arm64:
+            return None
+        advsimd = query("hw.optional.AdvSIMD")
+        if type(advsimd) is not bool:
+            return None
+        return {"arm_neon": True} if advsimd else {}
+    except (OSError, TypeError, ValueError):
+        return None
+
+
 def _detect_cpu_isa() -> dict[str, bool] | None:
     if sys.platform == "win32":
         return _windows_cpu_isa()
@@ -154,6 +192,8 @@ def _detect_cpu_isa() -> dict[str, bool] | None:
         except OSError:
             return None
         return _linux_cpu_isa(cpuinfo) or None
+    if sys.platform == "darwin":
+        return _darwin_cpu_isa()
     return None
 
 
