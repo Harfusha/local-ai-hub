@@ -270,6 +270,9 @@ class ModelPipelineStore:
         if task not in record["task_types"]:
             raise ValueError("feedback task does not belong to the captured record")
         sample = dict(record["sample"])
+        # Reject unusable task inputs before creating a feedback variant.
+        from .training_teacher_worker import TeacherQueueWorker
+        TeacherQueueWorker._captured_input(task, sample)
         sample["task_types"] = [task]
         sample["feedback"] = {
             "source_record_id": record_id, "task": task, "reviewer": reviewer.strip(),

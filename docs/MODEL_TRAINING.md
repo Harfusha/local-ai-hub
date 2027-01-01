@@ -128,6 +128,14 @@ the selected teacher; repeating the same correction reuses the record and queue.
 The original result and approval remain unchanged. The teacher receives the
 correction as untrusted evidence. Human approval is still separate.
 
+An authorized HTTP client can also submit a correction with
+`POST /api/model-training/teacher/queue`. Supply `action: "feedback"`,
+`record_id`, matching `confirm_record_id`, `task`, a `correction` object,
+`reviewer` and `reason`. Personal training capture must be enabled.
+The reviewer is a client-asserted identity, recorded with the `http-client:`
+prefix. The endpoint queues an unapproved variant and never runs a teacher
+or approves a label. Restricted modes block this mutation.
+
 Teacher proposals use a durable SQLite queue keyed by captured record and task. `teacher-claim` obtains a fenced lease; after worker crash, another worker can reclaim it once lease expires. `teacher-submit` validates proposal schema and binds decision options, contract and request to captured data; verified proposals move only to `candidate`. Human approval still requires the separate `approve` command. Proposal JSON must stay under `state_dir`; the CLI does not invoke a model.
 
 ```powershell

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
-
 from local_ai_hub import http_api_post
 from local_ai_hub.http_api_post import HttpPostHelpersMixin
 from local_ai_hub.http_route_registry import select_http_routes, select_post_handler
@@ -27,6 +25,48 @@ def _invoke(monkeypatch, store, payload):
     handler = _CaptureHandler()
     handler._handle_post_model_training_control(payload)
     return handler.sent
+
+
+def test_feedback_http_is_opt_in_unreviewed_and_blocked_in_gaming(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    sample = {
+        "task_types": ["decision"], "role": "context_budget",
+        "input": {"features": {"tokens": 100}}, "allowed_options": ["compact", "standard"],
+        "contract_version": "laya-decision-v1", "group_id": "fixture",
+        "provenance": {"source": "synthetic-fixture"}, "result": {"suggestion": "compact"},
+    }
+    record = store.record(sample, capture_authorized=True)
+    payload = {
+        "action": "feedback", "record_id": record["record_id"], "confirm_record_id": record["record_id"],
+        "task": "decision", "correction": {"selected": "standard"},
+        "reviewer": "fixture", "reason": "Synthetic correction",
+    }
+    path = "/api/model-training/teacher/queue"
+    assert select_post_handler(select_http_routes("POST", path)) == "_handle_post_model_training_teacher_queue"
+    assert _http_mode_policy("POST", path, payload) == "blocked"
+    app = SimpleNamespace(model_pipeline=store, config={"training_capture": {"enabled": False}})
+    monkeypatch.setattr(http_api_post.services_module, "APP", app)
+    handler = _CaptureHandler()
+    handler._handle_post_model_training_teacher_queue(payload)
+    assert handler.sent[0] == 403
+    app.config["training_capture"] = {"enabled": True, "mode": "personal"}
+    invalid = store.record({**sample, "allowed_options": []}, capture_authorized=True)
+    count = store.summary()["example_count"]
+    handler._handle_post_model_training_teacher_queue({
+        **payload, "record_id": invalid["record_id"], "confirm_record_id": invalid["record_id"],
+    })
+    assert handler.sent[0] == 400 and store.summary()["example_count"] == count
+    handler._handle_post_model_training_teacher_queue({**payload, "confirm_record_id": "wrong"})
+    assert handler.sent[0] == 400
+    handler._handle_post_model_training_teacher_queue(payload)
+    status, body = handler.sent
+    assert status == 200 and body["feedback"]["teacher"]["status"] == "queued"
+    corrected = store.get_record(body["feedback"]["record_id"], retrieval_authorized=True)
+    assert corrected["stage"] == "normalized"
+    assert corrected["sample"]["feedback"]["reviewer"] == "http-client:fixture"
+    assert store.get_record(record["record_id"], retrieval_authorized=True)["stage"] == "raw"
+    handler._handle_post_model_training_teacher_queue(payload)
+    assert handler.sent[1]["feedback"]["teacher"]["queue_id"] == body["feedback"]["teacher"]["queue_id"]
 
 
 def test_control_route_is_registered_and_gaming_allows_exact_lightweight_controls() -> None:

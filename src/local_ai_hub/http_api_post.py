@@ -52,6 +52,52 @@ class HttpPostHelpersMixin:
         })
 
     def _handle_post_model_training_teacher_queue(self, payload: Any) -> None:
+        if isinstance(payload, dict) and payload.get("action") == "feedback":
+            fields = {"action", "record_id", "task", "correction", "reviewer", "reason", "confirm_record_id"}
+            if (set(payload) != fields or not isinstance(payload.get("record_id"), str)
+                    or payload["confirm_record_id"] != payload["record_id"]
+                    or not isinstance(payload.get("task"), str)
+                    or not isinstance(payload.get("correction"), dict)
+                    or not isinstance(payload.get("reviewer"), str)
+                    or not 1 <= len(payload["reviewer"].strip()) <= 148
+                    or not isinstance(payload.get("reason"), str)):
+                self._send(400, {"success": False, "error": "exact feedback fields and matching confirmation required",
+                                 "terminal": True, "retryable": False}); return
+            app = services_module.APP
+            config = getattr(app, "config", {})
+            capture = config.get("training_capture", {}) if isinstance(config, Mapping) else {}
+            if not isinstance(capture, Mapping) or capture.get("enabled") is not True or capture.get("mode") != "personal":
+                self._send(403, {"success": False, "error": "personal training capture is disabled",
+                                 "terminal": True, "retryable": False}); return
+            store = getattr(app, "model_pipeline", None)
+            if store is None:
+                self._send(503, {"success": False, "error": "shared model pipeline store is unavailable",
+                                 "terminal": False, "retryable": True}); return
+            try:
+                result = store.record_feedback(
+                    payload["record_id"], payload["task"], payload["correction"],
+                    reviewer="http-client:" + payload["reviewer"].strip(), reason=payload["reason"],
+                    capture_authorized=True,
+                )
+                if result["stage"] == "raw":
+                    try:
+                        store.transition(result["record_id"], "normalized", {"normalizer": "local-feedback-v1"})
+                    except ValueError:
+                        current = store.get_record(result["record_id"], retrieval_authorized=True)
+                        if current is None or current["stage"] == "raw":
+                            raise
+                        result["stage"] = current["stage"]
+                if result["stage"] in ("raw", "normalized"):
+                    result["teacher"] = store.enqueue_teacher(result["record_id"], payload["task"],
+                                                              capture_authorized=True)
+                    result["stage"] = "normalized"
+            except KeyError:
+                self._send(404, {"success": False, "error": "captured record not found",
+                                 "terminal": True, "retryable": False}); return
+            except (TypeError, ValueError, PermissionError):
+                self._send(400, {"success": False, "error": "feedback failed validation or capture checks",
+                                 "terminal": True, "retryable": False}); return
+            self._send(200, {"success": True, "feedback": result}); return
         if isinstance(payload, dict) and payload.get("action") == "control":
             if set(payload) != {"action", "queue_id", "operation", "expected_revision", "confirm"}:
                 self._send(400, {"success": False, "error": "exact control fields required",
