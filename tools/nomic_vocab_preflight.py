@@ -13,6 +13,8 @@ ZIP_SHA = "5b63558a6c7046cdc032547d16044d8fc395f138a2796b5c243c77f40c66c684"
 ROLE_SHA = "bb96badc5459622e3ad6f26856ed0a4f5006c10aeed7d8f23175cc84670c63d9"
 ROLE_CANONICAL = "2e018ebac5261cc12e702012dfbb94b6ce21575db5de3feb7746c9c5d5969bd7"
 MANIFEST_SHA = "065ce87d3f413e547bfaa828172b4b3062a1a5eb0a26c443fdc977d7e16c2580"
+# SHA-256 of canonical(wire/v3-manifest.json["rows"]) in the pinned archive.
+ORDERED_ROWS_SHA = "0b3168cb86471f6159be640b249b2f720fede6e115783cbc54958f8238342f2c"
 HELPER_SHA = "d1471345cb4a612221f120c88e2aa95892bba2f2efbb721633e8f8bc1863f764"
 MODEL_SHA = "a6546bdf4e46288c93d79e6292bbdd8efa7ca87c242a8e60afa9cbacdc641471"
 ENGINE_SHA = "1a67aa96bbe7d7bf1f3803f8bf754089b3a5bce6d4fa32f297febc4795e31eeb"
@@ -174,7 +176,13 @@ def plan(recipe_path, archive_path):
 
 def project_count_output(raw, rows):
     """Parse carrier stdout as untrusted counts. This does not authenticate execution."""
-    require(type(raw) is bytes and 0 < len(raw) <= 560 and len(rows) == 80, "count output bounds")
+    require(type(raw) is bytes and 0 < len(raw) <= 560 and type(rows) is list and len(rows) == 80,
+            "count output bounds")
+    # Carrier stdout is positional only. Bind it to the exact snapshot used
+    # for the frozen frame, even if the caller changed rows after validation.
+    snapshot = canonical(rows)
+    require(digest(snapshot) == ORDERED_ROWS_SHA, "ordered count identity mismatch")
+    rows = strict_json(snapshot)
     separator = b"\r\n" if b"\r\n" in raw else b"\n"
     require(raw.endswith(separator), "count output terminator")
     lines = raw[:-len(separator)].split(separator)
@@ -184,8 +192,6 @@ def project_count_output(raw, rows):
         require(1 <= len(line) <= 5 and line.isdigit() and not line.startswith(b"0"), "invalid count")
         count = int(line)
         require(1 <= count <= 65536, "count out of bounds")
-        require(row["role"] in ("document", "query") and row["language"] in ("cs", "en")
-                and len(row["id_sha256"]) == 64, "invalid count identity")
         result.append({"id_sha256": row["id_sha256"], "role": row["role"], "language": row["language"],
                        "token_count": count, "over512": count > 512})
     return {"schema": "nomic_vocab_count_projection.v1", "status": "UNAUTHENTICATED_COUNTS",

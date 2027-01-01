@@ -29,6 +29,7 @@ def fixture_roster(monkeypatch):
             wires.append(wire)
     frame = struct.pack("<I", 80) + b"".join(struct.pack("<I", len(w)) + w for w in wires)
     monkeypatch.setattr(preflight, "ROLE_CANONICAL", preflight.digest(preflight.canonical(role)))
+    monkeypatch.setattr(preflight, "ORDERED_ROWS_SHA", preflight.digest(preflight.canonical(rows)))
     manifest = {"schema": "nomic_frozen_blind_wire_manifest.v3", "model_sha256": preflight.MODEL_SHA,
                 "runtime_expected_tag": "b13584", "context_limit_tokens": 512,
                 "flags": {"add_special": True, "parse_special": True, "with_pieces": False},
@@ -107,6 +108,26 @@ def test_count_projection_is_bounded_and_not_qualification(monkeypatch):
             preflight.project_count_output((bad + b"\n") * 80, rows)
     with pytest.raises(ValueError):
         preflight.project_count_output(b"1\n" * 79, rows)
+
+
+@pytest.mark.parametrize("change", ["swap", "duplicate", "id", "wire", "role", "language"])
+def test_positional_counts_reject_identity_drift_after_frame_validation(monkeypatch, change):
+    role, manifest = fixture_roster(monkeypatch)
+    rows, _ = preflight._validated_role_frame(role, manifest)
+    if change == "swap":
+        rows[0], rows[1] = rows[1], rows[0]
+    elif change == "duplicate":
+        rows[1] = dict(rows[0])
+    elif change == "id":
+        rows[0]["id_sha256"] = "x" * 64
+    elif change == "wire":
+        rows[0]["wire_sha256"] = "0" * 64
+    elif change == "role":
+        rows[0]["role"] = "query"
+    else:
+        rows[0]["language"] = "en"
+    with pytest.raises(ValueError, match="ordered count identity"):
+        preflight.project_count_output(b"513\n" + b"512\n" * 79, rows)
 
 
 def test_pinned_helper_is_not_dispatch_authority(tmp_path, monkeypatch):
