@@ -185,6 +185,69 @@ TOOLS = [
 ]
 
 
+def _bootstrap_prompt_projection(bootstrap: dict[str, Any]) -> dict[str, Any]:
+    """Reuse exact graph rows in the automatically collected prompt evidence."""
+    deterministic = bootstrap.get("deterministic")
+    graph = bootstrap.get("code_index")
+    if not isinstance(deterministic, dict) or not isinstance(graph, dict):
+        return bootstrap
+    root = deterministic.get("root")
+    if (deterministic.get("success") is not True or graph.get("success") is not True
+            or not isinstance(root, str) or not root or graph.get("root") != root
+            or graph.get("stale") is not False):
+        # The direct code index explicitly distinguishes current from unknown
+        # candidates. Do not equate an unknown freshness flag with current.
+        return bootstrap
+    for result in (deterministic, graph):
+        if any(result.get(flag, False) is not False for flag in (
+            "stale", "degraded", "partial", "truncated", "has_more", "outcome_unknown",
+            "in_progress", "cleanup_unconfirmed",
+        )):
+            return bootstrap
+        cache = result.get("workspace_cache")
+        if "workspace_cache" in result and (
+            not isinstance(cache, dict) or cache.get("stale") is not False or cache.get("degraded") is not False
+        ):
+            return bootstrap
+    truncation = graph.get("truncation")
+    if "truncation" in graph and (
+        not isinstance(truncation, dict) or truncation.get("candidate_cap_reached", False) is not False
+    ):
+        return bootstrap
+    nested = deterministic.get("code_index")
+    if not isinstance(nested, dict) or "exact_duplicate_rows_at" in graph:
+        return bootstrap
+    duplicates = {}
+    for key in ("symbols", "references", "edges"):
+        earlier = nested.get(key)
+        later = graph.get(key)
+        if not isinstance(earlier, list) or not earlier or not isinstance(later, list):
+            continue
+        if not all(isinstance(row, dict) for row in earlier + later):
+            continue
+        try:
+            # Compare entire lists in their original order with JSON types
+            # preserved, instead of merging partially overlapping coordinates.
+            if json.dumps(earlier, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False) == (
+                json.dumps(later, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            ):
+                duplicates[key] = "deterministic.code_index." + key
+        except (TypeError, ValueError, RecursionError):
+            continue
+    if not duplicates:
+        return bootstrap
+    prompt_graph = {key: value for key, value in graph.items() if key not in duplicates}
+    prompt_graph["exact_duplicate_rows_at"] = duplicates
+    # Keep the first evidence occurrence, all independent graph metadata,
+    # and an explicit source pointer. Avoid growing the prompt for tiny rows.
+    try:
+        if len(json_dumps(prompt_graph, default=str)) >= len(json_dumps(graph, default=str)):
+            return bootstrap
+    except (TypeError, ValueError, RecursionError):
+        return bootstrap
+    return {**bootstrap, "code_index": prompt_graph}
+
+
 class ToolAwareLocalAgent:
     """Bounded read-only Ollama agent loop over Local AI Hub's own cached tooling."""
 
@@ -775,7 +838,9 @@ class ToolAwareLocalAgent:
             if pre:
                 context_parts.append(f"PREPROCESSED CACHE:\n{pre}")
             if prepared_bootstrap:
-                context_parts.append("PRECOMPUTED INTELLIGENCE:\n" + self._trim(prepared_bootstrap))
+                prompt_bootstrap = (prepared_bootstrap if bootstrap_snapshot else
+                                    _bootstrap_prompt_projection(prepared_bootstrap))
+                context_parts.append("PRECOMPUTED INTELLIGENCE:\n" + self._trim(prompt_bootstrap))
             if seed_context:
                 context_parts.append(f"SEED EVIDENCE:\n{seed_context}")
             package = build_prompt(
