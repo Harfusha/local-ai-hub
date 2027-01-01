@@ -80,6 +80,21 @@ def _char_shingles(text: str) -> set[str]:
     return {text[index:index + 4] for index in range(max(0, len(text) - 3))}
 
 
+def _embedding_split_components(inputs: Any) -> list[str]:
+    """Normalize each retrieval query/document for cross-split leakage checks."""
+    if not isinstance(inputs, Mapping):
+        raise ValueError("embedding example needs query and candidate texts")
+    query, texts = inputs.get("query"), inputs.get("candidate_texts")
+    if (not isinstance(query, str) or not query.strip() or not isinstance(texts, list)
+            or not 2 <= len(texts) <= 16
+            or any(not isinstance(text, str) or not text.strip() for text in texts)):
+        raise ValueError("embedding example needs query and candidate texts")
+    components = [query, *texts]
+    if any(len(text) > _MAX_SPLIT_SHINGLES + 3 for text in components):
+        raise ValueError("split duplicate scan exceeds bounded shingle limit")
+    return [" ".join(unicodedata.normalize("NFKC", text).split()).casefold() for text in components]
+
+
 class ModelPipelineStore:
     """SQLite event store for shared role examples and resumable job receipts."""
 
@@ -630,34 +645,46 @@ class ModelPipelineStore:
         record_groups: list[str] = []
         shingle_count = 0
         comparisons = 0
-        for index, row in enumerate(selected):
+        component_groups: dict[str, str] = {}
+        for row in selected:
             sample = json.loads(row["sample_json"])
-            shingles = _char_shingles(_near_duplicate_text(sample.get("input")))
-            shingle_count += len(shingles)
-            if shingle_count > _MAX_SPLIT_SHINGLES:
-                raise ValueError("split duplicate scan exceeds bounded shingle limit")
-            candidates: set[int] = set()
-            for shingle in shingles:
-                candidates.update(shingle_buckets.get(shingle, ()))
+            inputs = sample.get("input")
+            components = (_embedding_split_components(inputs) if task_type == "embedding"
+                          else [_near_duplicate_text(inputs)])
             group = row["group_id"]
-            for previous_index in sorted(candidates):
-                previous_group = record_groups[previous_index]
-                if find(group) == find(previous_group):
-                    continue
-                comparisons += 1
-                if comparisons > _MAX_DUPLICATE_COMPARISONS:
-                    raise ValueError("split duplicate scan exceeds comparison limit; review examples before retry")
-                previous_shingles = record_shingles[previous_index]
-                union_size = len(shingles | previous_shingles)
-                similarity = len(shingles & previous_shingles) / union_size if union_size else 1.0
-                if similarity >= _NEAR_DUPLICATE_JACCARD:
+            for component in components:
+                if task_type == "embedding":
+                    component_key = _sha256(component.encode("utf-8"))
+                    previous_group = component_groups.setdefault(component_key, group)
                     left, right = find(group), find(previous_group)
                     if left != right:
                         parent[max(left, right)] = min(left, right)
-            record_shingles.append(shingles)
-            record_groups.append(group)
-            for shingle in sorted(shingles):
-                shingle_buckets.setdefault(shingle, []).append(index)
+                shingles = _char_shingles(component)
+                shingle_count += len(shingles)
+                if shingle_count > _MAX_SPLIT_SHINGLES:
+                    raise ValueError("split duplicate scan exceeds bounded shingle limit")
+                candidates: set[int] = set()
+                for shingle in shingles:
+                    candidates.update(shingle_buckets.get(shingle, ()))
+                for previous_index in sorted(candidates):
+                    previous_group = record_groups[previous_index]
+                    if find(group) == find(previous_group):
+                        continue
+                    comparisons += 1
+                    if comparisons > _MAX_DUPLICATE_COMPARISONS:
+                        raise ValueError("split duplicate scan exceeds comparison limit; review examples before retry")
+                    previous_shingles = record_shingles[previous_index]
+                    union_size = len(shingles | previous_shingles)
+                    similarity = len(shingles & previous_shingles) / union_size if union_size else 1.0
+                    if similarity >= _NEAR_DUPLICATE_JACCARD:
+                        left, right = find(group), find(previous_group)
+                        if left != right:
+                            parent[max(left, right)] = min(left, right)
+                index = len(record_shingles)
+                record_shingles.append(shingles)
+                record_groups.append(group)
+                for shingle in sorted(shingles):
+                    shingle_buckets.setdefault(shingle, []).append(index)
         independent_groups = sorted({find(group) for group in group_ids},
                                     key=lambda group: _sha256(group.encode("utf-8")))
         test_count = max(1, round(len(independent_groups) * test_fraction))
