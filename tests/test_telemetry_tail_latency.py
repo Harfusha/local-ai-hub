@@ -73,11 +73,14 @@ def test_flush_does_not_count_prior_queue_overflow_as_completed_work(tmp_path):
     try:
         store._stop.set()
         assert store._thread is not None
-        store._thread.join(timeout=1)
+        store._thread.join(timeout=5)
+        assert not store._thread.is_alive()
         with store._stats_lock:
-            store._stats.update(queued=100, written=100, dropped=1, processed=100)
-
-        store.record_http(action="/pending", duration_ms=1)
+            store._stats.update(
+                attempted=102, accepted=101, rejected_overflow=1,
+                queued=101, written=100, dropped=1, processed=100,
+                lost_after_acceptance=0,
+            )
 
         assert store.flush(0.05) is False
     finally:
