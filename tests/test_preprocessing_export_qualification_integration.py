@@ -32,9 +32,10 @@ def test_synthetic_export_to_paired_qualification(tmp_path, monkeypatch):
     (converter.parent / "gguf-py" / "gguf" / "__init__.py").write_text("fixture", encoding="utf-8")
     converter.write_bytes(b"synthetic converter")
     quantizer.write_bytes(b"synthetic quantizer")
-    run = {"task_type": "preprocessing_sft", "data_class": "synthetic-fixture",
+    run = {"task_type": "preprocessing_sft", "base_model": str(base),
+           "training": {"data_class": "synthetic-fixture"},
            "preprocessing_target": {"model_family": "qwen3.5-4b", "deployment_quantization": "Q4_K_M",
-               "base_model_revision": "a" * 40, "sidecars": [
+               "base_model_revision": "a" * 40, "base_snapshot_sha256": base_snapshot_digest(base), "sidecars": [
                    {"name": "tokenizer.json", "sha256": sha256_file(sidecars / "tokenizer.json")}]}}
     run_dir = store / "run"
     run_dir.mkdir()
