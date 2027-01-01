@@ -369,6 +369,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise PermissionError("--confirm-local-import is required")
             result = _import_legacy_retrieval(state_dir)
         else:
+            if args.command == "teacher-backfill" and args.confirm_plan is not None:
+                if not args.confirm_local_capture:
+                    raise PermissionError("explicit local capture authorization required")
+                from .teacher_backfill import plan_teacher_backfill
+
+                preview = plan_teacher_backfill(_store(state_dir, read_only=True), task=args.task,
+                    limit=args.limit, offset=args.offset, strategy=args.strategy)
+                if args.confirm_plan != preview["plan_sha256"]:
+                    raise ValueError("teacher backfill plan changed or was not confirmed")
             read_only = (args.command == "record-impact" or
                          (args.command == "teacher-backfill" and args.confirm_plan is None))
             store = _store(state_dir, read_only=read_only)

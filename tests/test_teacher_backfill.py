@@ -80,7 +80,7 @@ def test_backfill_cli_previews_then_confirms_without_starting_teacher(tmp_path, 
 
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
     _record(store, 0)
-    monkeypatch.setattr(pipeline_cli, "_store", lambda _: store)
+    monkeypatch.setattr(pipeline_cli, "_store", lambda _, **kwargs: store)
     args = ["--state-dir", str(tmp_path), "teacher-backfill", "--task", "embedding", "--strategy", "diverse"]
     assert pipeline_cli.main(args) == 0
     preview = json.loads(capsys.readouterr().out)
