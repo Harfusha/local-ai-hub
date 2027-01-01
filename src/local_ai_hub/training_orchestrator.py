@@ -123,7 +123,9 @@ class TrainingOrchestrator:
         trainer = self._trainers.get(trainer_id) if isinstance(trainer_id, str) else None
         if trainer is None:
             raise ValueError(f"no trainer adapter registered for {trainer_id!r}")
-        if admit is not None and admit(current["recipe"]) is not True:
+        if not callable(admit):
+            raise ValueError("an explicit resource admission callback is required")
+        if admit(current["recipe"]) is not True:
             raise ValueError("training resource admission denied")
         revision = self.store.save_job(job_id, current["recipe"], current["manifest_sha256"],
                                        "running", current["checkpoint"], expected_revision=current["revision"])

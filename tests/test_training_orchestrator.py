@@ -22,7 +22,7 @@ def test_shared_orchestrator_dispatches_registered_role_adapters(tmp_path):
         recipe = {"trainer": trainer_id, "role": trainer_id.removesuffix("_fixture"), "seed": 1}
         job_id = f"job-{trainer_id}"
         orchestrator.enqueue(job_id, recipe, "a" * 64)
-        completed = orchestrator.run(job_id)
+        completed = orchestrator.run(job_id, admit=lambda _recipe: True)
         assert completed["state"] == "complete"
         assert completed["fixture_only"] is True
         assert store.get_job(job_id)["checkpoint"]["worker"] == trainer_id
@@ -38,6 +38,9 @@ def test_unregistered_worker_and_denied_admission_leave_job_queued(tmp_path):
     with pytest.raises(ValueError, match="no trainer adapter"):
         orchestrator.run("nomic-job")
     orchestrator.register("nomic_v2_moe", lambda _job: {"fixture_only": True})
+    with pytest.raises(ValueError, match="explicit resource admission callback is required"):
+        orchestrator.run("nomic-job")
+    assert store.get_job("nomic-job")["state"] == "queued"
     with pytest.raises(ValueError, match="admission denied"):
         orchestrator.run("nomic-job", admit=lambda _recipe: False)
     assert store.get_job("nomic-job")["state"] == "queued"
@@ -95,7 +98,7 @@ def test_synthetic_teacher_to_review_manifest_train_and_receipt(tmp_path):
     orchestrator.enqueue("synthetic-e2e", {
         "trainer": "decision_classical", "role": "context_budget", "seed": 17,
     }, manifest["sha256"])
-    receipt = orchestrator.run("synthetic-e2e")
+    receipt = orchestrator.run("synthetic-e2e", admit=lambda _recipe: True)
     loaded = LinearDecisionModel.load(artifact_path)
     assert loaded.predict({"current_tokens": 500, "request_class": "code"}, loaded.options).suggestion == "compact"
     assert receipt["state"] == "complete"
@@ -145,7 +148,7 @@ def test_running_trainer_can_persist_pause_checkpoint_and_resume(tmp_path):
         return {"result": "resumed", "from_step": job["checkpoint"]["step"]}
 
     orchestrator.register("worker", worker)
-    paused = orchestrator.run("checkpoint-job")
+    paused = orchestrator.run("checkpoint-job", admit=lambda _recipe: True)
     assert paused["state"] == "paused"
     assert paused["step"] == 7
     persisted = store.get_job("checkpoint-job")
@@ -154,7 +157,7 @@ def test_running_trainer_can_persist_pause_checkpoint_and_resume(tmp_path):
 
     resumed = orchestrator.resume("checkpoint-job", expected_revision=persisted["revision"])
     assert resumed["state"] == "queued"
-    completed = orchestrator.run("checkpoint-job")
+    completed = orchestrator.run("checkpoint-job", admit=lambda _recipe: True)
     assert completed["state"] == "complete"
     assert completed["result"] == "resumed"
     assert completed["from_step"] == 7
@@ -181,7 +184,7 @@ def test_checkpoint_refuses_stale_revision_without_overwriting_concurrent_pause(
         return {"late_result": True}
 
     orchestrator.register("worker", worker)
-    result = orchestrator.run("stale-checkpoint-job")
+    result = orchestrator.run("stale-checkpoint-job", admit=lambda _recipe: True)
 
     current = store.get_job("stale-checkpoint-job")
     assert current["state"] == "paused"
@@ -208,7 +211,7 @@ def test_trainer_failure_preserves_last_good_pause_checkpoint(tmp_path):
 
     orchestrator.register("worker", worker)
     with pytest.raises(RuntimeError, match="fixture failure"):
-        orchestrator.run("failure-checkpoint-job")
+        orchestrator.run("failure-checkpoint-job", admit=lambda _recipe: True)
 
     failed = store.get_job("failure-checkpoint-job")
     assert failed["state"] == "failed"
@@ -216,7 +219,7 @@ def test_trainer_failure_preserves_last_good_pause_checkpoint(tmp_path):
 
     failed = store.get_job("failure-checkpoint-job")
     assert orchestrator.resume("failure-checkpoint-job", expected_revision=failed["revision"])["state"] == "queued"
-    resumed = orchestrator.run("failure-checkpoint-job")
+    resumed = orchestrator.run("failure-checkpoint-job", admit=lambda _recipe: True)
     assert resumed["state"] == "complete"
     assert resumed["resumed_from"] == 9
     assert calls == [{}, {"step": 9, "artifact": "last-good"}]
@@ -247,7 +250,7 @@ def test_training_job_receipt_preserves_authoritative_identity_across_pause_and_
 
     orchestrator.register("worker", worker)
     orchestrator.enqueue(job_id, recipe, manifest)
-    paused = orchestrator.run(job_id)
+    paused = orchestrator.run(job_id, admit=lambda _recipe: True)
     persisted = store.get_job(job_id)
     assert persisted["checkpoint"] == pause_metadata
     assert (paused["job_id"], paused["state"], paused["revision"], paused["reused"]) == (
@@ -257,7 +260,7 @@ def test_training_job_receipt_preserves_authoritative_identity_across_pause_and_
     assert "uncommitted_result" not in paused
 
     orchestrator.resume(job_id, expected_revision=persisted["revision"])
-    completed = orchestrator.run(job_id)
+    completed = orchestrator.run(job_id, admit=lambda _recipe: True)
     persisted = store.get_job(job_id)
     assert persisted["checkpoint"] == complete_metadata
     assert (completed["job_id"], completed["state"], completed["revision"], completed["reused"]) == (
@@ -318,7 +321,7 @@ def test_running_pause_is_persisted_until_checkpoint_and_worker_return(tmp_path)
         return checkpoint
 
     orchestrator.register("worker", worker)
-    result = orchestrator.run("pause-request-job")
+    result = orchestrator.run("pause-request-job", admit=lambda _recipe: True)
     assert result["state"] == "paused"
     assert result["step"] == 5
     assert observed[0]["control_request"] == "pause"
@@ -346,7 +349,7 @@ def test_running_cancel_waits_for_worker_return_and_replay_is_safe(tmp_path):
         return {"step": 8}
 
     orchestrator.register("worker", worker)
-    result = orchestrator.run("cancel-request-job")
+    result = orchestrator.run("cancel-request-job", admit=lambda _recipe: True)
     assert observed[0]["control_request"] == "cancel"
     assert result["state"] == "cancelled"
     assert result["step"] == 6
@@ -368,7 +371,7 @@ def test_paused_result_keeps_authoritative_job_envelope(tmp_path):
                 "reused": True, "step": 999}
 
     orchestrator.register("worker", worker)
-    result = orchestrator.run(job_id)
+    result = orchestrator.run(job_id, admit=lambda _recipe: True)
     persisted = store.get_job(job_id)
 
     assert persisted["state"] == "paused"
