@@ -329,8 +329,9 @@ def test_smoke_removes_state_only_after_confirmed_shutdown(monkeypatch, tmp_path
             raise RuntimeError("MCP roundtrip failed")
         return {"status_success": True}
 
+    ready_checks = []
     monkeypatch.setattr(wheel_smoke, "_verify_installed_package", lambda: {"version": "8.2.1"})
-    monkeypatch.setattr(wheel_smoke, "_verify_http_ready", lambda _port, _version: None)
+    monkeypatch.setattr(wheel_smoke, "_verify_http_ready", lambda port, version: ready_checks.append((port, version)))
     monkeypatch.setattr(wheel_smoke, "_stdio_roundtrip", roundtrip)
     monkeypatch.setattr(wheel_smoke.tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(app_module, "LocalAIApp", SmokeApp)
@@ -361,6 +362,10 @@ def test_smoke_removes_state_only_after_confirmed_shutdown(monkeypatch, tmp_path
             else:
                 assert "MCP roundtrip failed" in message and "HTTP cleanup failed" in message
         assert http_server.APP is None
+        assert len(ready_checks) == (0 if failure == "constructor" else 1)
+        if ready_checks:
+            assert ready_checks[0][1] == "8.2.1"
+            assert ready_checks[0][0] > 0
     finally:
         for handler in handlers:
             handler.close()
