@@ -953,9 +953,14 @@ class ServiceRepositoryMixin:
         binding = None
         try:
             if "nomic_shadow" in registered:
-                binding = _ShadowBinding(owner)
+                from .nomic_retrieval_config import nomic_cpu_heldout_only
+                heldout_only = nomic_cpu_heldout_only(registered)
+                binding = (_ShadowBinding(owner, allow_heldout_only=True)
+                           if heldout_only and expected_device == "cpu" else _ShadowBinding(owner))
                 target = binding.snapshot["nomic_shadow"]
-                if target["device"] != expected_device:
+                if (target["device"] != expected_device
+                        or (heldout_only
+                            and target["runtime_manifest_sha256"] != approved_runtime_manifest_sha256)):
                     raise ValueError("Wrong Nomic evaluation device")
             else:
                 # A registered Nomic CPU owner already has its own declaration.

@@ -120,3 +120,22 @@ def test_tar_runtime_closure_is_verified_without_path_extraction(tmp_path, kind)
         with pytest.raises(ManagedRuntimeArchiveError, match=errors[kind]):
             import_runtime_members_from_archives(store, [member], [_source(archive_path)])
     assert not (tmp_path / "llama-server").exists()
+
+@pytest.mark.parametrize("archive_bytes", [b"server closure", b"wrong! closure"])
+def test_cached_member_still_requires_exact_archive_bytes(tmp_path, archive_bytes):
+    expected = b"server closure"
+    assert len(archive_bytes) == len(expected)
+    archive_path = _archive(tmp_path, {"llama-server.exe": archive_bytes})
+    store = _cached_store(tmp_path, archive_path)
+    member = _member("llama-server.exe", expected)
+    local = tmp_path / "cached-member.exe"
+    local.write_bytes(expected)
+    cached = store.import_file(local, member.name, expected_sha256=member.sha256,
+                               size_bytes=member.size_bytes)
+    if archive_bytes == expected:
+        result = import_runtime_members_from_archives(store, [member], [_source(archive_path)])
+        assert Path(result["runtime:llama-server.exe"]) == cached.path
+    else:
+        with pytest.raises(ManagedRuntimeArchiveError, match="member_import_failed:ArtifactIntegrityError"):
+            import_runtime_members_from_archives(store, [member], [_source(archive_path)])
+    assert cached.path.read_bytes() == expected

@@ -188,7 +188,7 @@ def validate_config(data: dict[str, Any]) -> None:
     if "nomic_shadow" in data:
         from .nomic_retrieval_config import nomic_shadow_owner_config
         try:
-            nomic_shadow_owner_config(data)
+            nomic_shadow_owner_config(data, allow_heldout_only=True)
         except (TypeError, ValueError, KeyError) as exc:
             raise ConfigError(str(exc)) from exc
 

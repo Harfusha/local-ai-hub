@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import tempfile
 from typing import Any
 import zipfile
 
-from .managed_artifact_store import ManagedArtifactStore
+from .managed_artifact_store import ArtifactIntegrityError, ManagedArtifactStore
 from .selected_pack_installer import PackMember, PortablePackError
 
 
@@ -120,6 +121,7 @@ def import_runtime_members_from_archives(
                     temp_path = Path(temp_dir) / name
                     with source, temp_path.open("xb") as output:
                         written = 0
+                        hasher = hashlib.sha256()
                         while True:
                             block = source.read(min(1024 * 1024, member.size_bytes - written + 1))
                             if not block:
@@ -127,7 +129,10 @@ def import_runtime_members_from_archives(
                             written += len(block)
                             if written > member.size_bytes:
                                 raise ManagedRuntimeArchiveError("managed_runtime_archive_member_oversize")
+                            hasher.update(block)
                             output.write(block)
+                        if written != member.size_bytes or hasher.hexdigest() != member.sha256:
+                            raise ArtifactIntegrityError("runtime_archive_member_mismatch")
                         output.flush()
                         os.fsync(output.fileno())
                     stored = store.import_file(temp_path, name, expected_sha256=member.sha256,

@@ -371,25 +371,63 @@ def valid_nomic_shadow_workspace(value: Any) -> bool:
     return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]*", value) is not None
 
 
-def nomic_shadow_owner_config(config: dict[str, Any]) -> dict[str, Any] | None:
+NOMIC_CPU_HELDOUT_ONLY = "cpu_heldout_only"
+
+
+def nomic_cpu_pending_intent(config: dict[str, Any]) -> bool:
+    """An explicit 256D local Nomic CPU intent, without production declaration."""
+    models = config.get("models")
+    features = config.get("features", {})
+    return (declared_nomic_device(config) is None and type(models) is dict
+            and type(features) is dict and features.get("rag", True) is True
+            and features.get("local_models", True) is True
+            and models.get("embedding") == NOMIC_V2_MOE_MODEL
+            and models.get("embedding_backend") == "llama_cpp"
+            and models.get("embedding_device") == "cpu"
+            and models.get("embedding_digest") == NOMIC_Q5_SHA256
+            and type(models.get("embedding_dimension")) is int
+            and models["embedding_dimension"] == 256
+            and models.get("embedding_normalized") is True
+            and models.get("embedding_input_protocol") == nomic_input_protocol_id(256)
+            and models.get("allow_hf_downloads") is False
+            and models.get("embedding_sha256") in (None, NOMIC_Q5_SHA256)
+            and models.get("embedding_revision") in (None, ""))
+
+
+def nomic_cpu_heldout_only(config: dict[str, Any]) -> bool:
+    section = config.get("nomic_shadow")
+    return type(section) is dict and section.get("purpose") == NOMIC_CPU_HELDOUT_ONLY
+
+
+def nomic_shadow_owner_config(config: dict[str, Any], *, allow_heldout_only: bool = False) -> dict[str, Any] | None:
     """Resolve the opt-in staging target without changing the retained retrieval namespace."""
     if "nomic_shadow" not in config:
         return None
     section = config["nomic_shadow"]
     keys = _CPU_REQUIRED_CONFIG_KEYS | {"device"}
+    heldout_only = nomic_cpu_heldout_only(config)
+    candidate_keys = {"purpose", "runtime_manifest_sha256"}
     if (type(section) is not dict or type(section.get("enabled")) is not bool
-            or set(section) - keys):
+            or set(section) - (keys | candidate_keys)):
         raise ValueError("Invalid [nomic_shadow] declaration")
     if not section["enabled"]:
         return None
     device = section.get("device")
-    required = keys if device == "cpu" else keys - {"cpu_capabilities_sha256"}
-    if device not in ("cpu", "cuda:0") or section.keys() != required:
-        raise ValueError("Nomic staging requires one complete CPU or CUDA0 profile")
     models = config.get("models")
-    if (declared_nomic_device(config) is not None or type(models) is not dict
-            or models.get("embedding") != "Harfusha/local-ai-hub-bge-small-en-v1-5-code"):
-        raise ValueError("Nomic staging requires the retained BGE retrieval configuration")
+    if heldout_only:
+        if (allow_heldout_only is not True or device != "cpu"
+                or section.keys() != keys | candidate_keys
+                or type(section.get("runtime_manifest_sha256")) is not str
+                or re.fullmatch(r"[0-9a-f]{64}", section["runtime_manifest_sha256"]) is None
+                or not nomic_cpu_pending_intent(config)):
+            raise ValueError("Nomic CPU held-out-only staging requires explicit pending Nomic intent")
+    else:
+        required = keys if device == "cpu" else keys - {"cpu_capabilities_sha256"}
+        if device not in ("cpu", "cuda:0") or section.keys() != required:
+            raise ValueError("Nomic staging requires one complete CPU or CUDA0 profile")
+        if (declared_nomic_device(config) is not None or type(models) is not dict
+                or models.get("embedding") != "Harfusha/local-ai-hub-bge-small-en-v1-5-code"):
+            raise ValueError("Nomic staging requires the retained BGE retrieval configuration")
     url = section["url"]
     if _local_port(url) == _local_port(models.get("embedding_url")):
         raise ValueError("Nomic staging requires a separate loopback endpoint")

@@ -141,27 +141,44 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
 class _ShadowBinding:
     """Bind the candidate to an unloaded registered owner, never to a replacement embedder."""
 
-    def __init__(self, embedder: Any):
+    def __init__(self, embedder: Any, *, allow_heldout_only: bool = False):
         from copy import deepcopy
-        from .nomic_retrieval_config import nomic_shadow_owner_config
+        from .nomic_retrieval_config import nomic_cpu_heldout_only, nomic_shadow_owner_config
 
         self.owner = embedder
         self.registered = embedder.config
         self.snapshot = deepcopy(self.registered)
-        self.config = nomic_shadow_owner_config(self.snapshot)
-        if self.config is None or not self.current():
+        self.heldout_only = nomic_cpu_heldout_only(self.snapshot)
+        self.config = nomic_shadow_owner_config(self.snapshot, allow_heldout_only=allow_heldout_only)
+        self.install_identity = None
+        if self.config is None:
+            raise ValueError("Nomic staging profile unavailable")
+        if self.heldout_only:
+            from .nomic_cpu_candidate_registration import current_candidate_install_identity
+            self.install_identity = current_candidate_install_identity(self.snapshot)
+        if not self.current():
             raise ValueError("Nomic staging profile unavailable")
 
     def current(self) -> bool:
         owner = self.owner
         models = self.snapshot["models"]
         section = self.registered.get("nomic_shadow")
-        return (type(section) is dict and section.get("enabled") is True
-                and owner.config is self.registered and self.registered == self.snapshot
-                and owner.enabled is True and owner.model_name == models["embedding"]
-                and owner.backend == models.get("embedding_backend", "auto")
-                and owner.backend in {"auto", "sentence-transformers", "openvino"}
-                and owner.device == models.get("embedding_device", "cpu")
+        current = (type(section) is dict and section.get("enabled") is True
+                   and owner.config is self.registered and self.registered == self.snapshot
+                   and owner.enabled is True and owner.model_name == models["embedding"]
+                   and owner.backend == models.get("embedding_backend", "auto")
+                   and owner.device == models.get("embedding_device", "cpu"))
+        if not current:
+            return False
+        if self.heldout_only:
+            from .nomic_cpu_candidate_registration import current_candidate_install_identity
+            try:
+                return (owner.backend == "llama_cpp" and owner.device == "cpu"
+                        and self.install_identity is not None
+                        and current_candidate_install_identity(self.registered) == self.install_identity)
+            except (AttributeError, KeyError, TypeError, OSError, ValueError, RuntimeError):
+                return False
+        return (owner.backend in {"auto", "sentence-transformers", "openvino"}
                 and owner.device in {"auto", "cuda", "cuda:0", "cpu", "npu"})
 
     def idle(self) -> bool:
@@ -302,11 +319,31 @@ def run_nomic_cpu_heldout_candidate(
     binding = None
     try:
         if "nomic_shadow" in getattr(embedder, "config", {}):
-            binding = _ShadowBinding(embedder)
+            from .nomic_retrieval_config import nomic_cpu_heldout_only
+            heldout_only = nomic_cpu_heldout_only(embedder.config)
+            binding = (_ShadowBinding(embedder, allow_heldout_only=True) if heldout_only
+                       else _ShadowBinding(embedder))
             target = binding.snapshot["nomic_shadow"]
             if (target["device"] != "cpu" or target["model_dir"] != measurement_model_dir
-                    or target["url"] != measurement_url or not binding.idle()):
+                    or target["url"] != measurement_url or not binding.idle()
+                    or (heldout_only
+                        and target["runtime_manifest_sha256"] != approved_runtime_manifest_sha256)):
                 return _rejection("nomic_holdout_target_invalid")
+            if heldout_only:
+                # A manually supplied candidate declaration is not artifact or
+                # owner proof. Recheck the complete pinned local pack and raw
+                # manifest before the registered CPU owner can acquire capacity.
+                from .nomic_cpu_candidate_registration import preview_nomic_cpu_heldout_registration
+                verified = preview_nomic_cpu_heldout_registration(
+                    binding.snapshot, install_root=binding.install_identity.install_root,
+                    model_dir=measurement_model_dir, url=measurement_url,
+                    approved_runtime_manifest_sha256=approved_runtime_manifest_sha256)
+                if (verified.get("status") != "candidate_preflight_passed"
+                        or verified.get("candidate_only") is not True
+                        or verified.get("activation_allowed") is not False
+                        or verified.get("desired_sections") != {"nomic_shadow": target}
+                        or not binding.idle() or datetime.now(timezone.utc) >= expiry):
+                    return _rejection("nomic_holdout_target_invalid")
     except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
         return _rejection("nomic_holdout_target_invalid")
 
