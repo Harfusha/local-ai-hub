@@ -5,6 +5,8 @@ import hashlib
 
 from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.training_teacher_worker import TeacherQueueWorker
+from local_ai_hub.teacher_adjudication import adjudicate_review
+from local_ai_hub.teacher_review_queue import prepare_review, review_status, run_review
 from tools.model_training.pipeline_cli import main
 
 
@@ -63,11 +65,14 @@ def test_synthetic_teacher_review_manifest_and_cpu_train_acceptance(tmp_path, ca
     before_review = store.build_manifest(task_type="context_budget")
     assert records[0] not in {row["record_id"] for row in before_review["examples"]}
 
-    store.transition(records[0], "approved", {
-        "reviewer": "synthetic-reviewer",
-        "reason": "human-reviewed synthetic teacher proposal",
-        "label": "compact",
-    })
+    review = prepare_review(store, queued["queue_id"], "synthetic-reviewer-model", "fixture-v2")
+    assert run_review(store, review, synthetic_teacher)["status"] == "agreement"
+    reviewed = review_status(store, queued["queue_id"])[0]
+    adjudicate_review(
+        store, queued["queue_id"], "synthetic-reviewer-model", "fixture-v2", review["primary_sha256"],
+        expected_revision=reviewed["revision"], decision="primary", reviewer="synthetic-reviewer",
+        reason="Human reviewed synthetic teacher proposal", human_confirmed=True,
+    )
     manifest = store.build_manifest(task_type="context_budget")
     assert records[0] in {row["record_id"] for row in manifest["examples"]}
 
