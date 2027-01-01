@@ -203,7 +203,7 @@ class QualifiedInstallReceiptUnconfirmed(PortablePackError):
 def _record_evidence(state_dir: Path, kind: str, raw: bytes, digest: str) -> Path:
     from .process_utils import atomic_write_file
 
-    if (kind not in {"stage", "install"} or not state_dir.is_absolute()
+    if (kind not in {"stage", "install", "smoke"} or not state_dir.is_absolute()
             or hashlib.sha256(raw).hexdigest() != digest):
         raise PortablePackError("qualified_install_evidence_invalid")
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -223,7 +223,7 @@ def _record_evidence(state_dir: Path, kind: str, raw: bytes, digest: str) -> Pat
 
 
 def _read_evidence(state_dir: Path, kind: str, digest: str) -> bytes:
-    if (kind not in {"stage", "install"} or type(digest) is not str or len(digest) != 64
+    if (kind not in {"stage", "install", "smoke"} or type(digest) is not str or len(digest) != 64
             or any(ch not in "0123456789abcdef" for ch in digest)
             or not state_dir.is_absolute() or state_dir.resolve() != state_dir):
         raise PortablePackError("qualified_rollback_evidence_invalid")
