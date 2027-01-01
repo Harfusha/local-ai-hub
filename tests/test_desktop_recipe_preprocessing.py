@@ -92,6 +92,42 @@ def test_desktop_routes_explicit_smoke_confirmation(monkeypatch):
         dispatch_models(None, "control", "model_manage", {**args, "confirmed": False})
 
 
+@pytest.mark.parametrize(("action", "settings_action"), [
+    ("preview_qualified_cuda_preprocessing_settings", "preview"),
+    ("apply_qualified_cuda_preprocessing_settings", "apply"),
+    ("rollback_qualified_cuda_preprocessing_settings", "rollback"),
+])
+def test_cuda_settings_desktop_gateway_preserves_explicit_action(tmp_path, monkeypatch, action, settings_action):
+    from tools.desktop_dispatch_models import dispatch_models
+
+    raw = json.dumps({"settings_action": settings_action, "settings_request": {}}).encode()
+    path = tmp_path / "settings.json"
+    path.write_bytes(raw)
+    args = {"action": action, "confirmed": True, "request_path": str(path),
+            "request_sha256": hashlib.sha256(raw).hexdigest()}
+    monkeypatch.setattr(m, "dispatch_recipe_preprocessing", lambda control, request: m.prepare_request(request, root=tmp_path))
+    payload = dispatch_models(None, "control", "model_manage", args)
+    assert payload["action"] == "qualified_cuda_preprocessing_settings"
+    assert payload["settings_action"] == settings_action and payload["confirm"] is True
+    with pytest.raises(ValueError):
+        dispatch_models(None, "control", "model_manage", {**args, "confirmed": False})
+
+
+def test_cuda_smoke_desktop_requires_gpu_budget(tmp_path):
+    path = tmp_path / "smoke.json"
+    data = {"expected_plan_sha256": "a" * 64, "stage_receipt_sha256": "b" * 64, "memory_limit_mib": 4096}
+    def write_request():
+        raw = json.dumps(data).encode()
+        path.write_bytes(raw)
+        return {"action": "smoke_staged_cuda_preprocessing", "confirmed": True, "request_path": str(path),
+                "request_sha256": hashlib.sha256(raw).hexdigest()}
+    with pytest.raises(ValueError):
+        m.prepare_request(write_request(), root=tmp_path)
+    data.update(gpu_identity="c" * 64, gpu_limit_mib=3072)
+    payload = m.prepare_request(write_request(), root=tmp_path)
+    assert payload["action"] == "smoke_staged_cuda_preprocessing" and payload["gpu_limit_mib"] == 3072
+
+
 def test_smoke_request_requires_its_own_pinned_fields(tmp_path):
     data = {"expected_plan_sha256": "a" * 64, "stage_receipt_sha256": "b" * 64, "memory_limit_mib": 4096}
     raw = json.dumps(data).encode()

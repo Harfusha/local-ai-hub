@@ -37,8 +37,8 @@ pub(super) fn controls(
     ui.collapsing(
         label(
             locale,
-            "CPU recipe comparison",
-            "Porovnání CPU receptů",
+            "Recipe qualification and settings",
+            "Kvalifikace a nastavení receptů",
         ),
         |ui| {
             ui.small(match inputs.mode {
@@ -49,6 +49,16 @@ pub(super) fn controls(
                     "Náhled schváleného požadavku. Nastavení se nezapisuje."),
                 3 => label(locale, "Write the reviewed settings projection. Runtime reload is separate.",
                     "Zapíše schválenou projekci nastavení. Načtení runtime je samostatné."),
+                6 => label(locale, "Compares staged Qwen CUDA recipes with an explicit GPU budget. No activation.",
+                    "Porovná připravené Qwen CUDA recepty s výslovným limitem GPU. Bez aktivace."),
+                7 => label(locale, "Runs one device-bound CUDA smoke on a staged pack. No activation.",
+                    "Spustí jeden CUDA smoke připraveného packu na ověřeném zařízení. Bez aktivace."),
+                8 => label(locale, "Preview the reviewed CUDA settings. No settings are written.",
+                    "Náhled schváleného CUDA nastavení. Bez zápisu."),
+                9 => label(locale, "Write the reviewed CUDA settings. Worker reload is separate.",
+                    "Zapíše schválené CUDA nastavení. Načtení workeru je samostatné."),
+                10 => label(locale, "Restore the prior settings revision from the reviewed receipt.",
+                    "Obnoví předchozí revizi nastavení ze schváleného dokladu."),
                 5 => label(locale, "Compares pinned Nomic CPU embeddings on the reviewed holdout. No activation.",
                     "Porovná připnuté Nomic CPU embeddingy na schválené sadě. Bez aktivace."),
                 4 => label(locale, "Restore the prior settings revision from the reviewed receipt.",
@@ -65,6 +75,13 @@ pub(super) fn controls(
                 ui.radio_value(&mut inputs.mode, 2, label(locale, "Preview", "Náhled"));
                 ui.radio_value(&mut inputs.mode, 3, label(locale, "Apply", "Zapsat"));
                 ui.radio_value(&mut inputs.mode, 4, label(locale, "Rollback", "Vrátit"));
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut inputs.mode, 6, label(locale, "CUDA comparison", "CUDA porovnání"));
+                ui.radio_value(&mut inputs.mode, 7, label(locale, "CUDA smoke", "CUDA smoke"));
+                ui.radio_value(&mut inputs.mode, 8, label(locale, "CUDA preview", "CUDA náhled"));
+                ui.radio_value(&mut inputs.mode, 9, label(locale, "CUDA apply", "CUDA zápis"));
+                ui.radio_value(&mut inputs.mode, 10, label(locale, "CUDA rollback", "CUDA vrátit"));
             });
             if previous_mode != inputs.mode {
                 inputs.confirmed = false;
@@ -89,6 +106,11 @@ pub(super) fn controls(
                         2 => "I authorize this settings preview.",
                         3 => "I authorize writing this settings projection.",
                         4 => "I authorize restoring this settings revision.",
+                        6 => "I authorize this exact CUDA comparison and GPU budget.",
+                        7 => "I authorize this exact staged CUDA smoke and GPU budget.",
+                        8 => "I authorize this CUDA settings preview.",
+                        9 => "I authorize writing this CUDA settings projection.",
+                        10 => "I authorize restoring this settings revision.",
                         5 => "I authorize this exact CPU embedding comparison.",
                         _ => "I authorize this exact CPU comparison.",
                     },
@@ -97,6 +119,11 @@ pub(super) fn controls(
                         2 => "Schvaluji tento náhled nastavení.",
                         3 => "Schvaluji zápis této projekce nastavení.",
                         4 => "Schvaluji obnovu této revize nastavení.",
+                        6 => "Schvaluji toto přesné CUDA porovnání a limit GPU.",
+                        7 => "Schvaluji tento přesný CUDA smoke a limit GPU.",
+                        8 => "Schvaluji tento náhled CUDA nastavení.",
+                        9 => "Schvaluji zápis této projekce CUDA nastavení.",
+                        10 => "Schvaluji obnovu této revize nastavení.",
                         5 => "Schvaluji toto přesné CPU embedding porovnání.",
                         _ => "Schvaluji toto přesné CPU porovnání.",
                     },
@@ -112,6 +139,11 @@ pub(super) fn controls(
                         2 => label(locale, "Preview settings", "Náhled nastavení"),
                         3 => label(locale, "Apply settings", "Zapsat nastavení"),
                         4 => label(locale, "Roll back settings", "Vrátit nastavení"),
+                        6 => label(locale, "Run CUDA comparison", "Spustit CUDA porovnání"),
+                        7 => label(locale, "Run CUDA smoke", "Spustit CUDA smoke"),
+                        8 => label(locale, "Preview CUDA settings", "Náhled CUDA nastavení"),
+                        9 => label(locale, "Apply CUDA settings", "Zapsat CUDA nastavení"),
+                        10 => label(locale, "Roll back CUDA settings", "Vrátit CUDA nastavení"),
                         5 => label(locale, "Run embedding comparison", "Spustit porovnání embeddingů"),
                         _ => label(locale, "Run comparison", "Spustit porovnání"),
                     }),
@@ -125,6 +157,11 @@ pub(super) fn controls(
                         2 => "preview_qualified_cpu_preprocessing_settings",
                         3 => "apply_qualified_cpu_preprocessing_settings",
                         4 => "rollback_qualified_cpu_preprocessing_settings",
+                        6 => "evaluate_cuda_preprocessing_recipes",
+                        7 => "smoke_staged_cuda_preprocessing",
+                        8 => "preview_qualified_cuda_preprocessing_settings",
+                        9 => "apply_qualified_cuda_preprocessing_settings",
+                        10 => "rollback_qualified_cuda_preprocessing_settings",
                         _ => "evaluate_cpu_preprocessing_recipes",
                     },
                     "confirmed": true,
@@ -155,8 +192,15 @@ struct StockInputs {
     settings: bool,
 }
 
-fn stock_controls(ui: &mut egui::Ui, ctx: &egui::Context, locale: Locale, id: egui::Id) -> Option<Value> {
-    let mut inputs = ctx.data(|data| data.get_temp::<StockInputs>(id)).unwrap_or_default();
+fn stock_controls(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    locale: Locale,
+    id: egui::Id,
+) -> Option<Value> {
+    let mut inputs = ctx
+        .data(|data| data.get_temp::<StockInputs>(id))
+        .unwrap_or_default();
     let mut request = None;
     ui.collapsing(label(locale, "Prepare qualified stock recipe", "Připravit kvalifikovaný stock recept"), |ui| {
         ui.small(label(locale, "Uses reviewed request. Native smoke needs a separate consent and resource budget.",
