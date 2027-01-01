@@ -269,14 +269,18 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
             for value in values:
                 _digest(value)
         sources, groups = _historical_identities(roster, allow_partial=True)
+        # Only the query_group_id namespace has an exact encoding in this
+        # history. An authored group or repository can share the same bytes.
         overlap_values = {
-            "source_sha256": sorted(set(sets["source_sha256"]) & sources),
-            "query_group_id_sha256": sorted(set(sets["query_group_id_sha256"]) & groups),
-            "group_id_sha256": sorted(set(sets["group_id_sha256"]) & groups),
+            "source_sha256": sorted(set(sets["source_sha256"]) & sources) if sets["source_sha256"] else None,
+            "query_group_id_sha256": (sorted(set(sets["query_group_id_sha256"]) & groups)
+                                      if sets["query_group_id_sha256"] else None),
+            "group_id_sha256": None,
+            "repo_id_sha256": None,
         }
         revisions = _revision_screen(index, roster)
         revision_hit = revisions is not None and bool(revisions["matching_revisions"])
-        overlaps = {key: len(hits) for key, hits in overlap_values.items()}
+        overlaps = {key: len(hits) if hits is not None else None for key, hits in overlap_values.items()}
         text_checks = {"normalized_text_checked": False}
         if text_history is not None:
             text_checks = _text_screen(corpus, roster, history_sha, text_history,

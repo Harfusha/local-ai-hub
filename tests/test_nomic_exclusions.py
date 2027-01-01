@@ -39,7 +39,8 @@ def test_v2_projection_screen_reports_missing_groups_as_inconclusive():
                     hashlib.sha256(history).hexdigest())
     assert result["status"] == "inconclusive"
     assert result["projection_historical_overlaps"] == {
-        "source_sha256": 0, "query_group_id_sha256": 0, "group_id_sha256": 0}
+        "source_sha256": 0, "query_group_id_sha256": None, "group_id_sha256": None,
+        "repo_id_sha256": None}
     assert result["missing_metadata_counts"] == {"authored_group": 2, "authored_query_group": 1}
     assert result["independence_verified"] is result["activation_allowed"] is False
     projection["identity_sets"]["source_sha256"] = ["3" * 64]

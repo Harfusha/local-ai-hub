@@ -474,6 +474,13 @@ as the identity file, including its dataset digest, counts and `identity_sets`.
 The report compares source hashes against the union of the three historical
 splits and `challenge512`, counting each source once. It checks query-group
 hashes against the three splits and reports missing metadata counts.
+In `projection_historical_overlaps` and `projection_historical_overlap_digests`,
+`null` means the comparison was unavailable. The historical export contains
+no matching authored group or repository ID namespace. It supports exact
+`query_group_id` comparisons only for supplied query groups. An empty
+candidate set also returns `null`. Zero means the supplied identities were
+compared and none matched. Check missing counts separately.
+
 An older projection history without `challenge512` reports
 `challenge512_checked: false`. An empty or malformed challenge entry is
 invalid. With `--text-history`

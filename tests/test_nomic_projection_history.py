@@ -46,6 +46,39 @@ def _screen(dataset, projection, roster):
                   hashlib.sha256(history).hexdigest())
 
 
+def test_authored_group_or_repository_identical_to_query_group_is_not_a_query_hit():
+    dataset, projection, roster = _inputs(challenge=False)
+    sets = projection["identity_sets"]
+    sets["group_id_sha256"] = ["4" * 64]
+    sets["repo_id_sha256"] = ["6" * 64]
+    sets["query_group_id_sha256"] = ["9" * 64]
+    report = _screen(dataset, projection, roster)
+    assert report["status"] == "inconclusive"
+    assert report["projection_historical_overlaps"] == {
+        "source_sha256": 0, "query_group_id_sha256": 0, "group_id_sha256": None,
+        "repo_id_sha256": None,
+    }
+    for key in ("group_id_sha256", "repo_id_sha256"):
+        assert report["projection_historical_overlap_digests"][key] is None
+    sets["query_group_id_sha256"].append("4" * 64)
+    report = _screen(dataset, projection, roster)
+    assert report["status"] == "overlap"
+    assert report["projection_historical_overlaps"]["query_group_id_sha256"] == 1
+    assert report["projection_historical_overlap_digests"]["query_group_id_sha256"] == ["4" * 64]
+    assert report["independence_verified"] is report["activation_allowed"] is False
+
+
+def test_empty_projection_domains_are_unavailable():
+    dataset, projection, roster = _inputs()
+    projection["identity_sets"]["source_sha256"] = []
+    report = _screen(dataset, projection, roster)
+    assert report["status"] == "inconclusive"
+    for field in ("projection_historical_overlaps", "projection_historical_overlap_digests"):
+        for key in ("source_sha256", "query_group_id_sha256"):
+            assert report[field][key] is None
+    assert report["independence_verified"] is report["activation_allowed"] is False
+
+
 def test_challenge_only_overlap_is_reported_without_text(tmp_path, capsys):
     dataset, projection, roster = _inputs()
     report = _screen(dataset, projection, roster)
