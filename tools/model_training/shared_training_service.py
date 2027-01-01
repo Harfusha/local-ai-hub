@@ -353,8 +353,17 @@ class SharedTrainingService:
             from .orchestrator_adapters import _decision_manifest_identity
 
             spec = {**spec, "manifest": json.loads(json.dumps(spec["manifest"], allow_nan=False))}
-            register_classical_decision_trainer(self.orchestrator, **spec, teacher_quality=quality_by_role.get(spec["role"]))
             role = spec["role"]
+            manifest_id = _decision_manifest_identity(spec["manifest"], role=role)
+            store_root = Path(self.model_store).expanduser().resolve(strict=True)
+            artifact_path = Path(spec["artifact_path"]).expanduser()
+            try:
+                artifact_path.resolve(strict=False).relative_to(store_root)
+            except ValueError:
+                artifact_path = store_root / "decision_ml" / "trained" / role / f"{manifest_id}.json"
+            spec["artifact_path"] = artifact_path
+            spec["model_store_root"] = store_root
+            register_classical_decision_trainer(self.orchestrator, **spec, teacher_quality=quality_by_role.get(role))
             approved = spec["manifest"]
             guard(f"decision_classical:{role}", lambda job, a=approved, r=role:
                   _decision_teacher_preflight(job, a, r, quality_by_role.get(r)))

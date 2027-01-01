@@ -47,6 +47,7 @@ def test_synthetic_roles_resume_from_shared_queue(tmp_path):
             orchestrator, manifest=decision, role="context_budget",
             artifact_path=tmp_path / "candidate.json",
             report_path=tmp_path / "report.json", output_root=tmp_path,
+            model_store_root=tmp_path,
         )
         orchestrator.register(
             "portable_reference_embedding_smoke",

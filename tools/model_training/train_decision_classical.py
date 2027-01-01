@@ -31,6 +31,7 @@ from local_ai_hub.training_teacher import validate_teacher_proposal
 from local_ai_hub.pipeline_manifest_validation import validate_capture_time_split
 
 _FORMAT = "local-ai-hub-linear-decision-v1"
+MODEL_STORE_ROOT = Path("C:/AI/models")
 _MAX_RUNTIME_ARTIFACT_BYTES = 4 * 1024 * 1024
 _MAX_REPORT_BYTES = 8 * 1024 * 1024
 _SPLITS = {"train", "dev", "test"}
@@ -38,6 +39,16 @@ _SPLITS = {"train", "dev", "test"}
 
 def _canonical(value: Any) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def _under_root(target: str | Path, root: str | Path, label: str) -> tuple[Path, Path]:
+    root_path = Path(root).expanduser().resolve(strict=True)
+    target_path = Path(target).expanduser().resolve(strict=False)
+    try:
+        target_path.relative_to(root_path)
+    except ValueError as exc:
+        raise ValueError(f"{label} must remain under its approved root") from exc
+    return target_path, root_path
 
 
 def _sha256(data: bytes) -> str:
@@ -571,6 +582,7 @@ def orchestrator_adapter(
     manifest: Mapping[str, Any], *, role: str, artifact_path: str | Path,
     report_path: str | Path, seed: int = 17, output_root: str | Path | None = None,
     trainer_id: str = "decision_classical", teacher_quality=None,
+    model_store_root: str | Path = MODEL_STORE_ROOT,
 ):
     """Bind an approved manifest to the shared durable CPU training runner.
 
@@ -582,17 +594,13 @@ def orchestrator_adapter(
         raise ValueError("approved decision manifest must be an object")
     manifest_snapshot = json.loads(_canonical(dict(manifest)).decode("utf-8"))
     quality_snapshot = json.loads(_canonical(teacher_quality))
-    artifact_target = Path(artifact_path)
-    report_target = Path(report_path)
-    output_root_path = Path(output_root).resolve() if output_root is not None else None
-    if artifact_target.resolve() == report_target.resolve():
+    artifact_target, model_store_path = _under_root(artifact_path, model_store_root, "Decision model output")
+    report_target = Path(report_path).expanduser().resolve(strict=False)
+    output_root_path = None
+    if output_root is not None:
+        report_target, output_root_path = _under_root(report_target, output_root, "training report output")
+    if artifact_target == report_target:
         raise ValueError("artifact and report output paths must differ")
-    if output_root_path is not None:
-        try:
-            artifact_target.resolve().relative_to(output_root_path)
-            report_target.resolve().relative_to(output_root_path)
-        except ValueError as exc:
-            raise ValueError("training outputs must remain under output_root") from exc
     expected_manifest_sha = manifest_snapshot.get("sha256")
     if not isinstance(expected_manifest_sha, str):
         raise ValueError("approved decision manifest needs its canonical sha256")
@@ -624,8 +632,8 @@ def orchestrator_adapter(
         artifact_file_sha = persist(artifact_target, artifact, write_artifact, _MAX_RUNTIME_ARTIFACT_BYTES)
         report["artifact_sha256"] = artifact_file_sha
         report_file_sha = persist(report_target, report, write_report, _MAX_REPORT_BYTES)
-        artifact_display = str(artifact_target.resolve().relative_to(output_root_path)) if output_root_path else artifact_target.name
-        report_display = str(report_target.resolve().relative_to(output_root_path)) if output_root_path else report_target.name
+        artifact_display = str(artifact_target.relative_to(model_store_path))
+        report_display = str(report_target.relative_to(output_root_path)) if output_root_path else report_target.name
         return {
             "artifact": artifact_display,
             "report": report_display,
@@ -652,14 +660,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--teacher-quality", type=Path, help="Pinned teacher quality evidence JSON for reviewed data")
     args = parser.parse_args(argv)
-    if args.output.resolve() == args.report_output.resolve():
+    artifact_output, _model_store = _under_root(args.output, MODEL_STORE_ROOT, "Decision model output")
+    report_output = args.report_output.expanduser().resolve(strict=False)
+    if artifact_output == report_output:
         raise ValueError("artifact and report output paths must differ")
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     quality = json.loads(args.teacher_quality.read_text(encoding="utf-8")) if args.teacher_quality else None
     artifact, report = train_manifest(manifest, role=args.role, seed=args.seed, teacher_quality=quality)
-    artifact_sha = write_artifact(args.output, artifact)
+    artifact_sha = write_artifact(artifact_output, artifact)
     report["artifact_sha256"] = artifact_sha
-    write_report(args.report_output, report)
+    write_report(report_output, report)
     print(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2))
     return 0
 

@@ -58,6 +58,7 @@ def test_capture_review_manifest_train_and_fail_closed_activation(tmp_path):
         artifact_path=candidate_path,
         report_path=training_report_path,
         output_root=tmp_path,
+        model_store_root=tmp_path,
     )
     queued = enqueue_classical_decision(
         orchestrator, "synthetic-decision-e2e", manifest, role="context_budget",

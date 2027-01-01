@@ -218,7 +218,8 @@ def _import_legacy_retrieval(state_dir: Path) -> dict[str, Any]:
 
 
 def _run_decision_training(store: ModelPipelineStore, state_dir: Path, *, task_type: str,
-                           job_id: str, seed: int, split_policy: str = "hash") -> dict[str, Any]:
+                           job_id: str, seed: int, split_policy: str = "hash",
+                           model_store_root: Path = Path("C:/AI/models")) -> dict[str, Any]:
     if not isinstance(job_id, str) or not job_id or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for char in job_id):
         raise ValueError("job_id must contain only letters, digits, dot, underscore, or hyphen")
     if type(seed) is not int or not 0 <= seed <= 2**31 - 1:
@@ -248,7 +249,7 @@ def _run_decision_training(store: ModelPipelineStore, state_dir: Path, *, task_t
     job_dir.mkdir(parents=True, exist_ok=True)
     recipe = {"trainer": "decision_classical", "kind": "decision_classical",
               "role": task_type, "seed": seed, "trainer_version": 1}
-    artifact_path = job_dir / "candidate.json"
+    artifact_path = model_store_root / "decision_ml" / "trained" / task_type / f"{manifest_sha}.json"
     report_path = job_dir / "training-report.json"
     if any(path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
            for path in (artifact_path, report_path)):
@@ -260,6 +261,7 @@ def _run_decision_training(store: ModelPipelineStore, state_dir: Path, *, task_t
         artifact_path=artifact_path,
         report_path=report_path,
         output_root=state_dir,
+        model_store_root=model_store_root,
     )
     orchestrator = TrainingOrchestrator(store)
     orchestrator.register("decision_classical", run_decision)

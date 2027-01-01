@@ -119,6 +119,7 @@ def test_grounded_capture_review_and_preprocessing_export(tmp_path, monkeypatch,
     register_classical_decision_trainer(
         restarted, manifest=decision, role="context_budget", artifact_path=tmp_path / "candidate.json",
         report_path=tmp_path / "decision-report.json", output_root=tmp_path,
+        model_store_root=tmp_path,
     )
     with pytest.raises(ValueError, match="resource admission denied"):
         restarted.run("portable-preprocess", admit=lambda _: False)

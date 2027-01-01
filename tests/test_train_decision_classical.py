@@ -122,6 +122,7 @@ def test_shared_orchestrator_runs_bound_decision_trainer_without_persisting_rows
         artifact_path=tmp_path / "candidate.json",
         report_path=tmp_path / "training-report.json",
         output_root=tmp_path,
+        model_store_root=tmp_path,
     ))
     recipe = {
         "trainer": trainer_id, "kind": trainer_id,
@@ -155,6 +156,7 @@ def test_shared_adapter_runs_decision_through_sealed_queue_and_cpu_admission(tmp
         artifact_path=tmp_path / "candidate.json",
         report_path=tmp_path / "training-report.json",
         output_root=tmp_path,
+        model_store_root=tmp_path,
     )
     queued = enqueue_classical_decision(
         orchestrator, "decision-role-adapter", manifest, role="context_budget",
@@ -200,6 +202,7 @@ def test_shared_orchestrator_retries_after_partial_decision_output_write(tmp_pat
         artifact_path=artifact_path,
         report_path=report_path,
         output_root=tmp_path,
+        model_store_root=tmp_path,
     ))
     recipe = {
         "trainer": "decision_classical", "kind": "decision_classical",
@@ -356,6 +359,7 @@ def test_multiple_decision_roles_keep_distinct_orchestrator_trainers(tmp_path, m
             artifact_path=tmp_path / f"{role}.json",
             report_path=tmp_path / f"{role}.report.json",
             output_root=tmp_path,
+            model_store_root=tmp_path,
         )
         enqueue_classical_decision(orchestrator, f"job-{role}", manifest, role=role)
 
@@ -367,3 +371,41 @@ def test_multiple_decision_roles_keep_distinct_orchestrator_trainers(tmp_path, m
     assert [result["trainer_id"] for result in results] == [
         "decision_classical:context_budget", "decision_classical:model_route",
     ]
+
+
+def test_pipeline_cli_keeps_decision_weights_in_model_store(tmp_path, monkeypatch):
+    from tools.model_training.pipeline_cli import _run_decision_training
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    model_store = tmp_path / "model_store"
+    model_store.mkdir()
+    store = ModelPipelineStore(state_dir / "pipeline.sqlite")
+    manifest = _manifest()
+    monkeypatch.setattr(store, "build_manifest", lambda **_kwargs: manifest)
+
+    result = _run_decision_training(
+        store, state_dir, task_type="context_budget", job_id="fixture-job", seed=17,
+        model_store_root=model_store,
+    )
+
+    artifact = model_store / "decision_ml" / "trained" / "context_budget" / f"{manifest['sha256']}.json"
+    report = state_dir / "model_training" / "jobs" / "fixture-job" / "training-report.json"
+    assert artifact.is_file()
+    assert report.is_file()
+    assert result["qualification"] == "training_only_not_qualified"
+    assert result["activation"] == "not_performed"
+    assert not (state_dir / "model_training" / "jobs" / "fixture-job" / "candidate.json").exists()
+
+
+def test_training_cli_rejects_candidate_outside_canonical_store(tmp_path, monkeypatch):
+    model_store = tmp_path / "model_store"
+    model_store.mkdir()
+    monkeypatch.setattr(train_decision_classical, "MODEL_STORE_ROOT", model_store)
+    with pytest.raises(ValueError, match="Decision model output"):
+        train_decision_classical.main([
+            "--manifest", str(tmp_path / "missing-manifest.json"),
+            "--role", "context_budget",
+            "--output", str(tmp_path / "outside" / "candidate.json"),
+            "--report-output", str(tmp_path / "report.json"),
+        ])

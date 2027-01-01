@@ -33,7 +33,8 @@ def test_registered_decision_cannot_run_without_review(tmp_path):
     manifest = decision("authorized-local")
     spec = {"manifest": manifest, "role": "context_budget", "artifact_path": tmp_path / "a.json",
             "report_path": tmp_path / "r.json"}
-    instance = service.SharedTrainingService(tmp_path / "state.sqlite", admit=lambda _: True, decision_specs=(spec,))
+    instance = service.SharedTrainingService(tmp_path / "state.sqlite", admit=lambda _: True,
+                                             decision_specs=(spec,), model_store=tmp_path)
     with pytest.raises(ValueError, match="requires pinned"):
         instance.orchestrator._trainers["decision_classical:context_budget"](
             {"manifest_sha256": manifest["sha256"]})

@@ -193,11 +193,12 @@ def register_classical_decision_trainer(
     report_path: str | Path,
     seed: int = 17,
     output_root: str | Path | None = None, teacher_quality=None,
+    model_store_root: str | Path | None = None,
 ) -> None:
     """Register one sealed, role-bound CPU Decision trainer callback."""
     _decision_job_recipe(role, seed)
     _decision_manifest_identity(manifest, role=role)
-    from .train_decision_classical import orchestrator_adapter
+    from .train_decision_classical import MODEL_STORE_ROOT, orchestrator_adapter
 
     trainer_id = _decision_trainer_id(role)
     orchestrator.register(trainer_id, orchestrator_adapter(
@@ -208,6 +209,7 @@ def register_classical_decision_trainer(
         seed=seed,
         output_root=output_root,
         trainer_id=trainer_id, teacher_quality=teacher_quality,
+        model_store_root=MODEL_STORE_ROOT if model_store_root is None else model_store_root,
     ))
 
 

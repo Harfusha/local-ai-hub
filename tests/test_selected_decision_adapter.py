@@ -49,10 +49,10 @@ def test_classical_completed_job_rechecks_outputs(tmp_path):
     spec = {"manifest": manifest, "role": "context_budget", "output_root": root,
             "artifact_path": root / "decision.json", "report_path": root / "training.json"}
     state = tmp_path / "jobs.sqlite"
-    service = SharedTrainingService(state, admit=lambda _: True, decision_specs=(spec,))
+    service = SharedTrainingService(state, admit=lambda _: True, decision_specs=(spec,), model_store=tmp_path)
     enqueue_classical_decision(service.orchestrator, "classic", manifest, role="context_budget")
     assert service.run("classic")["state"] == "complete"
-    restarted = SharedTrainingService(state, admit=lambda _: False, decision_specs=(spec,))
+    restarted = SharedTrainingService(state, admit=lambda _: False, decision_specs=(spec,), model_store=tmp_path)
     assert restarted.run("classic")["reused"] is True
     spec["report_path"].write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="identity mismatch"):
