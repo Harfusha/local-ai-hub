@@ -97,13 +97,31 @@ def reconcile_pages(project_pages: list[dict], rag_pages: list[dict]) -> dict:
     unknown = {ws for ws, row in registered.items() if row["root_available"] is None}
     unavailable = (missing | unknown) & indexed.keys()
     unregistered = indexed.keys() - registered.keys()
+    registered_with_rag = registered.keys() & indexed.keys()
+    registered_without_rag = registered.keys() - indexed.keys()
+    # Root availability takes precedence over the reported alias state.
+    # These groups describe evidence only and confer no indexing or cleanup authority.
+    categories = {
+        "missing_root": missing,
+        "unknown_root": unknown,
+        "metadata_only_alias": aliases - missing - unknown,
+        "other_available": registered.keys() - missing - unknown - aliases,
+    }
+    roster_review = {"unregistered_with_rag": sorted(unregistered)}
+    roster_review.update({
+        f"{category}_{presence}": sorted(workspaces & members)
+        for category, workspaces in categories.items()
+        for presence, members in (("with_rag", registered_with_rag),
+                                  ("without_rag", registered_without_rag))
+    })
     return {
+        "roster_review": roster_review,
         "inventory_revision": revision, "registered_count": total, "rag_workspace_count": rag_total,
-        "registered_with_rag_count": len(registered.keys() & indexed.keys()),
+        "registered_with_rag_count": len(registered_with_rag),
         "metadata_only": sorted(aliases), "metadata_only_with_rag": sorted(aliases & indexed.keys()),
-         "missing_roots": sorted(missing),
+        "missing_roots": sorted(missing),
         "uninspectable_roots": sorted(unknown), "unavailable_with_rag": sorted(unavailable),
-        "registered_without_rag": sorted(registered.keys() - indexed.keys()),
+        "registered_without_rag": sorted(registered_without_rag),
         "unregistered_rag": sorted(unregistered),
         "retained_counts": {ws: {key: indexed[ws][key] for key in ("files", "chunks")}
                             for ws in sorted(unavailable | unregistered | (aliases & indexed.keys()))},

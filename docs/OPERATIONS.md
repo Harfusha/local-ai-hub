@@ -27,7 +27,14 @@ Summary pages can truncate project details while retaining every registration.
 The command reads neither databases nor project files. It reports workspace IDs
 and retained counts for missing or uninspectable roots, metadata-only aliases
 and unregistered RAG workspaces. It rejects incomplete pages and conflicting
-registrations. The revision covers registrations only. Live status and RAG
+registrations. In `roster_review` each workspace appears once. Missing or
+unknown root availability takes precedence over a metadata-only alias.
+Check the groups ending in `_without_rag` against the registry before
+requesting a whole-index build. Preserve `unregistered_with_rag` entries
+and aliases that still have data until their owners verify the source.
+A listing alone cannot establish that the database has a file for every ID.
+
+The revision covers registrations only. Live status and RAG
 counts can change between pages. Use this comparison for triage only. It
 cannot verify source coverage, authorize cleanup or activate a new index.
 

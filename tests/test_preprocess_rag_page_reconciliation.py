@@ -6,6 +6,41 @@ import pytest
 from tools.audit_preprocess_inventory import reconcile_pages
 
 
+def test_roster_review_partitions_evidence_with_root_availability_precedence(tmp_path):
+    pp, rp = _pages(tmp_path)
+    specs = [
+        ("m1", False, "metadata_only_alias", True), ("m0", False, "missing", False),
+        ("u1", None, "metadata_only_alias", True), ("u0", None, "unknown", False),
+        ("a1", True, "metadata_only_alias", True), ("a0", True, "metadata_only_alias", False),
+        ("o1", True, "indexed", True), ("o0", True, "empty", False),
+    ]
+    projects = [{"root": str(tmp_path / ws), "workspace": ws, "root_available": available,
+                 "status": "complete", "content_state": state}
+                for ws, available, state, _ in specs]
+    rag = [{"workspace_id": ws, "registration_status": "registered", "root": str(tmp_path / ws),
+            "root_available": available, "files": 1, "chunks": 2}
+           for ws, available, _, present in specs if present]
+    rag.append({"workspace_id": "z", "registration_status": "unregistered", "files": 1, "chunks": 1})
+    project_page = {**pp[0], "total_projects": len(projects), "registered_count": len(projects),
+                    "offset": 0, "next_offset": None, "projects": projects}
+    rag_page = {**rp[0], "total": len(rag), "count": len(rag), "offset": 0,
+                "next_offset": None, "has_more": False, "workspaces": rag}
+    report = reconcile_pages([project_page], [rag_page])
+    groups = report["roster_review"]
+    assert groups == {
+        "unregistered_with_rag": ["z"],
+        "missing_root_with_rag": ["m1"], "missing_root_without_rag": ["m0"],
+        "unknown_root_with_rag": ["u1"], "unknown_root_without_rag": ["u0"],
+        "metadata_only_alias_with_rag": ["a1"], "metadata_only_alias_without_rag": ["a0"],
+        "other_available_with_rag": ["o1"], "other_available_without_rag": ["o0"],
+    }
+    flattened = [ws for group in groups.values() for ws in group]
+    assert len(flattened) == len(set(flattened)) == len(projects) + 1
+    assert report["metadata_only"] == ["a0", "a1", "m1", "u1"]
+    assert report["activation_allowed"] is report["coverage_verified"] is report["atomic_snapshot"] is False
+    assert str(tmp_path) not in json.dumps(report)
+
+
 def _pages(root):
     projects = [
         {"root": str(root / ws), "workspace": ws, "root_available": ws != "c",
