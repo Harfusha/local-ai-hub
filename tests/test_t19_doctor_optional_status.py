@@ -233,3 +233,56 @@ def test_doctor_does_not_discover_or_report_standalone_codegraph() -> None:
     installation = (ROOT / "docs" / "INSTALLATION.md").read_text(encoding="utf-8").casefold()
     assert "codegraphcontext is a separate tool with no hub backend or installer integration" in installation
     assert "not part of the hub's `local-ai` mcp entry" in installation
+
+
+def test_missing_openvino_runtime_warns_once_with_host_specific_remedy() -> None:
+    helpers = _doctor_helpers("_openvino_fallback_reason")
+    source_path = ROOT / "tools" / "doctor.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    # Execute just the existing warning projection, not the doctor entry point
+    # (which probes the installed tools and the running Hub).
+    nodes = [
+        node for node in tree.body
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id in {"hw_detected", "npus"}
+                    for target in node.targets)
+        ) or (
+            isinstance(node, ast.If)
+            and {"openvino_requested", "openvino_installed"} <= {
+                child.id for child in ast.walk(node.test) if isinstance(child, ast.Name)
+            }
+        )
+    ]
+    code = compile(ast.Module(body=nodes, type_ignores=[]), str(source_path), "exec")
+    for requested in (False, True):
+        for installed in (False, True):
+            for npus in ([], ["synthetic-npu"]):
+                for fallback in (False, True):
+                    for dependency in (False, True):
+                        namespace = {
+                            **helpers,
+                            "warnings": ["Other warning"],
+                            "status": {"hardware": {"npus": npus}},
+                            "cfg": {},
+                            "openvino_requested": requested,
+                            "openvino_installed": installed,
+                            "openvino_requested_components": ["embeddings"],
+                            "openvino_cpu_fallback_enabled": fallback,
+                            "sentence_transformers_installed": dependency,
+                            "torch_installed": None,
+                        }
+                        exec(code, namespace)
+                        warnings = namespace["warnings"]
+                        assert warnings[0] == "Other warning"
+                        assert len(warnings) == (2 if requested and not installed else 1)
+                        if requested and not installed:
+                            warning = warnings[-1]
+                            assert ("NPU hardware detected" in warning) == bool(npus)
+                            assert "hub environment" in warning
+                            assert warning.count("pip install -r requirements-openvino.txt") == 1
+                            assert ("python tools/prefetch_openvino.py" in warning) == bool(npus)
+                            reason = helpers["_openvino_fallback_reason"](
+                                ["embeddings"], fallback, dependency, None
+                            )
+                            assert warning.count(reason) == 1

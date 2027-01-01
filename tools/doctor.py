@@ -293,21 +293,21 @@ sentence_transformers_installed = runtime_module_available("sentence_transformer
 torch_installed = None
 tree_sitter_installed = runtime_module_available("tree_sitter")
 whisper_command = shutil.which("whisper")
-if openvino_requested and not openvino_installed:
-    warnings.append(
-        "OpenVINO acceleration is configured but runtime is not installed in hub environment; "
-        f"{_openvino_fallback_reason(openvino_requested_components, openvino_cpu_fallback_enabled, sentence_transformers_installed, torch_installed)} "
-        "Run: pip install -r requirements-openvino.txt"
-    )
-
 hw_detected = status.get("hardware") or cfg.get("_hardware") or {}
 npus = hw_detected.get("npus", []) if isinstance(hw_detected, dict) else []
 
-if npus and openvino_requested and not openvino_installed:
+if openvino_requested and not openvino_installed:
+    warning = (
+        "NPU hardware detected and OpenVINO is requested, but runtime is missing in hub environment; "
+        if npus else "OpenVINO acceleration is configured but runtime is not installed in hub environment; "
+    )
+    remedy = "Run: pip install -r requirements-openvino.txt"
+    if npus:
+        remedy += " && python tools/prefetch_openvino.py"
     warnings.append(
-        "NPU hardware detected and OpenVINO is requested, but runtime is missing; "
-        f"{_openvino_fallback_reason(openvino_requested_components, openvino_cpu_fallback_enabled, sentence_transformers_installed, torch_installed)} "
-        "Run: pip install -r requirements-openvino.txt && python tools/prefetch_openvino.py"
+        warning
+        + f"{_openvino_fallback_reason(openvino_requested_components, openvino_cpu_fallback_enabled, sentence_transformers_installed, torch_installed)} "
+        + remedy
     )
 
 try:
