@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from typing import Callable, Mapping
+from typing import Callable
 
 from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.training_orchestrator import TrainingOrchestrator

@@ -94,8 +94,8 @@ def _load_publish_approval(
     thresholds = _public_numeric_map(qualification.get("thresholds"), "thresholds")
     baseline = qualification.get("baseline")
     candidate = qualification.get("candidate")
-    baseline_metrics = _public_numeric_map(baseline.get("metrics") if isinstance(baseline, dict) else None, "baseline metrics")
-    candidate_metrics = _public_numeric_map(candidate.get("metrics") if isinstance(candidate, dict) else None, "candidate metrics")
+    _public_numeric_map(baseline.get("metrics") if isinstance(baseline, dict) else None, "baseline metrics")
+    _public_numeric_map(candidate.get("metrics") if isinstance(candidate, dict) else None, "candidate metrics")
     if not thresholds or set(checks) != set(thresholds):
         raise ValueError("qualification manifest checks do not match its thresholds")
     dataset = qualification.get("dataset")

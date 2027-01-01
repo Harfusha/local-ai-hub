@@ -60,7 +60,7 @@ def train_gemma_qat(*, base: Path, base_sha256: str, base_revision: str, approve
     import torch
     import transformers
     from .gemma_qat import GemmaQATSession
-    from .train import _encode_example, _model_class_for_architectures
+    from .train import _model_class_for_architectures
 
     if not torch.cuda.is_available() or torch.cuda.device_count() != 1 or not torch.cuda.is_bf16_supported():
         raise RuntimeError("Gemma QAT requires exactly one admitted BF16 CUDA device")

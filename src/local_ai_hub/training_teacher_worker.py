@@ -209,7 +209,6 @@ class TeacherQueueWorker:
             raise ValueError("captured teacher sample is malformed")
         input_value = self._captured_input(task, sample)
         raw_output = self._raw_output(sample)
-        source_text = input_value.get("source") if task == "preprocessing" else None
         prompt = {
             "example_id": claim["record_id"],
             "input": input_value,

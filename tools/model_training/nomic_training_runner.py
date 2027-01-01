@@ -310,7 +310,6 @@ def make_local_nomic_trainer(
             from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, SentenceTransformerTrainingArguments
             from sentence_transformers.sentence_transformer.losses import MatryoshkaLoss, MultipleNegativesRankingLoss
             from sentence_transformers.sentence_transformer.training_args import BatchSamplers
-            from sentence_transformers.sentence_transformer.training_args import BatchSamplers
         except ImportError as exc:
             raise RuntimeError("local Nomic training needs installed torch, datasets, and sentence-transformers") from exc
         if device == "cuda" and not gpu_admission_check():

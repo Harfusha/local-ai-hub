@@ -51,10 +51,11 @@ def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list
         source_text = input_value.get("source") if isinstance(input_value, Mapping) else None
         if not isinstance(source_text, str) or not source_text:
             raise ValueError(f"{prefix} has no exact source text")
+        from local_ai_hub.training_teacher import validate_teacher_proposal
+
         chosen = approval.get("approved_proposal")
         if chosen is not None:
             from local_ai_hub.teacher_independent_review import _digest
-            from local_ai_hub.training_teacher import validate_teacher_proposal
 
             receipt = approval.get("review_receipt")
             decision = approval.get("decision")
@@ -71,7 +72,6 @@ def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list
                          "validator_version": candidate.get("validator_version")}
         if candidate.get("task") != "preprocessing":
             raise ValueError(f"{prefix} teacher correction belongs to another task or lacks task identity")
-        from local_ai_hub.training_teacher import validate_teacher_proposal
 
         proposal = {"schema_version": candidate.get("proposal_schema_version"),
                     "example_id": example.get("record_id"), "task": candidate.get("task"),

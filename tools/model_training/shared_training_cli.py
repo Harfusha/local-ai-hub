@@ -6,12 +6,6 @@ import json
 from pathlib import Path
 import sys
 
-try:
-    from local_ai_hub.model_pipeline import ModelPipelineStore
-except ImportError:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-    from local_ai_hub.model_pipeline import ModelPipelineStore
-
 from .orchestrator_adapters import enqueue_nomic_contrastive
 from .shared_training_service import SharedTrainingService, enqueue_shared_preprocessing
 

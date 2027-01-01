@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections import Counter
 import math
-from typing import Any
 
 
 def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> list[dict]:
