@@ -1,6 +1,31 @@
 from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 
 
+def test_undeclared_runtime_knobs_never_receive_scheduler_input():
+    c = {**candidate("preferred"),
+         "model_identity": {"id": "model", "revision": "r", "sha256": "a" * 64},
+         "runtime_identity": {"id": "runtime", "version": "v", "closure_sha256": "b" * 64},
+         "capability_predicates": {"requires": ["cpu"]},
+         "runtime_supported_parameters": ["threads"],
+         "experiment_options": [{"id": "threads", "parameters": {"threads": 2}},
+                                {"id": "flash", "parameters": {"flash_attention": "on"}}]}
+    args = {"hardware": {"capabilities": {"cpu": True}}, "candidates": [c], "role": "embedding"}
+    suite = {"suite_id": "suite", "data_sha256": "c" * 64, "seed": 0, "methodology": {"id": "fixed"},
+             "quality_floor": 0.9, "comparison_key": "same-workload"}
+    initial = build_recipe_discovery_plan(**args, benchmark_suite=suite)
+    baseline_id = initial["benchmark"]["schedule"][0]["experiment_id"]
+    receipt = {**measurement("preferred", 0.95, 100), "experiment_id": baseline_id,
+               "stable_repeated_runs": True}
+    result = build_recipe_discovery_plan(**args, benchmark_suite=suite, measurements=[receipt],
+                                         trusted_measurements=True)
+    rows = {row["parameters"].get("flash_attention", "threads"): row
+            for row in result["benchmark"]["schedule"] if row["kind"] == "optimization"}
+    assert rows["threads"]["status"] == "planned" and rows["threads"]["scheduler_input"] is not None
+    assert rows["on"]["status"] == "runtime_support_required"
+    assert rows["on"]["missing_runtime_parameters"] == ["flash_attention"]
+    assert rows["on"]["scheduler_input"] is None
+
+
 def test_workload_identity_requires_valid_seed_and_methodology_id():
     from local_ai_hub.recipe_discovery import _scheduled_experiment_identity
 
@@ -28,6 +53,7 @@ def test_workload_identity_requires_valid_seed_and_methodology_id():
 def test_optimization_requires_stable_comparable_baseline_at_quality_floor():
     c = candidate("preferred")
     c["experiment_options"] = [{"id": "threads", "parameters": {"threads": 2}}]
+    c["runtime_supported_parameters"] = ["threads"]
     args = {"hardware": {"capabilities": {"cpu": True}}, "candidates": [c], "role": "embedding"}
     suite = {"quality_floor": 0.9, "comparison_key": "same-workload"}
     initial = build_recipe_discovery_plan(**args, benchmark_suite=suite)

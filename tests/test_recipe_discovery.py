@@ -279,6 +279,7 @@ def test_full_candidate_and_suite_use_the_experiment_store_canonical_identity(tm
         model_identity={"id": "approved/model", "revision": "r1", "sha256": "a" * 64},
         runtime_identity={"id": "llama-cpp", "version": "b13584", "closure_sha256": "b" * 64},
         capability_predicates={"requires": ["avx2"], "min_resources": {"ram_gib": 8}},
+        runtime_supported_parameters=["threads", "context_tokens"],
     )
     suite = {
         "max_experiments": 3,

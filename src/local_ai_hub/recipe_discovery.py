@@ -814,6 +814,10 @@ def build_recipe_discovery_plan(
             )
             if experiment_id in completed_experiment_ids:
                 continue
+            declared = candidate.get("runtime_supported_parameters")
+            declared_keys = (set(declared) if isinstance(declared, (list, tuple))
+                             and all(type(key) is str for key in declared) else set())
+            missing_runtime_parameters = sorted(set(parameters) - declared_keys)
             risks = option.get("risks", ())
             experiments.append({
                 "id": experiment_id,
@@ -851,7 +855,8 @@ def build_recipe_discovery_plan(
                 "candidate_rank": candidate_rank[candidate["id"]],
                 "candidate_qualification_status": candidate.get("qualification_status"),
                 "experiment_identity_type": identity_type,
-                "scheduler_input": scheduler_input,
+                "scheduler_input": None if missing_runtime_parameters else scheduler_input,
+                "missing_runtime_parameters": missing_runtime_parameters,
             })
     experiments.sort(key=lambda item: (item["candidate_rank"], -item["expected_gain"], item["option_id"], item["id"]))
 
@@ -918,10 +923,12 @@ def build_recipe_discovery_plan(
             "candidate_id": item["candidate_id"],
             "kind": "optimization",
             "depends_on_experiment_id": baseline_experiment,
-            "status": "planned" if baseline_ready else "baseline_required",
+            "status": ("baseline_required" if not baseline_ready else
+                       "runtime_support_required" if item["missing_runtime_parameters"] else "planned"),
             "parameters": item["parameters"],
             "candidate_qualification_status": item["candidate_qualification_status"],
             "experiment_identity_type": item["experiment_identity_type"],
+            "missing_runtime_parameters": item["missing_runtime_parameters"],
             "scheduler_input": item["scheduler_input"] if baseline_ready else None,
             "requires_approval": item["requires_approval"],
             "expected_gain": item["expected_gain"],
