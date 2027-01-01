@@ -85,7 +85,45 @@ def test_setup_preparation_is_explicit_and_single_use(tmp_path, monkeypatch):
     assert setup.prepare_fresh_preprocessing({}, report, {}, tmp_path / "config.toml")["status"] == "not_selected"
 
 
-def test_existing_stock_paths_require_exact_digest(tmp_path, monkeypatch):
+def test_cuda_setup_requires_explicit_vram_budget(tmp_path, monkeypatch):
+    import http.client
+    import json
+    from local_ai_hub import config as hub_config
+    from local_ai_hub.recipe_cuda_preprocessing_owner import _PROFILES
+
+    state, root = tmp_path / "state", tmp_path / "models"
+    state.mkdir()
+    policy = {"prepare_on_setup": True, "setup_memory_limit_mib": 1024}
+    config = {"server": {"port": 11435}, "recipe_discovery": policy}
+    report = {"roles": {"preprocessing": {"status": "staged_pending_smoke",
+              "profile_id": sorted(_PROFILES)[0], "backend": "cuda", "plan_sha256": "a" * 64}}}
+    request = {"state": state, "models_root": root}
+    assert setup.prepare_fresh_preprocessing(request, report, config, tmp_path / "config.toml")["status"] == "not_started"
+    policy["setup_vram_budget_mib"] = 2048
+    monkeypatch.setattr(hub_config, "runtime_override_revision", lambda _: "b" * 64)
+
+    class Connection:
+        def __init__(self, *a, **kw):
+            pass
+        def request(self, method, route, raw, headers):
+            payload = json.loads(raw)
+            assert payload["vram_budget_mib"] == 2048 and payload["authorize_downloads"] is False
+            assert not setup.claim_setup_preparation(state, {**config, "recipe_discovery": {
+                **policy, "setup_vram_budget_mib": 4096}}, payload)
+            assert setup.claim_setup_preparation(state, config, payload)
+        def getresponse(self):
+            return self
+        def read(self, limit):
+            return b'{"success":true,"status":"settings_pending_activation"}'
+        def close(self):
+            pass
+
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    result = setup.prepare_fresh_preprocessing(request, report, config, tmp_path / "config.toml")
+    assert result["success"] and result["status"] == "settings_pending_activation"
+
+
+def test_existing_stock_artifact_paths_require_exact_digest(tmp_path, monkeypatch):
     import hashlib
     from types import SimpleNamespace
     from local_ai_hub import selected_pack_installer as packs

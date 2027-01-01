@@ -85,6 +85,43 @@ def test_preprocessing_uses_its_signed_smoke_owner(tmp_path, setup_preparation, 
     assert events == []
 
 
+def test_cuda_preprocessing_uses_fresh_device_admission(tmp_path, setup_preparation, monkeypatch):
+    from local_ai_hub import (recipe_preprocessing_smoke, recipe_staged_stock_smoke_http,
+                              recipe_qualification_gate, selected_pack_installer)
+    from local_ai_hub.recipe_cuda_preprocessing_owner import _PROFILES
+
+    args, events = setup_preparation
+    profile = sorted(_PROFILES)[0]
+    args["local"]["plan"].update(profile_id=profile, actual_capability={"backend": "cuda"})
+    args["vram_budget_mib"] = 2048
+    monkeypatch.setattr(recipe_qualification_gate, "cuda_portable_facts",
+                        lambda hardware: {"minimum_dedicated_vram_mib": 4096})
+    monkeypatch.setattr(selected_pack_installer, "selected_stock_recipe_candidates",
+                        lambda role: [{"id": profile, "recipe": {"threads": 4}}])
+    def admission(scheduler, local, current, budget):
+        assert scheduler is args["scheduler"] and current() and budget == 2048
+        events.append("admission")
+        return SimpleNamespace(gpu_identity="e" * 64)
+    monkeypatch.setattr(recipe_staged_stock_smoke_http, "_cuda_admission", admission)
+    def smoke(*a, **kw):
+        assert kw["gpu_identity"] == "e" * 64 and kw["gpu_limit_mib"] == 2048
+        events.append("cuda_smoke")
+        return {"status": "pending_runtime_verification", "install_receipt_sha256": "c" * 64}
+    monkeypatch.setattr(recipe_preprocessing_smoke, "run_staged_preprocessing_smoke", smoke)
+    result = prep.prepare_qualified_stock_recipe(tmp_path, "preprocessing", **args)
+    assert events == ["admission", "stage", "admission", "cuda_smoke"]
+    assert result["status"] == "pending_runtime_verification" and not result["runtime_active"]
+    events.clear()
+    args["vram_budget_mib"] = None
+    with pytest.raises(ValueError, match="plan_or_budget_invalid"):
+        prep.prepare_qualified_stock_recipe(tmp_path, "preprocessing", **args)
+    assert not events
+    args["vram_budget_mib"] = 8192
+    with pytest.raises(ValueError, match="plan_or_budget_invalid"):
+        prep.prepare_qualified_stock_recipe(tmp_path, "preprocessing", **args)
+    assert not events
+
+
 def test_preprocessing_settings_write_is_revision_fenced(tmp_path, setup_preparation, monkeypatch):
     from local_ai_hub import config, recipe_preprocessing_activation as activation
     from local_ai_hub import recipe_preprocessing_smoke, selected_pack_installer

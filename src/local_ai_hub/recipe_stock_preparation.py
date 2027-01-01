@@ -46,6 +46,7 @@ def prepare_qualified_stock_recipe(
     plan = local["plan"]
     ram = local["hardware_evidence"]["static_capabilities"]["installed_physical_ram_bytes"]
     backend = plan["actual_capability"].get("backend")
+    from .recipe_cuda_preprocessing_owner import _PROFILES as cuda_preprocessing_profiles
     candidates = [c for c in selected_stock_recipe_candidates(role) if c["id"] == plan["profile_id"]]
     threads = candidates[0]["recipe"].get("threads") if len(candidates) == 1 else None
     if (role not in ("embedding", "vision", "preprocessing") or plan["plan_sha256"] != expected_plan_sha256
@@ -53,11 +54,19 @@ def prepare_qualified_stock_recipe(
             or not 512 <= memory_limit_mib <= min(32768, ram // 1024**2)
             or type(threads) is not int or threads < 1
             or backend not in ("cpu", "cuda")
-            or (role == "preprocessing" and (backend != "cpu" or plan["profile_id"] != "gemma-cpu-short-4k"))
+            or (role == "preprocessing" and not (
+                (backend == "cpu" and plan["profile_id"] == "gemma-cpu-short-4k")
+                or (backend == "cuda" and plan["profile_id"] in cuda_preprocessing_profiles)))
             or (backend == "cpu" and (role not in ("embedding", "preprocessing") or vram_budget_mib is not None))
             or (backend == "cuda" and (type(vram_budget_mib) is not int
                                        or not 512 <= vram_budget_mib <= 131072))):
         raise PortablePackError("qualified_preparation_plan_or_budget_invalid")
+
+    if role == "preprocessing" and backend == "cuda":
+        from .recipe_qualification_gate import cuda_portable_facts
+        device = cuda_portable_facts(local["hardware_evidence"])
+        if device is None or vram_budget_mib > device["minimum_dedicated_vram_mib"]:
+            raise PortablePackError("qualified_preparation_plan_or_budget_invalid")
 
     cancel = [None]
     deadline = time.monotonic() + 180
@@ -102,8 +111,12 @@ def prepare_qualified_stock_recipe(
                 raise PortablePackError("qualified_preparation_authority_lost")
             if role == "preprocessing":
                 from .recipe_preprocessing_smoke import run_staged_preprocessing_smoke
+                gpu_options = {}
+                if backend == "cuda":
+                    admission = _cuda_admission(scheduler, local, current, vram_budget_mib)
+                    gpu_options = {"gpu_identity": admission.gpu_identity, "gpu_limit_mib": vram_budget_mib}
                 return run_staged_preprocessing_smoke(
-                    state, expected_plan_sha256=expected_plan_sha256, stage_receipt_sha256=digest,
+                    state, **gpu_options, expected_plan_sha256=expected_plan_sha256, stage_receipt_sha256=digest,
                     model_root=next(iter(roots["model"])), runtime_root=next(iter(roots["runtime"])),
                     memory_limit_mib=memory_limit_mib, scheduler=scheduler, authority_current=current,
                     smoke_authorized=True, trusted_public_keys=trusted_public_keys, selection_policy=selection_policy,
@@ -138,6 +151,7 @@ def prepare_qualified_stock_recipe(
         from .config import runtime_override_revision
         from .recipe_preprocessing_activation import preview_preprocessing_activation, apply_preprocessing_activation
         inputs = {"expected_plan_sha256": expected_plan_sha256,
+                  **({"device": "cuda"} if backend == "cuda" else {}),
                   "install_receipt_sha256": smoke["install_receipt_sha256"],
                   "memory_limit_mib": memory_limit_mib, "trusted_public_keys": trusted_public_keys,
                   **({"selection_policy": selection_policy} if selection_policy is not None else {})}

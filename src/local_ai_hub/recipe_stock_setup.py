@@ -64,6 +64,10 @@ def claim_setup_preparation(state: Path, config: dict, payload: dict) -> bool:
     limit = policy.get("setup_memory_limit_mib")
     if type(limit) is not int or not 512 <= limit <= 32768 or payload.get("memory_limit_mib") != limit:
         return False
+    if "vram_budget_mib" in payload:
+        vram = policy.get("setup_vram_budget_mib")
+        if type(vram) is not int or not 512 <= vram <= 131072 or payload["vram_budget_mib"] != vram:
+            return False
     try:
         path = _intent_path(state, payload.get("run_id"))
         if not path.is_file():
@@ -94,10 +98,16 @@ def prepare_fresh_preprocessing(request: dict, report: dict, config: dict, confi
 
     policy = config.get("recipe_discovery", {})
     staged = report.get("roles", {}).get("preprocessing", {})
+    from .recipe_cuda_preprocessing_owner import _PROFILES as cuda_preprocessing_profiles
+
+    cpu = staged.get("backend") == "cpu" and staged.get("profile_id") == "gemma-cpu-short-4k"
+    cuda = staged.get("backend") == "cuda" and staged.get("profile_id") in cuda_preprocessing_profiles
     if (not isinstance(policy, dict) or policy.get("prepare_on_setup") is not True
-            or staged.get("status") != "staged_pending_smoke"
-            or staged.get("profile_id") != "gemma-cpu-short-4k" or staged.get("backend") != "cpu"):
+            or staged.get("status") != "staged_pending_smoke" or not (cpu or cuda)):
         return {"status": "not_selected"}
+    vram = policy.get("setup_vram_budget_mib") if cuda else None
+    if cuda and (type(vram) is not int or not 512 <= vram <= 131072):
+        return {"status": "not_started", "reason": "invalid_setup_vram_budget"}
     limit = policy.get("setup_memory_limit_mib")
     port = config.get("server", {}).get("port", 11435)
     if type(limit) is not int or not 512 <= limit <= 32768 or type(port) is not int or not 1 <= port <= 65535:
@@ -111,6 +121,8 @@ def prepare_fresh_preprocessing(request: dict, report: dict, config: dict, confi
                "runtime_root": str(state / "runtime"), "authorize_downloads": False,
                "authorize_smoke": True, "memory_limit_mib": limit, "authorize_settings_write": True,
                "expected_config_revision": runtime_override_revision(config_path)}
+    if cuda:
+        payload["vram_budget_mib"] = vram
     if "selection_policy" in staged:
         payload["selection_policy"] = staged["selection_policy"]
     path = _intent_path(state, run_id)
