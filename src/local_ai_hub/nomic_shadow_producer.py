@@ -210,7 +210,8 @@ def _shadow_sql(con: sqlite3.Connection, should_stop: Any):
 
 def _assert_db_identity(path: Path, identity: dict[str, Any], *, should_stop: Any = None) -> None:
     _require_nomic_index_leaves_ordinary(path)
-    with (closing(sqlite3.connect(f"file:{path.as_posix()}?mode=rw", uri=True)) as con,
+    # Quote literal '#' and '%' before checkpointing or changing journal mode.
+    with (closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as con,
           _shadow_sql(con, should_stop)):
         con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         con.execute("PRAGMA journal_mode=DELETE")

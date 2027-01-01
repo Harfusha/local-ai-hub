@@ -1,6 +1,9 @@
 """Disposable storage delegation tests. No runtime, real state or model access."""
 
+from contextlib import closing
+import json
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +12,30 @@ from local_ai_hub import nomic_shadow_finalizer as finalizer
 from local_ai_hub import nomic_shadow_producer as producer
 from tests.test_nomic_shadow_finalizer import _SourceStore, _owner_identity
 from tests.test_nomic_shadow_producer import Owner, SourceStore, _snapshot
+
+
+@pytest.mark.parametrize("directory, decoy", [
+    ("project#draft", "project"), ("project%23draft", "project#draft"),
+])
+def test_identity_check_uses_literal_stage_path(tmp_path, directory, decoy):
+    stage = tmp_path / directory / "candidate.sqlite3"
+    other = tmp_path / decoy
+    if "%" in directory:
+        other = other / stage.name
+    expected = {"id": "expected"}
+    for path, identity in ((stage, {"id": "wrong"}), (other, expected)):
+        path.parent.mkdir(exist_ok=True)
+        with closing(sqlite3.connect(path)) as con:
+            assert con.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+            con.execute("CREATE TABLE rag_meta(key TEXT, value TEXT)")
+            con.execute("INSERT INTO rag_meta VALUES (?, ?)",
+                        (producer._IDENTITY_META_KEY, json.dumps(identity)))
+            con.commit()
+    with pytest.raises(RuntimeError, match="identity mismatch"):
+        producer._assert_db_identity(stage, expected)
+    with closing(sqlite3.connect(other)) as con:
+        assert con.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+    producer._assert_db_identity(stage, {"id": "wrong"})
 
 
 def test_storage_without_stage_support_cannot_open_retained_path(tmp_path, monkeypatch):
