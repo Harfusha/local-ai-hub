@@ -3,10 +3,39 @@
 from __future__ import annotations
 
 import json
+import threading
+from contextlib import contextmanager
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
 from .model_pipeline import ModelPipelineStore
+
+
+@contextmanager
+def _teacher_claim_heartbeat(store, queue_id, worker_id, revision, lease_seconds):
+    """Keep a live claim during slow generation and repair; never revive an expired claim."""
+    stop = threading.Event()
+    errors = []
+
+    def renew():
+        while not stop.wait(lease_seconds / 3):
+            try:
+                store.renew_teacher_claim(queue_id, worker_id, revision, lease_seconds=lease_seconds)
+            except Exception as exc:
+                errors.append(exc)
+                return
+
+    def check():
+        if errors:
+            raise ValueError("teacher claim heartbeat failed") from errors[0]
+
+    thread = threading.Thread(target=renew, name="teacher-claim-heartbeat")
+    thread.start()
+    try:
+        yield check
+    finally:
+        stop.set()
+        thread.join()
 
 
 class TeacherGenerator(Protocol):
@@ -243,10 +272,9 @@ class TeacherQueueWorker:
         }
 
         def generate(payload: Mapping[str, Any]) -> dict[str, Any]:
-            try:
-                generated = self.generator(task, payload)
-            except Exception:
-                raise
+            check_claim()
+            generated = self.generator(task, payload)
+            check_claim()
             if not isinstance(generated, Mapping):
                 generated = {"_invalid_response": str(generated)}
             return self._bind_identity(
@@ -255,16 +283,20 @@ class TeacherQueueWorker:
             )
 
         try:
-            proposal = generate(prompt)
+            with _teacher_claim_heartbeat(
+                self.store, queue_id, self.worker_id, claim["revision"], self.lease_seconds
+            ) as check_claim:
+                proposal = generate(prompt)
 
-            def repair(_proposal: Mapping[str, Any], errors: tuple[str, ...], attempt: int) -> Mapping[str, Any]:
-                return generate({**prompt, "previous_proposal": dict(_proposal),
-                                 "validation_errors": list(errors), "repair_attempt": attempt})
+                def repair(_proposal: Mapping[str, Any], errors: tuple[str, ...], attempt: int) -> Mapping[str, Any]:
+                    return generate({**prompt, "previous_proposal": dict(_proposal),
+                                     "validation_errors": list(errors), "repair_attempt": attempt})
 
-            return self.store.submit_teacher_response(
-                queue_id, self.worker_id, claim["revision"], proposal,
-                repair=repair, max_repairs=self.max_repairs,
-            )
+                check_claim()
+                return self.store.submit_teacher_response(
+                    queue_id, self.worker_id, claim["revision"], proposal,
+                    repair=repair, max_repairs=self.max_repairs,
+                )
         except Exception:
             try:
                 self.store.pause_teacher_job(queue_id, self.worker_id, expected_revision=claim["revision"])

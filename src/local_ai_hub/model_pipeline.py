@@ -1142,6 +1142,27 @@ class ModelPipelineStore:
                 "status": "running", "attempts": attempts, "revision": revision,
                 "lease_expires": expiry}
 
+    def renew_teacher_claim(self, queue_id: str, worker_id: str, expected_revision: int,
+                            *, lease_seconds: int) -> float:
+        """Extend only a live claim with the same revision fence."""
+        if type(lease_seconds) is not int or not 10 <= lease_seconds <= 3600:
+            raise ValueError("lease_seconds must be an integer from 10 through 3600")
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            row = db.execute("SELECT * FROM teacher_queue WHERE queue_id=?", (queue_id,)).fetchone()
+            if (row is None or row["status"] != "running" or row["worker_id"] != worker_id
+                    or row["revision"] != expected_revision or row["lease_expires"] is None
+                    or row["lease_expires"] <= now):
+                raise ValueError("teacher queue claim expired or changed before renewal")
+            expiry = max(row["lease_expires"], now + lease_seconds)
+            db.execute("UPDATE teacher_queue SET lease_expires=?, updated_at=? WHERE queue_id=?",
+                       (expiry, now, queue_id))
+            db.execute("INSERT INTO teacher_queue_events(queue_id, revision, event_json, created_at) VALUES (?, ?, ?, ?)",
+                       (queue_id, expected_revision, _json({"status": "running", "event": "lease_renewed",
+                                                         "lease_expires": expiry}), now))
+        return expiry
+
     def submit_teacher_response(self, queue_id: str, worker_id: str, expected_revision: int,
                                 proposal: Mapping[str, Any], *,
                                 repair: Any = None, max_repairs: int = 2) -> dict[str, Any]:
@@ -1191,12 +1212,12 @@ class ModelPipelineStore:
         if mismatches:
             validation = TeacherValidation("abstained", candidate, (*validation.errors, *mismatches))
             result = TeacherRepairResult(validation, result.attempts)
-        now = time.time()
         proposal_json = _json(dict(validation.proposal)) if validation.proposal else None
         errors_json = _json(list(validation.errors))
         status = "verified" if validation.verified else "abstained"
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            now = time.time()
             row = db.execute("SELECT * FROM teacher_queue WHERE queue_id=?", (queue_id,)).fetchone()
             if (row is None or row["status"] != "running" or row["worker_id"] != worker_id
                     or row["revision"] != expected_revision or row["lease_expires"] is None
