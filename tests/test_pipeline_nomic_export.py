@@ -44,6 +44,21 @@ def fixture_manifest(tmp_path, *, negative_first=False, rank_known=True):
     return store.build_manifest(task_type="embedding")
 
 
+@pytest.mark.parametrize("index_digest", [None, "", "z" * 64])
+def test_real_export_rejects_missing_or_invalid_index_provenance(tmp_path, index_digest):
+    # Simulate the metadata boundary only. No fixture is exported as real data.
+    manifest = fixture_manifest(tmp_path)
+    for example in manifest["examples"]:
+        example["sample"]["provenance"]["source"] = "authorized-local-rag"
+        example["sample"]["provenance"]["index_revision_sha256"] = index_digest
+    body = {key: value for key, value in manifest.items() if key != "sha256"}
+    manifest["sha256"] = hashlib.sha256(json.dumps(
+        body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode()).hexdigest()
+    with pytest.raises(ValueError, match="pinned index revision"):
+        export_nomic_triplets(manifest)
+
+
 def test_reviewed_negative_above_positive_is_marked_by_observed_rank(tmp_path):
     rows = export_nomic_triplets(fixture_manifest(tmp_path, negative_first=True), synthetic_fixture=True)
     assert len(rows) == 3

@@ -40,6 +40,13 @@ def export_nomic_triplets(manifest: Mapping, *, synthetic_fixture: bool = False)
         if not approvals or (not teacher_candidates and not direct_candidates):
             raise ValueError("embedding example lacks verified human approval")
         direct_human = not teacher_candidates and bool(direct_candidates)
+        # Direct human judgments bind each source hash independently below.
+        # Teacher-derived labels require a pinned retrieval index revision.
+        index_digest = provenance.get("index_revision_sha256")
+        if not synthetic_fixture and not direct_human and (
+                type(index_digest) is not str or len(index_digest) != 64
+                or any(c not in "0123456789abcdef" for c in index_digest)):
+            raise ValueError("embedding export requires a pinned index revision")
         candidate = direct_candidates[-1] if direct_human else teacher_candidates[-1]
         approval = approvals[-1]
         if not all(isinstance(approval.get(k), str) and approval[k].strip() for k in ("reviewer", "reason", "label")):
