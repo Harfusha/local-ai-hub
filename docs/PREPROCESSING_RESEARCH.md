@@ -74,7 +74,13 @@ reports, exact runtime identities, pipeline and schema identities, explicit
 limits, and their SHA-256 pins. Include `holdout` with the approved
 `manifest`, `annotations`, and `output_schema` used for measurement. The
 gate rebuilds the holdout and checks each reported prompt and case identity.
-Without this content check it retains the baseline. Keep the request and its
+Without this content check it retains the baseline. Operator-reviewed reports also
+require explicit integer limits `min_long_source_bytes` and
+`min_long_cases_per_language_phase`. The gate measures source length in UTF-8
+bytes from the verified holdout, and checks coverage and exact/fact quality
+separately for Czech and English, cold and warm. This is a byte-length proxy,
+not a tokenizer context-window measurement. Missing coverage prevents a shadow
+recommendation. Keep the request and its
 private holdout local. For Qwen also supply the measured DFlash2
 receipt, its pin and the original `draft_report`. Use
 `run_owned_reviewed_qwen_speculation` to measure the same approved holdout

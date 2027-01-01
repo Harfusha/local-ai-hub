@@ -33,6 +33,43 @@ def _timing_metrics(rows):
     return result
 
 
+def _long_context_checks(cases, arms, limits):
+    """Check long source texts using verified holdout UTF-8 bytes, not report claims."""
+    threshold = limits.get("min_long_source_bytes")
+    minimum = limits.get("min_long_cases_per_language_phase")
+    if type(threshold) is not int or threshold < 1 or type(minimum) is not int or minimum < 1:
+        raise ValueError("explicit long-context limits required")
+    sources = {}
+    for case in cases:
+        rid, source = case["id"], case["source"]
+        if rid in sources or not isinstance(source, str):
+            raise ValueError("invalid verified source")
+        sources[rid] = len(source.encode("utf-8"))
+    if set(sources) != {rid for rid, _ in arms["candidate"]}:
+        raise ValueError("long-context source coverage mismatch")
+    checks = {}
+    for language in ("cs", "en"):
+        for phase in ("cold", "warm"):
+            keys = [key for key, row in arms["candidate"].items()
+                    if row["language"] == language and key[1] == phase and sources[key[0]] >= threshold]
+            prefix = f"long/{language}/{phase}"
+            checks[prefix + "/coverage"] = len(keys) >= minimum
+            if not keys:
+                checks[prefix + "/quality"] = False
+                continue
+            def quality(arm):
+                rows = [arms[arm][key] for key in keys]
+                return (sum(r["complete"] and r["schema_pass"] and r["exact_match"] for r in rows) / len(rows),
+                        sum(r["required_fact_hits"] for r in rows if r["complete"] and r["schema_pass"]) /
+                        sum(r["required_fact_count"] for r in rows))
+            baseline, candidate = quality("baseline"), quality("candidate")
+            checks[prefix + "/quality"] = (candidate[0] >= limits["min_exact_rate"]
+                and candidate[1] >= limits["min_fact_recall"]
+                and baseline[0] - candidate[0] <= limits["max_exact_regression"]
+                and baseline[1] - candidate[1] <= limits["max_fact_regression"])
+    return checks
+
+
 def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipeline_sha256,
                                     contract_version, schema_sha256, target, limits,
                                     export_manifest, export_manifest_sha256,
@@ -295,6 +332,12 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
             ) else "synthetic-fixture",
         )
         holdout_verified = True
+        if reviewed_reports:
+            from .preprocessing_holdout_adapter import prepare_reviewed_preprocessing_holdout
+
+            verified_cases, _ = prepare_reviewed_preprocessing_holdout(
+                **holdout, evidence_class="operator-reviewed-local")
+            checks.update(_long_context_checks(verified_cases, arms, limits))
     if contract_version.startswith("file-card:"):
         from local_ai_hub.teacher_file_card_contract import file_card_schema_for_contract
         from local_ai_hub.preprocessing_file_card_benchmark import verify_file_card_grounding

@@ -37,7 +37,8 @@ def fixture(target="qwen35_4b_q4_dflash2", evidence_class="synthetic-fixture"):
     limits = {"min_exact_rate": .8, "min_schema_rate": .9, "min_completion_rate": .9,
               "min_fact_recall": .8, "max_exact_regression": 0, "max_fact_regression": 0,
               "max_p95_ms": 20, "max_ram_bytes": 200, "max_vram_bytes": 100,
-              "min_cases_per_language_phase": 1, "min_draft_acceptance": .5, "min_draft_speedup": 1.1,
+              "min_cases_per_language_phase": 1, "min_long_source_bytes": 10,
+              "min_long_cases_per_language_phase": 1, "min_draft_acceptance": .5, "min_draft_speedup": 1.1,
               "max_p95_ttft_ms": 5, "max_p95_prefill_ms": 4, "min_e2e_tokens_per_second": 150}
     qwen = target == "qwen35_4b_q4_dflash2"
     export = {"schema": "qwen_preprocessing_q4_export.v1" if qwen else "gemma_qat_q4_export.v1",
@@ -82,6 +83,25 @@ def fixture(target="qwen35_4b_q4_dflash2", evidence_class="synthetic-fixture"):
     return args
 
 
+def test_long_context_checks_use_verified_utf8_sources():
+    from tools.model_training.qualify_preprocessing_candidate import _long_context_checks
+
+    cases = [{"id": language, "source": "ěěě"} for language in ("cs", "en")]
+    rows = {(language, phase): {"language": language, "complete": True, "schema_pass": True,
+                                "exact_match": True, "required_fact_hits": 1, "required_fact_count": 1}
+            for language in ("cs", "en") for phase in ("cold", "warm")}
+    limits = {"min_long_source_bytes": 6, "min_long_cases_per_language_phase": 1,
+              "min_exact_rate": 1, "min_fact_recall": 1, "max_exact_regression": 0, "max_fact_regression": 0}
+    arms = {"baseline": deepcopy(rows), "candidate": deepcopy(rows)}
+    assert all(_long_context_checks(cases, arms, limits).values())
+    arms["candidate"][("cs", "warm")]["exact_match"] = False
+    assert not _long_context_checks(cases, arms, limits)["long/cs/warm/quality"]
+    limits["min_long_source_bytes"] = 7
+    assert not _long_context_checks(cases, arms, limits)["long/en/cold/coverage"]
+    with pytest.raises(ValueError, match="long-context limits"):
+        _long_context_checks(cases, arms, {})
+
+
 def test_synthetic_never_promotes_and_reviewed_evidence_is_shadow_only(monkeypatch):
     synthetic = qualify_preprocessing_candidate(**fixture())
     assert synthetic["recommendation"] == "retain_baseline"
@@ -96,6 +116,9 @@ def test_synthetic_never_promotes_and_reviewed_evidence_is_shadow_only(monkeypat
     # Exercise policy separately from the adapter's content validation.
     monkeypatch.setattr("tools.model_training.preprocessing_holdout_adapter.verify_preprocessing_holdout_reports",
                         lambda **kwargs: None)
+    monkeypatch.setattr("tools.model_training.preprocessing_holdout_adapter.prepare_reviewed_preprocessing_holdout",
+                        lambda **kwargs: ([{"id": f"{language}-{sample}", "source": "Alpha source"}
+                                           for language in ("cs", "en") for sample in ("cold", "warm")], {}))
     holdout = {"manifest": {}, "annotations": {}, "output_schema": {}}
     reviewed = qualify_preprocessing_candidate(**fixture(evidence_class="operator-reviewed-local"), holdout=holdout)
     assert reviewed["recommendation"] == "shadow_candidate"
