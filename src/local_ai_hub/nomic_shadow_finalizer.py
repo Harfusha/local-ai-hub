@@ -21,7 +21,8 @@ from .nomic_managed_preset import NOMIC_Q5_SHA256
 from .nomic_retrieval_config import nomic_shadow_candidate_space_id, nomic_shadow_owner_config
 from .nomic_shadow_producer import (
     _IDENTITY_META_KEY, _ShadowStopped, _assert_db_identity, _check_shadow_active,
-    _reserve_shadow_stage, _scan_shadow_workspace, _shadow_source_lock, _shadow_sql,
+    _closed_stage_stamp, _native_process_pair, _reserve_shadow_stage, _scan_shadow_workspace,
+    _shadow_source_lock, _shadow_sql,
 )
 from .rag_workspaces import _original_document_source_id
 
@@ -349,14 +350,54 @@ def _terminal_matches_owner(terminal: dict[str, Any], identity: dict[str, Any]) 
             and terminal.get("model_digest") == identity.get("model_sha256")
             and terminal.get("cleanup_confirmed") is True
             and type(terminal.get("terminal_ns")) is int and terminal["terminal_ns"] > 0
-            and type(process) in (list, tuple) and type(expected) in (list, tuple)
-            and len(process) == len(expected) == 2
-            and all(type(value) is int and value > 0 for value in (*process, *expected))
+            and _native_process_pair(process) and _native_process_pair(expected)
             and tuple(process) == tuple(expected))
 
 
+def _binding_metadata(con: sqlite3.Connection, verified: dict[str, Any],
+                      built: dict[str, Any] | None) -> str:
+    """Compare the exact persisted build with the owner that just closed."""
+    def value(key: str) -> str:
+        rows = con.execute(
+            "SELECT CASE WHEN typeof(value)='text' AND length(CAST(value AS BLOB))<=? "
+            "THEN value END FROM rag_meta WHERE key=? LIMIT 2", (_MAX_OWNER_BYTES, key),
+        ).fetchall()
+        if len(rows) != 1 or type(rows[0][0]) is not str:
+            raise ValueError("Nomic final candidate metadata unavailable")
+        return rows[0][0]
+
+    raw = value(_IDENTITY_META_KEY)
+    identity = json.loads(raw)
+    if type(identity) is not dict:
+        raise ValueError("Nomic final candidate identity unavailable")
+    source_set = identity.get("source_set_sha256")
+    space = verified.get("embedding_space_id")
+    if (type(source_set) is not str or not re.fullmatch(r"[a-f0-9]{64}", source_set)
+            or space != nomic_shadow_candidate_space_id(verified["device"], verified["runtime_fingerprint"])):
+        raise ValueError("Nomic final candidate source or space identity invalid")
+    # The stage additionally binds the source set. The terminal owner proves
+    # the vector space, independent of the particular inputs indexed here.
+    expected = {**verified, "source_set_sha256": source_set,
+                "identity_sha256": stable_hash({"space": space, "source_set_sha256": source_set})}
+    if (raw != json.dumps(expected, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            or verified.get("identity_sha256") not in (space, expected["identity_sha256"])
+            or verified.get("source_set_sha256", source_set) != source_set):
+        raise ValueError("Nomic final candidate stored owner differs")
+    roster = value("nomic_shadow_final_source_roster_sha256")
+    fingerprint = value("nomic_shadow_final_build_fingerprint")
+    if not all(re.fullmatch(r"[a-f0-9]{64}", item) for item in (roster, fingerprint)):
+        raise ValueError("Nomic final candidate metadata digest unavailable")
+    if built is not None and (
+            roster != built["source_roster_sha256"] or fingerprint != built["build_fingerprint"]
+            or raw != json.dumps(built["identity"], sort_keys=True, separators=(",", ":"), allow_nan=False)):
+        raise ValueError("Nomic final candidate changed during owner cleanup")
+    return roster
+
+
 def bind_verified_nomic_terminal_receipt(index_path: str | Path, terminal_receipt: Any,
-                                         verified_owner_identity: dict[str, Any]) -> dict[str, Any]:
+                                         verified_owner_identity: dict[str, Any], *,
+                                         built: dict[str, Any] | None = None,
+                                         expected_stamp: tuple[int, int, int, int] | None = None) -> dict[str, Any]:
     """Bind verified cleanup evidence and final source roster to a staging artifact.
 
     `verified_owner_identity` must come from `nomic_shadow_candidate_identity`;
@@ -385,34 +426,49 @@ def bind_verified_nomic_terminal_receipt(index_path: str | Path, terminal_receip
     if set(terminal_receipt) != _TERMINAL_FIELDS or len(canonical) > _MAX_OWNER_BYTES:
         raise ValueError("Nomic final candidate terminal receipt schema differs")
     terminal_sha256 = hashlib.sha256(canonical).hexdigest()
-    with closing(sqlite3.connect(path)) as con:
-        row = con.execute(
-            "SELECT value FROM rag_meta WHERE key='nomic_shadow_final_source_roster_sha256'"
-        ).fetchone()
-        if row is None or re.fullmatch(r"[a-f0-9]{64}", str(row[0])) is None:
-            raise ValueError("Nomic final candidate source roster digest unavailable")
-        roster_sha256 = str(row[0])
+    device_dir = "cpu" if verified_owner_identity["device"] == "cpu" else "cuda0"
+    if (path.parent.parts[-3:] != ("rag-nomic-shadow", device_dir, ".staging")
+            or not re.fullmatch(r"final-[a-f0-9]{32}\.sqlite3", path.name)):
+        raise ValueError("Nomic terminal binding requires a private final stage")
+    stamp = _closed_stage_stamp(path)
+    if expected_stamp is not None and stamp != expected_stamp:
+        raise ValueError("Nomic final stage changed during owner cleanup")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)) as con:
+        con.execute("BEGIN IMMEDIATE")
+        roster_sha256 = _binding_metadata(con, verified_owner_identity, built)
         binding_sha256 = stable_hash({
             "schema": "hub-nomic-final-artifact-binding/1",
             "source_roster_sha256": roster_sha256,
             "terminal_receipt_sha256": terminal_sha256,
-            "embedding_identity_sha256": verified_owner_identity.get("identity_sha256"),
+            "embedding_identity_sha256": verified_owner_identity["embedding_space_id"],
             "owner_session_id": verified_owner_identity.get("owner_session_id"),
             "owner_startup_receipt_sha256": verified_owner_identity.get("owner_startup_receipt_sha256"),
         })
-        con.executemany("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)", [
-            (_OWNER_EVIDENCE_KEY, canonical.decode("utf-8")),
-            ("nomic_shadow_final_terminal_receipt_sha256", terminal_sha256),
-            ("nomic_shadow_final_artifact_binding_sha256", binding_sha256),
-        ])
+        evidence = {
+            _OWNER_EVIDENCE_KEY: canonical.decode("utf-8"),
+            "nomic_shadow_final_terminal_receipt_sha256": terminal_sha256,
+            "nomic_shadow_final_artifact_binding_sha256": binding_sha256,
+        }
+        prior = con.execute("SELECT key,value FROM rag_meta WHERE key IN (?,?,?) LIMIT 4",
+                            tuple(evidence)).fetchall()
+        if prior:
+            if len(prior) != len(evidence) or dict(prior) != evidence:
+                raise ValueError("Nomic final candidate already has different or partial owner evidence")
+        else:
+            con.executemany("INSERT INTO rag_meta(key,value) VALUES(?,?)", evidence.items())
         con.commit()
         checkpoint = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         if checkpoint and type(checkpoint[0]) is int and checkpoint[0] != 0:
             raise ValueError("Nomic final candidate artifact checkpoint is busy")
+    closed = _closed_stage_stamp(path)
+    if closed[:2] != stamp[:2]:
+        raise ValueError("Nomic final stage replaced at receipt commit")
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
+    if _closed_stage_stamp(path) != closed:
+        raise ValueError("Nomic final stage changed while hashing")
     return {"source_roster_sha256": roster_sha256,
             "terminal_receipt_sha256": terminal_sha256,
             "artifact_binding_sha256": binding_sha256,

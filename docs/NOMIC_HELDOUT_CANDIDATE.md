@@ -262,6 +262,12 @@ The native CUDA startup receipt uses `CUDA0`. The owner records `cuda:0` in
 the terminal receipt and the candidate identity. CPU uses `cpu` throughout.
 Both the finalizer and the offline verifier require the exact terminal device,
 process identity, positive terminal timestamp and confirmed cleanup.
+The producer records the closed staging file's identity, size and modification
+time before leaving the owner session. It refuses to attach evidence if the
+file changed, a SQLite sidecar remains or the stored session, vector space,
+source roster or build fingerprint differs. The first binding is transactional.
+Only an identical replay succeeds. Partial or conflicting evidence requires
+review. Keep the staging directory exclusive to the Hub throughout this step.
 
 The finalizer checks the complete inventory before indexing and again under
 all workspace locks after indexing, including workspaces with zero standalone

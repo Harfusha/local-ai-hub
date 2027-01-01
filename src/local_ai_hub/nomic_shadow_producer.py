@@ -16,7 +16,7 @@ import re
 import secrets
 import shutil
 import sqlite3
-from typing import Any
+from typing import Any, Iterator, TypeGuard
 
 from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
 from .nomic_managed_preset import NOMIC_Q5_SHA256
@@ -104,7 +104,8 @@ class _CandidateServices:
         # Check the detached snapshot before projecting device and space names.
         try:
             echoed = {key: result[key] for key in self._startup_keys}
-            if (_owner_receipt_sha256(getattr(self.owner, "_receipt", None)) != self._startup_sha
+            current = getattr(self.owner, "_receipt", None)
+            if (type(current) is not dict or _owner_receipt_sha256(current) != self._startup_sha
                     or _owner_receipt_sha256(echoed) != self._startup_sha
                     or not _positive_vectors(result, receipt, count, device=self.identity["device"])
                     or result.get("candidate_only", True) is not True
@@ -138,6 +139,40 @@ def _require_vacant_shadow_path(path: Path) -> None:
         except FileNotFoundError:
             continue
         raise FileExistsError("Nomic candidate shadow index or sidecar already exists")
+
+
+def _closed_stage_stamp(path: Path) -> tuple[int, int, int, int]:
+    """Observe a closed private DB under the Hub's exclusive staging directory."""
+    if path.resolve(strict=True) != path:
+        raise ValueError("Nomic final stage is redirected")
+    _require_nomic_index_leaves_ordinary(path)
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            path.with_name(path.name + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError("Nomic final stage has a SQLite sidecar")
+    info = path.stat()
+    if not info.st_ino:
+        raise ValueError("Nomic final stage file identity unavailable")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _discard_unbound_stage(built: dict[str, Any] | None,
+                           stamp: tuple[int, int, int, int] | None) -> bool:
+    """Remove only our unchanged, unbound file. Retain unexpected replacements."""
+    if not built or type(built.get("index_path")) is not str:
+        return False
+    path = Path(built["index_path"])
+    try:
+        if stamp is None or _closed_stage_stamp(path) != stamp:
+            return True
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return False
 
 
 def _reserve_shadow_stage(directory: Path, filename: str) -> Path:
@@ -177,14 +212,14 @@ class _CandidateRAGStore(RAGStore):
         if selected != self._reserved_stage:
             raise RuntimeError("Nomic storage did not select the reserved staging path")
 
-    def _embedding_retrieval_route(self, operation: str, *, language: str | None = None):
+    def _embedding_retrieval_route(self, operation: str, *, language: str | None = None) -> dict[str, Any] | None:
         if operation != "document" or not isinstance(language, str) or not language:
             return None
         return _route(self._nomic_candidate_shadow_identity, language)
 
 
 @contextmanager
-def _shadow_sql(con: sqlite3.Connection, should_stop: Any):
+def _shadow_sql(con: sqlite3.Connection, should_stop: Any) -> Iterator[None]:
     """Interrupt long checks on a private connection, without masking other SQLite errors."""
     if should_stop is None:
         yield
@@ -283,7 +318,7 @@ def _check_shadow_active(should_stop: Any) -> None:
 
 
 @contextmanager
-def _shadow_source_lock(source: Any, workspace: str, should_stop: Any):
+def _shadow_source_lock(source: Any, workspace: str, should_stop: Any) -> Iterator[None]:
     """Keep waiting for a retained workspace interruptible under the owner budget."""
     _check_shadow_active(should_stop)
     lock = source._get_workspace_lock(workspace)
@@ -398,21 +433,25 @@ def _source_set_identity(rows: list[dict[str, Any]]) -> str:
     return stable_hash(projection)
 
 
+def _native_process_pair(value: Any) -> TypeGuard[list[int] | tuple[int, int]]:
+    return (type(value) in (tuple, list) and len(value) == 2
+            and all(type(part) is int and part > 0 for part in value))
+
+
 def _shadow_identity_from_startup(startup_receipt: dict[str, Any]) -> dict[str, Any]:
     """Build only candidate routing identity from one active owner snapshot."""
     if type(startup_receipt) is not dict:
         raise ValueError("Nomic shadow startup receipt unavailable")
     model = startup_receipt.get("model")
     digest = startup_receipt.get("model_digest")
-    device = {"cpu": "cpu", "CUDA0": "cuda:0"}.get(startup_receipt.get("device"))
+    device = {"cpu": "cpu", "CUDA0": "cuda:0"}.get(startup_receipt.get("device", ""))
     runtime = startup_receipt.get("runtime_fingerprint")
     session_id = startup_receipt.get("candidate_shadow_session_id")
     process = startup_receipt.get("native_process_identity")
     if (model != NOMIC_V2_MOE_MODEL or digest != NOMIC_Q5_SHA256 or device is None
             or type(runtime) is not str or re.fullmatch(r"[a-f0-9]{64}", runtime) is None
             or type(session_id) is not str or re.fullmatch(r"[a-f0-9]{32}", session_id) is None
-            or type(process) not in (tuple, list) or len(process) != 2
-            or any(type(value) is not int or value < 1 for value in process)):
+            or not _native_process_pair(process)):
         raise ValueError("Nomic shadow startup identity invalid")
     space = nomic_shadow_candidate_space_id(device, runtime)
     return {
@@ -428,16 +467,37 @@ def _shadow_identity_from_startup(startup_receipt: dict[str, Any]) -> dict[str, 
     }
 
 
+def _finish_final_stage(owner: Any, startup: dict[str, Any] | None, built: dict[str, Any] | None,
+                        stamp: tuple[int, int, int, int] | None) -> dict[str, Any]:
+    """Bind the cleanup receipt to the DB observed before leaving the owner session."""
+    from .nomic_shadow_finalizer import bind_verified_nomic_terminal_receipt
+
+    method = getattr(owner, "candidate_shadow_terminal_receipt", None)
+    terminal: Any = method() if callable(method) else None
+    if hasattr(terminal, "__dataclass_fields__"):
+        terminal = asdict(terminal)
+    if not built or built.get("success") is not True:
+        return built or {"success": False, "candidate_only": True, "production_authorized": False,
+                         "activation_allowed": False, "error_code": "nomic_final_candidate_failed",
+                         "terminal": True, "retryable": False}
+    if type(terminal) is not dict or startup is None or stamp is None:
+        raise RuntimeError("Nomic final candidate owner cleanup receipt unavailable")
+    verified = nomic_shadow_candidate_identity(startup, terminal)
+    binding = bind_verified_nomic_terminal_receipt(
+        built["index_path"], terminal, verified, built=built, expected_stamp=stamp,
+    )
+    return {**built, "owner_terminal_receipt": terminal, "artifact_binding": binding,
+            "owner_receipt_verified": True, "candidate_only": True, "production_authorized": False,
+            "activation_allowed": False, "full_coverage_verified": False}
+
+
 def produce_nomic_shadow_final_index(
     config: dict[str, Any], source_store: Any, source_receipts: list[dict[str, Any]], *,
     root: str, workspace: str, owner: Any, deadline: float, should_stop: Any = None,
     store_factory: Any = _CandidateRAGStore,
 ) -> dict[str, Any]:
     """Build one conventional-shape staging candidate under a registered owner session."""
-    from .nomic_retrieval_config import nomic_shadow_candidate_identity
-    from .nomic_shadow_finalizer import (
-        bind_verified_nomic_terminal_receipt, build_final_nomic_candidate_index,
-    )
+    from .nomic_shadow_finalizer import build_final_nomic_candidate_index
 
     if type(config) is not dict or type(root) is not str or type(workspace) is not str or owner is None:
         return {"success": False, "error_code": "nomic_final_candidate_request_invalid",
@@ -479,6 +539,7 @@ def produce_nomic_shadow_final_index(
 
     startup_receipt: dict[str, Any] | None = None
     built: dict[str, Any] | None = None
+    stamp: tuple[int, int, int, int] | None = None
     try:
         with session(deadline, should_stop):
             active = getattr(owner, "_receipt", None)
@@ -493,40 +554,12 @@ def produce_nomic_shadow_final_index(
                 source_snapshots=snapshots, owner_identity=owner_identity,
                 services=services_factory, store_factory=store_factory, should_stop=should_stop,
             )
-        terminal_method = getattr(owner, "candidate_shadow_terminal_receipt", None)
-        terminal = terminal_method() if callable(terminal_method) else None
-        terminal_data = asdict(terminal) if hasattr(terminal, "__dataclass_fields__") else terminal
-        if built is None or built.get("success") is not True:
-            return built or {"success": False, "candidate_only": True,
-                             "production_authorized": False, "activation_allowed": False,
-                             "error_code": "nomic_final_candidate_failed",
-                             "terminal": True, "retryable": False}
-        if type(terminal_data) is not dict or startup_receipt is None:
-            raise RuntimeError("Nomic final candidate owner cleanup receipt unavailable")
-        verified = nomic_shadow_candidate_identity(startup_receipt, terminal_data)
-        final_identity = built["identity"]
-        if any(final_identity.get(key) != verified.get(key) for key in (
-                "model", "model_sha256", "backend", "device", "runtime_fingerprint",
-                "owner_session_id", "owner_startup_receipt_sha256",
-                "native_process_identity", "embedding_space_id")):
-            raise RuntimeError("Nomic final candidate owner identity drifted")
-        artifact_binding = bind_verified_nomic_terminal_receipt(
-            built["index_path"], terminal_data, verified,
-        )
-        return {**built, "owner_terminal_receipt": terminal_data,
-                "artifact_binding": artifact_binding,
-                "owner_receipt_verified": True,
-                "candidate_only": True, "production_authorized": False,
-                "activation_allowed": False, "full_coverage_verified": False}
+            if built.get("success") is True:
+                stamp = _closed_stage_stamp(Path(built["index_path"]))
+        return _finish_final_stage(owner, startup_receipt, built, stamp)
     except Exception as exc:
-        if built and type(built.get("index_path")) is str:
-            stage = Path(built["index_path"])
-            for suffix in ("", "-wal", "-shm", "-journal"):
-                try:
-                    stage.with_name(stage.name + suffix).unlink(missing_ok=True)
-                except OSError:
-                    pass
-        return {"success": False, "candidate_only": True, "production_authorized": False,
+        retained = _discard_unbound_stage(built, stamp)
+        return {"staging_retained": retained, "success": False, "candidate_only": True, "production_authorized": False,
                 "activation_allowed": False, "error_code": "nomic_final_candidate_owner_rejected",
                 "error": str(exc), "terminal": True, "retryable": False}
 
@@ -537,10 +570,7 @@ def produce_nomic_shadow_final_index_set(
     store_factory: Any = _CandidateRAGStore,
 ) -> dict[str, Any]:
     """Build one conventional staging candidate from complete workspace source sets."""
-    from .nomic_retrieval_config import nomic_shadow_candidate_identity
-    from .nomic_shadow_finalizer import (
-        bind_verified_nomic_terminal_receipt, build_final_nomic_candidate_index_set,
-    )
+    from .nomic_shadow_finalizer import build_final_nomic_candidate_index_set
 
     rejected = {"success": False, "candidate_only": True, "production_authorized": False,
                 "activation_allowed": False, "terminal": True, "retryable": False}
@@ -593,6 +623,7 @@ def produce_nomic_shadow_final_index_set(
         return {**rejected, "error_code": "nomic_final_candidate_owner_unavailable"}
     startup_receipt: dict[str, Any] | None = None
     built: dict[str, Any] | None = None
+    stamp: tuple[int, int, int, int] | None = None
     try:
         with session(deadline, should_stop):
             active = getattr(owner, "_receipt", None)
@@ -607,34 +638,12 @@ def produce_nomic_shadow_final_index_set(
                 config=config, workspace_entries=entries, owner_identity=owner_identity,
                 services=services_factory, store_factory=store_factory, should_stop=should_stop,
             )
-        terminal_method = getattr(owner, "candidate_shadow_terminal_receipt", None)
-        terminal = terminal_method() if callable(terminal_method) else None
-        terminal_data = asdict(terminal) if hasattr(terminal, "__dataclass_fields__") else terminal
-        if built is None or built.get("success") is not True:
-            return built or {**rejected, "error_code": "nomic_final_candidate_failed"}
-        if type(terminal_data) is not dict or startup_receipt is None:
-            raise RuntimeError("Nomic final candidate owner cleanup receipt unavailable")
-        verified = nomic_shadow_candidate_identity(startup_receipt, terminal_data)
-        final_identity = built["identity"]
-        if any(final_identity.get(key) != verified.get(key) for key in (
-                "model", "model_sha256", "backend", "device", "runtime_fingerprint",
-                "owner_session_id", "owner_startup_receipt_sha256",
-                "native_process_identity", "embedding_space_id")):
-            raise RuntimeError("Nomic final candidate owner identity drifted")
-        artifact_binding = bind_verified_nomic_terminal_receipt(built["index_path"], terminal_data, verified)
-        return {**built, "owner_terminal_receipt": terminal_data, "artifact_binding": artifact_binding,
-                "owner_receipt_verified": True, "candidate_only": True,
-                "production_authorized": False, "activation_allowed": False,
-                "full_coverage_verified": False}
+            if built.get("success") is True:
+                stamp = _closed_stage_stamp(Path(built["index_path"]))
+        return _finish_final_stage(owner, startup_receipt, built, stamp)
     except Exception as exc:
-        if built and type(built.get("index_path")) is str:
-            stage = Path(built["index_path"])
-            for suffix in ("", "-wal", "-shm", "-journal"):
-                try:
-                    stage.with_name(stage.name + suffix).unlink(missing_ok=True)
-                except OSError:
-                    pass
-        return {**rejected, "error_code": "nomic_final_candidate_owner_rejected", "error": str(exc)}
+        retained = _discard_unbound_stage(built, stamp)
+        return {"staging_retained": retained, **rejected, "error_code": "nomic_final_candidate_owner_rejected", "error": str(exc)}
 
 
 def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
