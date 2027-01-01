@@ -916,12 +916,18 @@ class AppRuntimeMixin:
                     "task_context_etag": str(task_context.get("etag") or "")[:80],
                     "task_context_evidence_ids": evidence_ids,
                 }
-                async_payload["context"] = "\n\n".join(
-                    part for part in (
-                        str(async_payload.get("context") or "").strip(),
-                        "Task-scoped context:\n" + task_text,
-                    ) if part
-                )
+                if action == "review":
+                    # Review's context becomes the supplied code below. Keep its
+                    # exact citation source separate from advisory task evidence.
+                    async_payload["static_facts"] = "Task-scoped context:\n" + task_text
+                    async_payload["evidence_ids"] = evidence_ids
+                else:
+                    async_payload["context"] = "\n\n".join(
+                        part for part in (
+                            str(async_payload.get("context") or "").strip(),
+                            "Task-scoped context:\n" + task_text,
+                        ) if part
+                    )
                 report_job_progress(0.1, "task_context:compiled")
                 remaining = remaining_request_seconds()
                 if remaining is not None and remaining <= 0:
