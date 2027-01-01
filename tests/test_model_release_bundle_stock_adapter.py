@@ -13,10 +13,12 @@ from local_ai_hub.model_release_bundle import (
     managed_route_settings_digest,
 )
 from local_ai_hub.model_release_bundle_stock_adapter import (
+    BundleStockBinding,
     BundleStockBindingError,
     bind_bundle_preset_to_stock_plan,
     current_stock_bundle_route,
     stage_bound_preprocessing_bundle,
+    stage_bound_stock_bundle,
 )
 from local_ai_hub.selected_pack_installer import PackMember, PortableStockPack
 
@@ -255,6 +257,44 @@ class BundleStockAdapterTests(unittest.TestCase):
 
         self.assertIs(actual_preset, preset)
         self.assertIs(actual_route, route)
+
+    def test_embedding_bundle_staging_reuses_role_qualified_owner(self) -> None:
+        from local_ai_hub import recipe_stock_installation, recipe_stock_staging, selected_pack_installer
+
+        preset = replace(self.preset, role="embedding", model="stock-embedding")
+        bundle = replace(self.bundle, presets=(preset,))
+        calls = {}
+
+        def plan_local(_state, role, **_kwargs):
+            calls["planned_role"] = role
+            return {"plan": {"plan_sha256": "9" * 64, "profile_id": "stock-embedding"}}
+
+        def stage_local(_state, role, **kwargs):
+            calls["staged_role"] = role
+            calls["stage_kwargs"] = kwargs
+            return {"stage_id": "stage-embedding"}
+
+        with patch.object(recipe_stock_installation, "plan_local_qualified_stock_installation", plan_local), \
+             patch.object(recipe_stock_staging, "stage_local_qualified_stock_recipe", stage_local), \
+             patch.object(selected_pack_installer, "compose_portable_stock_pack", lambda _profile: object()), \
+             patch("local_ai_hub.model_release_bundle_stock_adapter.bind_bundle_preset_to_stock_plan",
+                   return_value=BundleStockBinding(
+                       bundle_manifest_sha256=bundle.manifest_sha256, preset_id=preset.preset_id,
+                       role="embedding", profile_id="stock-embedding", stock_plan_sha256="9" * 64,
+                       stock_manifest_sha256="8" * 64, qualification_version="qualified-1",
+                       members=(self.model,), route_settings_sha256="7" * 64,
+                   )):
+            result = stage_bound_stock_bundle(
+                bundle, preset_id=preset.preset_id, hardware_fingerprint=self.hardware,
+                current_route=self.route, expected_plan_sha256="9" * 64,
+                state=object(), artifact_store_root=object(), model_root=object(), runtime_root=object(),
+                staging_authorized=True,
+            )
+
+        self.assertEqual(calls["planned_role"], "embedding")
+        self.assertEqual(calls["staged_role"], "embedding")
+        self.assertEqual(result["stage_receipt"]["stage_id"], "stage-embedding")
+        self.assertFalse(result["activation_allowed"])
 
     def test_other_bundle_roles_are_not_guessed(self) -> None:
         other = replace(self.preset, role="primary")
