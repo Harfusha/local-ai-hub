@@ -129,6 +129,45 @@ def _request(**overrides):
     return ConsistencyRequest(**values)
 
 
+def test_context_preload_join_preserves_order_content_and_evidence_caps():
+    from types import SimpleNamespace
+
+    fragment_texts = ["first", "", "   "] + [f"chunk-{index}" for index in range(3, 36)]
+    elements = [
+        SimpleNamespace(
+            element_id=f"preload-{index}",
+            source_kind="context_preload",
+            content=text,
+            provenance={"path": f"src/{index}.py"},
+            reason="fixture",
+        )
+        for index, text in enumerate(fragment_texts)
+    ]
+
+    class _Compiler:
+        @staticmethod
+        def preload_elements(_request):
+            return elements, ()
+
+    services = LocalAIServices.__new__(LocalAIServices)
+    services.context_compiler = _Compiler()
+    base_evidence = [{"evidence_id": f"base-{index}"} for index in range(62)]
+    base = {"context": "  base context  ", "evidence": base_evidence}
+    enriched, warnings = services._apply_context_preloads(
+        _request(preload_profile="review"), base, coordination_id="coord-1",
+    )
+
+    expected_parts = ["base context", *(text for text in fragment_texts if text)]
+    assert enriched["context"] == "\n\n".join(expected_parts)
+    assert base["context"] == "  base context  "
+    assert len(enriched["evidence"]) == 64
+    assert [item["evidence_id"] for item in enriched["evidence"][-2:]] == ["preload-0", "preload-1"]
+    assert enriched["evidence"][-1]["text"] == ""
+    assert enriched["preload_evidence_ids"] == [f"preload-{index}" for index in range(32)]
+    assert enriched["preload_profile"] == "review"
+    assert warnings == ()
+
+
 def test_untracked_context_skips_guard_and_optional_memory_failure(monkeypatch):
     guard = _Guard()
     services = _guarded_services(guard)

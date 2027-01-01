@@ -246,10 +246,11 @@ class ServiceContextMixin:
 
         enriched = dict(base)
         evidence = [dict(item) for item in (base.get("evidence") or ()) if isinstance(item, dict)]
-        context = str(base.get("context", "") or "").strip()
+        context_parts = [str(base.get("context", "") or "").strip()]
         for element in elements:
             content = str(element.content or "")
-            context = "\n\n".join(item for item in (context, content) if item)
+            if content:
+                context_parts.append(content)
             provenance = dict(element.provenance or {})
             evidence.append({
                 "evidence_id": element.element_id,
@@ -258,7 +259,7 @@ class ServiceContextMixin:
                 "text": content,
                 "reason": element.reason,
             })
-        enriched["context"] = context
+        enriched["context"] = "\n\n".join(context_parts)
         enriched["evidence"] = evidence[:64]
         enriched["preload_profile"] = request.preload_profile
         enriched["preload_evidence_ids"] = [element.element_id for element in elements[:32]]
