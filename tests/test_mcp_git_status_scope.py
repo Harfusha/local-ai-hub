@@ -81,9 +81,9 @@ def git_status_loopback(tmp_path, monkeypatch):
         client.base_url = f"http://127.0.0.1:{server.server_port}"
         monkeypatch.setattr(mcp_server, "CLIENT", client)
 
-        def call(path):
+        def call(path, *, success=True, **paging):
             args = {"action": "git_status", "root": str(root),
-                    "max_response_tokens": 2000, "response_profile": "compact"}
+                    "max_response_tokens": 2000, "response_profile": "compact", **paging}
             if path is not None:
                 args["path"] = path
             before = len(calls)
@@ -93,7 +93,7 @@ def git_status_loopback(tmp_path, monkeypatch):
             assert result == structured
             assert calls[before:] == ["/api/git/status"]
             assert len(observations) == before + 1
-            assert result.get("success") is True
+            assert result.get("success") is success, result
             return result, observations[-1]
 
         try:
@@ -137,6 +137,27 @@ def test_scoped_real_git_status_normalizes_aliases_before_deciding_clean(git_sta
     assert renamed["clean"] is False and renamed["rename_count"] == 1
 
 
+def test_real_git_status_pages_reach_hidden_names_and_refuse_changed_inventory(git_status_loopback, tmp_path):
+    root = tmp_path / "repo"
+    names = [f"změna {i:03}.txt" for i in range(61)]
+    for name in names:
+        (root / name).write_text("fixture", encoding="utf-8")
+    page, observed = git_status_loopback(None, file_offset=0)
+    revision = page["inventory_revision"]
+    assert page["has_more"] and page["next_offset"] == len(page["entries"])
+    entries = list(page["entries"])
+    while page["has_more"]:
+        page, _ = git_status_loopback(None, file_offset=page["next_offset"], expected_revision=revision)
+        assert page["file_offset"] == len(entries) and page["returned_count"] > 0
+        entries.extend(page["entries"])
+    assert page["next_offset"] is None and len(entries) == page["total_entries"]
+    assert [row["path"] for row in entries if row["kind"] == "untracked"] == names
+    assert [row for row in entries if row["kind"] == "rename"] == observed["renames"]
+    (root / "late.txt").write_text("later", encoding="utf-8")
+    refused, _ = git_status_loopback(None, success=False, file_offset=1, expected_revision=revision)
+    assert refused["error_code"] == "git_status_inventory_changed" and "entries" not in refused
+
+
 def test_unscoped_real_git_status_is_unchanged(git_status_loopback):
     result, observed = git_status_loopback(None)
     assert result["conflict_count"] == 2
@@ -175,6 +196,22 @@ def test_unresolvable_scope_never_reports_clean_or_exposes_other_paths(scope):
     result = _scope_git_status(status, scope)
     assert result["success"] is False
     assert "clean" not in result and "other/private.py" not in str(result)
+
+
+def test_git_status_pages_refuse_incomplete_inputs_and_preserve_empty_inventory():
+    from local_ai_hub.git_status_page import status_page, valid_page
+
+    raw = _canonical_status(root="/fixture", branch="main")
+    page = status_page(raw, "", 0, None)
+    assert valid_page(page)
+    assert page["entries"] == [] and page["has_more"] is False and page["next_offset"] is None
+    for changes in ({"truncated": True}, {"modified_count": 1}, {"status_complete": False},
+                    {"staged_count": True}, {"renames": [{"kind": "rename", "from": "old"}]}):
+        result = status_page({**raw, **changes}, "", 0, None)
+        assert result["error_code"] == "git_status_incomplete" and "entries" not in result
+    for scope, branch in (("sub", "main"), ("", "other")):
+        result = status_page({**raw, "branch": branch}, scope, 0, page["inventory_revision"])
+        assert result["error_code"] == "git_status_inventory_changed" and "entries" not in result
 
 
 def test_copy_source_is_not_dirty_and_malformed_rename_is_not_clean():

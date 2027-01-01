@@ -25,6 +25,16 @@ such as `./src/main.py`, directories, and absolute names under the supplied
 root. It checks both ends of a rename even if the old file no longer exists.
 Parent traversal and absolute paths outside the root return an error.
 
+To enumerate the complete status inventory, start with `file_offset=0`.
+Pass `next_offset` as `file_offset` and the first page's `inventory_revision`
+as `expected_revision` until `has_more` is false. Use the same root and path
+throughout. Each page contains up to 50 whole entries. A file with both
+staged and unstaged changes has two entries. Renames and copies also have
+a separate entry with both paths. If the inventory changes, start again
+from zero. If `continuation_reason` is `page_window_limit`, narrow the path.
+The revision identifies the branch, scope, paths and status categories.
+It does not establish file contents or authorize a write.
+
 The intended runtime topology is one user-scoped daemon with client stdio
 adapters; each client can have its own adapter process. Adapter multiplicity
 does not authorize starting a private Hub application per agent. See

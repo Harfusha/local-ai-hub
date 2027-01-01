@@ -686,14 +686,19 @@ def _structural_page_wire(value: dict[str, Any], requested: int, *, enabled: boo
 
 
 def _complete_inventory_page_wire(value: dict[str, Any], requested: int, *, enabled: bool,
-                                  include_budget: bool, workspace: bool = False) -> Any:
+                                  include_budget: bool, workspace: bool = False, git_status: bool = False) -> Any:
     """Fit whole identity rows without a fabricated exhausted cursor."""
     services_module = _get_services_module()
     from .mcp_response_budget import (
         file_page_prefix, invalid_file_page, valid_file_page,
         workspace_page_prefix, invalid_workspace_page, workspace_page_receipt,
     )
-    if workspace:
+    if git_status:
+        from .git_status_page import invalid_page, page_prefix, valid_page
+        receipt = value if valid_page(value) else None
+        prefix, invalid, rows = page_prefix, invalid_page, "entries"
+        label, short_label = "Git status inventory", "Git"
+    elif workspace:
         receipt = workspace_page_receipt(value, limit=value.get("limit"), offset=value.get("offset"))
         prefix, invalid, rows = workspace_page_prefix, invalid_workspace_page, "workspaces"
         label, short_label = "RAG workspace inventory", "Workspace"
@@ -932,6 +937,10 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
     if is_binary_artifact_metadata(value, name, arguments):
         return _binary_artifact_metadata_wire(value, arguments.get("artifact_id"), requested,
                                               enabled=enabled, include_budget=budget_enabled)
+    if (name == "local_ai_repo" and action == "git_status" and arguments.get("file_offset") is not None
+            and isinstance(value, dict) and value.get("success") is True):
+        return _complete_inventory_page_wire(value, requested, enabled=enabled, include_budget=budget_enabled,
+                                             git_status=True)
     if is_file_page(value, name, arguments.get("action")):
         return _complete_inventory_page_wire(value, requested, enabled=enabled, include_budget=budget_enabled)
     if is_workspace_page(value, name, arguments.get("action")):

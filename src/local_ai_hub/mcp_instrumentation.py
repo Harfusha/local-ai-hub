@@ -837,6 +837,11 @@ def _agent_output(
                           for key in EVIDENCE_PAGE_FIELDS if key in value})
     if binary_metadata and isinstance(projected, dict):
         projected.update({key: value[key] for key in BINARY_ARTIFACT_METADATA_FIELDS if key in value})
+    if (tool == "local_ai_repo" and arguments.get("action") == "git_status"
+            and arguments.get("file_offset") is not None and isinstance(value, dict)
+            and value.get("success") is True and isinstance(projected, dict)):
+        from .git_status_page import PAGE_FIELDS
+        projected.update({key: value[key] for key in PAGE_FIELDS if key in value})
     if file_page and isinstance(projected, dict):
         projected.update({key: value[key] for key in FILE_PAGE_FIELDS if key in value})
     if workspace_page and isinstance(projected, dict):

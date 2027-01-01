@@ -986,9 +986,16 @@ def _local_ai_repo_impl(
             audit_payload["limit"] = limit
         return services_module._compact(_post("/api/security_audit", audit_payload, timeout=services_module._timeout("quick")), "security")
     if action == "git_status":
+        from .git_status_page import paging_error, status_page
+        problem = paging_error(file_offset, expected_revision)
+        if problem:
+            return services_module.contract_error(problem, status_code=400)
         raw_status = services_module.CLIENT.get(f"/api/git/status?root={services_module.quote(root)}")
         if path and isinstance(raw_status, dict):
-            return services_module._compact(_scope_git_status(raw_status, path), "status")
+            raw_status = _scope_git_status(raw_status, path)
+        if file_offset is not None and isinstance(raw_status, dict) and raw_status.get("success") is True:
+            # Wire fitting must advance only over whole emitted entries.
+            return status_page(raw_status, path, file_offset, expected_revision)
         return services_module._compact(raw_status, "status")
     if action == "repo_state":
         return services_module._compact(_post("/api/repo/state", {"root": root}, timeout=services_module._timeout("quick")), "status")
