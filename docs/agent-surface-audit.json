@@ -1037,6 +1037,42 @@
         "action_literals": []
       }
     },
+    "GET /api/model-training/status": {
+      "decision": "retain",
+      "role": "operator",
+      "reason": "Inspect aggregate model training and qualification status.",
+      "response_policy": "Preserve unavailable storage and unassessed states. Counts and artifact metadata do not authorize activation.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "_handle_get_model_training_status",
+        "literal_response_fields": [
+          "activation_status",
+          "approved_group_count",
+          "artifact_status",
+          "by_stage",
+          "by_state",
+          "by_status",
+          "decision_artifacts",
+          "error",
+          "examples",
+          "items",
+          "model_lifecycle",
+          "open",
+          "qualification_status",
+          "retryable",
+          "role_count",
+          "roles",
+          "storage_status",
+          "success",
+          "teacher_queue",
+          "terminal",
+          "total",
+          "training_jobs"
+        ],
+        "response_producers": [],
+        "action_literals": []
+      }
+    },
     "GET /api/models": {
       "decision": "retain",
       "role": "readiness_or_control",
@@ -8740,11 +8776,38 @@
         "action_literals": []
       }
     },
+    "POST /api/model-training/control": {
+      "decision": "retain",
+      "role": "operator_control",
+      "reason": "Request pause, resume or cancellation of a revision-bound training job.",
+      "response_policy": "Preserve requested operation, revision and reuse state. A control request is not proof of terminal cleanup.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_route_registry.py",
+        "handler": "post_model_training_control_1",
+        "literal_response_fields": [
+          "control_request",
+          "error",
+          "job",
+          "job_id",
+          "requested_operation",
+          "retryable",
+          "reused",
+          "revision",
+          "state",
+          "success",
+          "terminal"
+        ],
+        "response_producers": [
+          "request_control"
+        ],
+        "action_literals": []
+      }
+    },
     "POST /api/model-training/teacher/queue": {
       "decision": "retain",
       "role": "operator",
-      "reason": "Inspect the operator's teacher queue.",
-      "response_policy": "Preserve job states, pagination and counts. A queue entry alone provides no training evidence.",
+      "reason": "Inspect or control an operator teacher queue item.",
+      "response_policy": "Preserve queue pagination, counts and control revision outcomes. A queued or requested operation is not training completion.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_model_training_teacher_queue_1",
@@ -8758,7 +8821,10 @@
           "success",
           "terminal"
         ],
-        "response_producers": [],
+        "response_producers": [
+          "control_teacher_queue",
+          "local:result"
+        ],
         "action_literals": []
       }
     },
@@ -8778,6 +8844,7 @@
         ],
         "response_producers": [
           "local:result",
+          "operation",
           "schedule_teacher_next_batch",
           "schedule_teacher_queue_batch",
           "schedule_teacher_queue_item"
@@ -8795,6 +8862,8 @@
         "handler": "post_models_manage_1",
         "literal_response_fields": [
           "action",
+          "activation_allowed",
+          "candidate_only",
           "count",
           "deleted",
           "error",
@@ -8803,8 +8872,12 @@
           "models",
           "operation_not_started",
           "outcome_unknown",
+          "production_authorized",
           "pulled",
+          "qualified",
+          "request_dispatched",
           "retryable",
+          "review",
           "running_status_available",
           "status_code",
           "success",
@@ -8813,14 +8886,25 @@
         "response_producers": [
           "_invoke_cancellable_request",
           "activate_candidate",
+          "handle_cpu_preprocessing_request",
+          "handle_nomic_settings",
+          "handle_preprocessing_settings",
+          "handle_staged_preprocessing_smoke",
+          "held",
           "hold",
           "local:body",
+          "publish_owned_nomic_recipe",
+          "recipe_summary.pop",
+          "reject",
           "response_holder.get",
           "rollback_role",
           "self._handle_decision_artifact_admin_action",
           "self._handle_models_action",
           "self._handle_models_list",
           "self._handle_nomic_measurement_action",
+          "self._handle_nomic_recipe_review",
+          "self._handle_nomic_shadow_index_action",
+          "services",
           "services.evaluate_nomic_embedding_candidate_holdout",
           "services.probe_nomic_embedding_measurement_workload",
           "urllib.request.urlopen"
