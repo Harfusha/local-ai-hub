@@ -176,6 +176,7 @@ def project_python_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
         imported: dict[str, tuple[str, str, int, int]] = {}
         if any(isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
                for node in tree.body):
+            unparsed_files += 1
             imports[path] = imported
             continue
         for node in tree.body:
@@ -276,6 +277,6 @@ def project_python_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
     if source_error:
         return unavailable(source_error)
     revision = hashlib.sha256(json.dumps(["python-graph-v2", revision_rows], separators=(",", ":")).encode()).hexdigest()
-    return {"status": "available", "revision": revision, "scanned_files": len(files) + unparsed_files,
+    return {"status": "available", "revision": revision, "scanned_files": len(revision_rows),
             "unparsed_files": unparsed_files,
             "relationships": relationships, "evidence": evidence}

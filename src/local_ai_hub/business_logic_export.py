@@ -492,7 +492,7 @@ def iter_business_logic_report(con: sqlite3.Connection, root: str) -> Iterator[s
         yield f"Python call evidence unavailable ({_text(python_graph['status'])}).\n"
     else:
         if python_graph["unparsed_files"]:
-            yield f"Skipped Python files with syntax errors: {python_graph['unparsed_files']}.\n\n"
+            yield f"Skipped Python files with unsupported syntax, encoding, or wildcard imports: {python_graph['unparsed_files']}.\n\n"
         if not python_graph["relationships"]:
             yield "No uniquely resolved direct imported calls were found.\n"
         sources = {item["id"]: item["source"] for item in python_graph["evidence"]}

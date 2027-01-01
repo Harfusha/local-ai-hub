@@ -185,6 +185,7 @@ def test_python_calls_exclude_rebindings_wildcards_and_test_sources(tmp_path):
         graph = project_python_graph(con, str(root), deadline=time.monotonic() + 5)
         assert graph["status"] == "available"
         assert graph["scanned_files"] == 3
+        assert graph["unparsed_files"] == 1  # wildcard-import module was skipped
         assert [(r["source_entity"], r["target_entity"]) for r in graph["relationships"]] == [
             ("shop/orders.py:create", "shop/rules.py:eligible")
         ]
