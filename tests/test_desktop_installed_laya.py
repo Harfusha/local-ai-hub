@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import local_ai_hub.laya_runtime as laya_runtime
-from local_ai_hub.laya_decisions import DecisionCategory, DecisionInput, DecisionMode, DecisionRequest
+from local_ai_hub.laya_decisions import DecisionCategory, DecisionInput, DecisionMode, DecisionRequest, DecisionStatus
 
 
 def test_installed_laya_probe_and_prediction_worker_share_install_root(tmp_path: Path, monkeypatch) -> None:
@@ -79,7 +79,7 @@ def test_installed_laya_probe_and_prediction_worker_share_install_root(tmp_path:
     assert model.device == "cpu"
 
 
-def test_model_unavailable_log_exposes_only_fixed_gpu_capacity_category(tmp_path: Path, caplog) -> None:
+def test_neural_decision_runtime_is_retired_without_opening_laya(tmp_path: Path, caplog) -> None:
     adapter = laya_runtime.LayaRuntimeAdapter(
         checkpoint_path=tmp_path / "r1",
         revision="r1",
@@ -122,13 +122,11 @@ def test_model_unavailable_log_exposes_only_fixed_gpu_capacity_category(tmp_path
             yield None
 
     caplog.set_level("WARNING", logger=laya_runtime.__name__)
-    outcome = adapter._evaluate_decision(
+    outcome = adapter.evaluate_decision(
         request, decision_input, session_lifecycle=FailingLifecycle(),
     )
 
     assert outcome.decision.reason_codes == ("MODEL_UNAVAILABLE",)
-    assert len(caplog.records) == 1
-    assert caplog.records[0].message == "Laya decision unavailable; category=gpu_capacity"
-    assert caplog.records[0].exc_info is None
-    assert "private request payload" not in caplog.text
-    assert "private GPU lease identifier" not in caplog.text
+    assert outcome.decision.status is DecisionStatus.SKIPPED
+    assert outcome.runtime is None
+    assert not caplog.records

@@ -49,9 +49,20 @@ def _disable_external_opencode_priority_for_unit_laya(monkeypatch):
     monkeypatch.setattr(runtime_module, "opencode_has_priority", lambda: False)
 
 
-def test_context_source_evaluation_has_only_canonical_decision_entrypoint():
-    assert hasattr(LayaRuntimeAdapter, "evaluate_decision")
-    assert not hasattr(LayaRuntimeAdapter, "evaluate_context_source")
+def test_neural_decision_runtime_entrypoints_are_retired_without_model_load():
+    request = DecisionRequest(
+        decision_id="retired-neural-decision", mode=DecisionMode.ADVISORY,
+        category=DecisionCategory.CONTEXT_BUDGET, repository_id="fixture",
+        task_id=None, session_id=None, evidence_ids=("fixture",), options=("compact", "standard"),
+    )
+    adapter = LayaRuntimeAdapter.__new__(LayaRuntimeAdapter)
+    outcome = adapter.evaluate_decision(request, None, session_lifecycle=object())
+    assert outcome.runtime is None
+    assert outcome.decision.status is DecisionStatus.SKIPPED
+    assert outcome.decision.suggestion is None
+    assert outcome.decision.reason_codes == ("MODEL_UNAVAILABLE",)
+    with pytest.raises(RuntimeError, match="inference is retired"):
+        adapter._evaluate_decision(request, None, session_lifecycle=object())
 
 
 def test_torch_xpu_discovery_uses_actual_integrated_gpu_property():

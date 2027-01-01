@@ -32,7 +32,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .process_utils import hidden_run_kwargs, popen_managed, terminate_tree
 from .external_gpu_reservation import GPU_CAPACITY_SNAPSHOT_REASONS
-from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
+from .request_budget import BudgetExceededError, current_execution_budget
 from .auxiliary_execution import (
     auxiliary_call, auxiliary_timeout, auxiliary_tokens, canonical_json, check_auxiliary_budget,
 )
@@ -1155,16 +1155,13 @@ class LayaRuntimeAdapter:
         self, request: DecisionRequest, decision_input: ContextSourceEvidence | DecisionInput,
         *, session_lifecycle: Any, outcome_recorder: Any = None,
     ) -> LayaRuntimeOutcome:
-        try:
-            budget = current_execution_budget() or ExecutionBudget.from_request(self.config)
-            with execution_budget_scope(budget):
-                budget.check("Laya advisory")
-                return self._evaluate_decision(request, decision_input, session_lifecycle=session_lifecycle, outcome_recorder=outcome_recorder)
-        except BudgetExceededError as error:
-            result = error.result()
-            return LayaRuntimeOutcome(decision=DecisionResult(request=request, success=False,
-                status=DecisionStatus.SKIPPED, suggestion=None, reason_codes=("BUDGET_EXHAUSTED",)),
-                runtime=None, execution_error=result)
+        if not isinstance(request, DecisionRequest):
+            raise ValueError("validated decision request is required")
+        return LayaRuntimeOutcome(
+            decision=DecisionResult(request=request, success=False, status=DecisionStatus.SKIPPED,
+                                    suggestion=None, reason_codes=("MODEL_UNAVAILABLE",)),
+            runtime=None, execution_error=None,
+        )
 
     def _evaluate_decision(
         self,
@@ -1174,7 +1171,8 @@ class LayaRuntimeAdapter:
         session_lifecycle: Any,
         outcome_recorder: Callable[[DecisionRequest, Any, LayaRuntimeOutcome], Any] | None = None,
     ) -> LayaRuntimeOutcome:
-        """Evaluate one typed request; callers own auth, identity, and application policy."""
+        """Retired neural Decision implementation; never load or invoke its model."""
+        raise RuntimeError("neural Laya Decision inference is retired")
         if not isinstance(request, DecisionRequest):
             raise ValueError("validated Laya decision request is required")
         if request.mode is not DecisionMode.ADVISORY:
