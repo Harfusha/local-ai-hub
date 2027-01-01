@@ -2498,10 +2498,11 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         if qualified_device is not None:
             identity = self.llama_cpp_managed.process_identity()
             if identity is not None:
+                status = self.llama_cpp_managed.status()
                 return {"managed": True, "managed_name": self.managed_name,
-                        "url": self.llama_cpp_managed.status()["url"], "pid": identity[0],
+                        "url": status["url"], "pid": identity[0],
                         "profile_verifiable": True, "expected": expected,
-                        "llama_cpp": self.llama_cpp_managed.status(), "qualified_device": qualified_device}
+                        "llama_cpp": status, "qualified_device": qualified_device}
         if isinstance(self.config.get("_preprocessing_igpu"), dict) or isinstance(self.config.get("_preprocessing_cpu"), dict) or isinstance(self.config.get("_preprocessing_cuda"), dict):
             # A leftover Ollama owner record is not proof of the separate SYCL
             # listener's identity. Never borrow or load against that endpoint.
