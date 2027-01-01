@@ -95,6 +95,50 @@ def _verify_lexical_rows(old: sqlite3.Connection, new: sqlite3.Connection, count
     return True
 
 
+def _verify_lexical_matches(con: sqlite3.Connection, workspaces: set[str] | None = None) -> dict[str, int]:
+    """Sample actual FTS lookups. A content-table scan does not read postings."""
+    from local_ai_hub.rag_search_helpers import fts_expanded_query_terms
+
+    # Whole words between known separators avoid assuming how the tokenizer
+    # splits identifiers, punctuation, combining marks or long token runs.
+    word = re.compile(r"(?:^|[\s.,:;!?/()\[\]{}=])([^\W_]{3,48})(?=$|[\s.,:;!?/()\[\]{}=])")
+    probed = hits = 0
+    try:
+        if workspaces is None:
+            workspaces = {row[0] for row in con.execute("SELECT DISTINCT workspace FROM chunks")}
+        for workspace in sorted(workspaces):
+            checked = 0
+            samples = con.execute(
+                """SELECT path,chunk_no,text FROM chunks WHERE workspace=?
+                   ORDER BY path,chunk_no LIMIT 32""", (workspace,))
+            for path, ordinal, text in samples:
+                match = word.search(text)
+                if not match:
+                    continue
+                term = match[1]
+                if not any(t.casefold() == term.casefold() for t in fts_expanded_query_terms(term)):
+                    continue
+                hit = con.execute("""
+                    SELECT 1 FROM chunk_fts_path_rows m
+                    CROSS JOIN chunk_fts ON chunk_fts.rowid=m.fts_rowid
+                    WHERE m.workspace=? AND m.path=? AND chunk_fts.workspace=m.workspace
+                      AND chunk_fts.path=m.path AND chunk_fts.chunk_no=?
+                      AND chunk_fts MATCH ? LIMIT 1
+                """, (workspace, path, ordinal, f'"{term}"')).fetchone()
+                if hit is None:
+                    raise ValueError("Nomic shadow lexical search missed the sampled chunk")
+                checked += 1
+                if checked == 3:
+                    break
+            if checked:
+                probed += 1
+                hits += checked
+    except sqlite3.Error as exc:
+        raise ValueError("Nomic shadow lexical search failed") from exc
+    return {"lexical_match_workspaces": probed, "lexical_match_chunks": hits,
+            "lexical_match_unprobed_workspaces": len(workspaces) - probed}
+
+
 def _matches_declared_namespace(route: Any, *, language: str, space: str, device: str) -> bool:
     return (type(route) is dict and route.get("operation") == "document"
             and route.get("language") == language and route.get("backend") == "llama_cpp"
@@ -841,6 +885,9 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
         if actual_space != space or not _unit256(raw):
             raise ValueError("Nomic shadow contains incomplete or invalid 256D vectors")
     lexical = _verify_lexical_rows(old, new, candidate_chunks)
+    matches = (_verify_lexical_matches(new, workspaces) if lexical else
+               {"lexical_match_workspaces": 0, "lexical_match_chunks": 0,
+                "lexical_match_unprobed_workspaces": len(workspaces)})
     if source_snapshot is not None:
         if candidate_config is None:
             raise ValueError("Nomic source verification requires the candidate config")
@@ -863,7 +910,7 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
     standalone_coverage = _standalone_candidate_coverage(old, new, standalone_snapshot)
     if standalone_snapshot is not None and standalone_coverage["status"] not in ("verified", "verified_zero"):
         raise ValueError("Nomic standalone source coverage differs")
-    return {"coverage_verified": True, "lexical_rows_verified": lexical,
+    return {"coverage_verified": True, "lexical_rows_verified": lexical, **matches,
             "full_scan_project_files": scanned,
             "source_chunks_verified": source_snapshot is not None,
             "workspace_roots_verified": workspace_roots is not None,

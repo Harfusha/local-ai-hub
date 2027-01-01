@@ -448,9 +448,17 @@ fragment digest and, for project chunks, its language and route. It also checks
 the embedding space, vector dimension and normalization. If the retained
 index has full-text search, the candidate must preserve it. Candidate FTS5
 rows must match every candidate chunk and its scoped path mapping exactly.
-When both databases omit optional full-text search, `lexical_rows_verified`
-is false. Row checks do not prove that the inverted index returns correct
-matches.
+The verifier also runs read-only FTS5 `MATCH` queries for up to three
+eligible chunks per workspace. It samples the first 32 chunks in path and
+ordinal order. Each hit must return the expected workspace, path and chunk
+number through the path mapping. An empty or stale inverted index can fail
+this check even when all stored text is present.
+
+`lexical_match_workspaces` and `lexical_match_chunks` count successful
+probes. `lexical_match_unprobed_workspaces` counts workspaces without a
+sample. When both databases omit optional full-text search,
+`lexical_rows_verified` is false and no probes run. These counts do not
+establish exhaustive search accuracy or relevance.
 
 Each populated workspace must have the same valid root digest in both
 databases. Pass `workspace_roots=` with a trusted mapping from every indexed
