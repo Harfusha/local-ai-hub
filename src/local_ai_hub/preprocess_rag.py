@@ -849,6 +849,9 @@ class PreprocessRAGMixin(PreprocessState):
             if absent or invalidated:
                 # Delete only through the transaction that rechecks both the
                 # source classification and stored publication identity.
+                with self._db_lock, services_module.closing(self._connect()) as con:
+                    if not current_registration(con):
+                        return False
                 deletion = active_rag.index_paths_step(
                     root, workspace=workspace, paths=[], deleted_paths=absent,
                     _invalidated_sources=invalidated, should_yield=self._yield,
@@ -856,6 +859,9 @@ class PreprocessRAGMixin(PreprocessState):
                 if deletion.get("success") is not True:
                     if deletion.get("error_code") == "deleted_path_changed_before_publish":
                         with self._db_lock, services_module.closing(self._connect()) as con:
+                            con.execute("BEGIN IMMEDIATE")
+                            if not current_registration(con):
+                                return False
                             con.executemany(
                                 "UPDATE file_refs SET needs_hash=1,rag_hash=NULL "
                                 "WHERE root=? AND path=? AND content_hash=? AND needs_hash=0",
@@ -871,9 +877,11 @@ class PreprocessRAGMixin(PreprocessState):
                 if deletion.get("skipped") or deletion.get("preempted"):
                     return False
             existence = {rel: services_module.checked_relative_source(root, rel) for rel in missing}
-            self._reconcile_missing_reference_rows(
+            if not self._reconcile_missing_reference_rows(
                 root=root, missing=missing, existence=existence, pending_hashes=pending_hashes,
-            )
+                current_registration=current_registration,
+            ):
+                return False
         if processed:
             now = services_module.time.time()
             with self._db_lock, services_module.closing(self._connect()) as con:

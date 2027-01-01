@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from .features import feature_allowed
 from .preprocess_state import PreprocessState
@@ -173,7 +173,8 @@ class PreprocessIndexesMixin(PreprocessState):
     def _reconcile_missing_reference_rows(
         self, *, root: str, missing: list[str], existence: dict[str, str],
         pending_hashes: dict[str, str],
-    ) -> None:
+        current_registration: Callable[[sqlite3.Connection], bool] | None = None,
+    ) -> bool:
         # One missing-file batch can span hundreds of paths; bound each FTS cleanup transaction.
         from . import preprocess as services_module
         for offset in range(0, len(missing), services_module._MISSING_REF_WRITE_BATCH_SIZE):
@@ -183,6 +184,10 @@ class PreprocessIndexesMixin(PreprocessState):
                 has_fts = "source_fts" in tables
                 has_index = "source_index" in tables
                 with services_module.write_transaction(con, max_duration_seconds=5.0, rollback_label="preprocessor missing refs"):
+                    # Re-registration can reuse both the relative path and digest.
+                    # Fence every page, including pages after a previous commit.
+                    if current_registration is not None and not current_registration(con):
+                        return False
                     fts_paths: list[str] = []
                     removed_paths: list[str] = []
                     for rel in batch:
@@ -205,8 +210,12 @@ class PreprocessIndexesMixin(PreprocessState):
                                     (root, rel, pending_hashes[rel]),
                                 )
                         else:
-                            # Uncertain or reappeared paths must be hashed again.
-                            con.execute("UPDATE file_refs SET needs_hash=1,rag_hash=NULL WHERE root=? AND path=?", (root, rel))
+                            # Rehash only the version that the missing-path probe saw.
+                            con.execute(
+                                "UPDATE file_refs SET needs_hash=1,rag_hash=NULL "
+                                "WHERE root=? AND path=? AND content_hash=? AND needs_hash=0",
+                                (root, rel, pending_hashes[rel]),
+                            )
                     delete_removed_business_paths(con, root, removed_paths)
                     if fts_paths:
                         placeholders = ",".join("?" for _ in fts_paths)
@@ -214,6 +223,8 @@ class PreprocessIndexesMixin(PreprocessState):
                             con, f"root=? AND path IN ({placeholders})",
                             (root, *fts_paths),
                         )
+
+        return True
 
     def _find_lexical_pending(self, root: str, limit: int) -> list[sqlite3.Row]:
         from . import preprocess as services_module

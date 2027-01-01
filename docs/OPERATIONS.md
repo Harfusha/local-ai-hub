@@ -28,6 +28,12 @@ a subsequent inventory. Pausing, replacing the project, or scheduling a retry
 before the transition prevents the old step from changing the phase.
 Check semantic coverage separately after the code graph updates.
 
+When a missing file reappears during RAG cleanup, the Hub requests a new
+hash only for the content version it originally checked. Each batch of
+preprocessing reference changes checks the project registration inside
+its write transaction. Removing and registering the same root again stops
+the old cleanup even if a path and its digest are identical.
+
 The native Windows IOCP watcher can receive file events without the
 optional watchdog package. Other watcher configurations use watchdog
 handlers. After the watcher stops, the Hub clears its active coverage

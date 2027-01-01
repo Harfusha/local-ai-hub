@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     import sqlite3
     import threading
-    from typing import Any, Literal, Protocol, Sequence
+    from typing import Any, Callable, Literal, Protocol, Sequence
 
     from .background_admission_hold import BackgroundAdmissionHold
     from .background_gpu import IdleGPUWorker
@@ -539,7 +539,11 @@ class PreprocessState:
         def _ranked_lexical_paths(self, con: sqlite3.Connection, root: str, expression: str, limit: int) -> list[str]: ...
 
         @abstractmethod
-        def _reconcile_missing_reference_rows(self, *, root: str, missing: list[str], existence: dict[str, str], pending_hashes: dict[str, str]) -> None: ...
+        def _reconcile_missing_reference_rows(
+            self, *, root: str, missing: list[str], existence: dict[str, str],
+            pending_hashes: dict[str, str],
+            current_registration: Callable[[sqlite3.Connection], bool] | None = None,
+        ) -> bool: ...
 
         @abstractmethod
         def _record_project_step_failure(self, root: str, exc: Exception, poll: float) -> None: ...
