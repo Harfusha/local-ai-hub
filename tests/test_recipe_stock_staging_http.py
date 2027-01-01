@@ -56,7 +56,8 @@ def test_bundle_stage_accepts_supported_non_preprocessing_roles_to_owner_gate(tm
     assert result["operation_not_started"] is True
 
 
-def test_bundle_stage_route_uses_current_config_and_existing_stage_owner(tmp_path, monkeypatch):
+@pytest.mark.parametrize("role", ["preprocessing", "embedding", "vision"])
+def test_bundle_stage_route_uses_current_config_and_existing_stage_owner(tmp_path, monkeypatch, role):
     from types import SimpleNamespace
     from local_ai_hub import (
         http_server, model_release_bundle, model_release_bundle_staging,
@@ -65,17 +66,18 @@ def test_bundle_stage_route_uses_current_config_and_existing_stage_owner(tmp_pat
 
     handler, payload = request(tmp_path)
     payload.update(
-        action="stage_bundle_qualified_stock_recipe", role="preprocessing",
+        action="stage_bundle_qualified_stock_recipe", role=role,
         bundle_manifest_path=str(tmp_path / "bundle.json"),
-        bundle_manifest_sha256="c" * 64, bundle_preset_id="preprocess-preset",
+        bundle_manifest_sha256="c" * 64, bundle_preset_id=f"{role}-preset",
     )
     route = {
-        "model_filename": "preprocess.gguf", "model_sha256": "a" * 64,
+        "model_filename": f"{role}.gguf", "model_sha256": "a" * 64,
         "context_length": 2048,
     }
     app_config = {
         "recipe_discovery": {"trusted_public_keys": []},
-        "preprocessing": {"model": "model-1"},
+        "preprocessing": {"model": "model-1"} if role == "preprocessing" else {},
+        "models": {role: "model-1"} if role != "preprocessing" else {},
         "llama_cpp": {"mode": "on", "models": {"model-1": route}},
     }
 
@@ -93,7 +95,7 @@ def test_bundle_stage_route_uses_current_config_and_existing_stage_owner(tmp_pat
             return None
 
     app = SimpleNamespace(config=app_config, async_jobs=Jobs())
-    preset = SimpleNamespace(preset_id="preprocess-preset", model="model-1", role="preprocessing")
+    preset = SimpleNamespace(preset_id=f"{role}-preset", model="model-1", role=role)
     bundle = model_release_bundle.ModelReleaseBundle("c" * 64, "test-release", (), (), (preset,))
     mode = SimpleNamespace(degraded=False, mode="active")
     monkeypatch.setattr(http_server, "APP", app)
