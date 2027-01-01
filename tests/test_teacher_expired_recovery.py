@@ -41,3 +41,16 @@ def test_expired_recovery_rejects_invalid_bounds(kwargs):
     app = SimpleNamespace(config={"training_capture": {"teacher": {"enabled": True}}})
     with pytest.raises(ValueError):
         schedule_expired_teacher_batch(app, confirm=True, **kwargs)
+
+
+def test_http_recovery_requires_confirmation_and_rejects_extra_fields(monkeypatch):
+    from local_ai_hub import http_server
+
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={}))
+    handler = http_server.Handler.__new__(http_server.Handler)
+    responses = []
+    handler._send = lambda status, body: responses.append((status, body))
+    handler._handle_post_model_training_teacher_run({"action": "schedule_expired"})
+    assert responses[-1][0] == 403
+    handler._handle_post_model_training_teacher_run({"action": "schedule_expired", "confirm": True, "extra": 1})
+    assert responses[-1][0] == 400
