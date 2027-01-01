@@ -16,7 +16,11 @@ def candidate(tmp_path):
     executable = root / "bin" / "magnitude-inference.exe"
     executable.write_bytes(b"test-runtime")
     manifest = root / "installation.json"
-    manifest.write_text(json.dumps({"schemaVersion": 1, "nativeBuild": "test-build"}), encoding="utf-8")
+    runtime_file = {"path": "bin/magnitude-inference.exe",
+                    "sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
+                    "sizeBytes": executable.stat().st_size}
+    manifest.write_text(json.dumps({"schemaVersion": 1, "nativeBuild": "test-build",
+                                    "files": [runtime_file]}), encoding="utf-8")
     options = {"revision": "a" * 40, "expected_sha256": hashlib.sha256(model.read_bytes()).hexdigest()}
     return model, executable, manifest, options
 
@@ -43,7 +47,45 @@ def test_candidate_binds_bytes_without_claiming_runtime_verification(candidate):
     assert result["model_sha256"] == options["expected_sha256"]
     assert result["executable_sha256"] == hashlib.sha256(executable.read_bytes()).hexdigest()
     assert result["native_build"] == "test-build"
+    assert result["runtime_closure_verified"] is True
+    assert result["runtime_files"] == [{"path": str(executable.resolve()),
+                                        "sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
+                                        "size_bytes": executable.stat().st_size}]
+    closure_member = {"path": "bin/magnitude-inference.exe",
+                      "sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
+                      "sizeBytes": executable.stat().st_size}
+    expected_closure = hashlib.sha256(json.dumps([closure_member], sort_keys=True,
+                                                 separators=(",", ":")).encode("utf-8")).hexdigest()
+    assert result["runtime_closure_sha256"] == expected_closure
     assert result["runtime_verified"] is False
+
+
+def test_legacy_manifest_does_not_claim_runtime_closure(candidate):
+    model, executable, manifest, options = candidate
+    manifest.write_text(json.dumps({"schemaVersion": 1, "nativeBuild": "test-build"}), encoding="utf-8")
+    result = inspect_magnitude_candidate(model, executable, manifest, **options)
+    assert result["runtime_closure_verified"] is False
+    assert result["runtime_files"] == []
+    assert result["runtime_closure_sha256"] is None
+    assert result["runtime_verified"] is False
+
+
+def test_runtime_closure_rejects_path_escape(candidate):
+    model, executable, manifest, options = candidate
+    manifest.write_text(json.dumps({"schemaVersion": 1, "nativeBuild": "test-build", "files": [
+        {"path": "../outside.dll", "sha256": "0" * 64, "sizeBytes": 1},
+    ]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="closure path"):
+        inspect_magnitude_candidate(model, executable, manifest, **options)
+
+
+def test_runtime_closure_rejects_invalid_digest_type(candidate):
+    model, executable, manifest, options = candidate
+    manifest.write_text(json.dumps({"schemaVersion": 1, "nativeBuild": "test-build", "files": [
+        {"path": "bin/magnitude-inference.exe", "sha256": 7, "sizeBytes": 12},
+    ]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="closure member"):
+        inspect_magnitude_candidate(model, executable, manifest, **options)
 
 
 def test_rejects_changed_model_and_invalid_revision(candidate):
@@ -121,9 +163,13 @@ def test_exact_integer_manifest_retains_local_identity(candidate, native_build):
     model, executable, manifest, options = candidate
     manifest.write_text(json.dumps({
         "schemaVersion": 1, "nativeBuild": native_build,
+        "files": [{"path": "bin/magnitude-inference.exe",
+                   "sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
+                   "sizeBytes": executable.stat().st_size}],
         "futureMetadata": {"label": "unchanged"},
     }), encoding="utf-8-sig")
     result = inspect_magnitude_candidate(model, executable, manifest, **options)
     assert result["native_build"] == native_build
     assert result["manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
+    assert result["runtime_closure_verified"] is True
     assert result["runtime_verified"] is False

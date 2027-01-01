@@ -36,8 +36,9 @@ class MagnitudeOwnedService:
     """Own only the child created by this object; never adopt a running service."""
 
     def __init__(self, *, executable: Path, installation: Path, executable_sha256: str, manifest_sha256: str,
-                 model_store: Path, cache_root: Path, port: int,
-                 admission_valid: Callable[[], bool], model_folder: Path | None = None):
+                 runtime_files: tuple[dict[str, Any], ...], model_store: Path, cache_root: Path, port: int,
+                 admission_valid: Callable[[], bool], model_folder: Path | None = None,
+                 start_deadline: float | None = None, should_stop: Callable[[], bool] | None = None):
         if (not all(path.is_absolute() for path in (executable, installation, model_store, cache_root))
                 or not executable.is_file() or not installation.is_file()
                 or not model_store.is_dir() or not cache_root.is_dir()
@@ -50,6 +51,23 @@ class MagnitudeOwnedService:
             raise ValueError("Magnitude executable does not belong to installation")
         self.executable_sha256 = executable_sha256
         self.manifest_sha256 = manifest_sha256
+        if not isinstance(runtime_files, (tuple, list)) or not runtime_files:
+            raise ValueError("Magnitude runtime dependency closure is required")
+        closure = []
+        for row in runtime_files:
+            if (not isinstance(row, dict) or set(row) != {"path", "sha256", "size_bytes"}
+                    or not isinstance(row["path"], str) or not re.fullmatch(r"[0-9a-f]{64}", row["sha256"])
+                    or type(row["size_bytes"]) is not int or row["size_bytes"] < 0):
+                raise ValueError("Invalid Magnitude runtime dependency closure")
+            member = Path(row["path"]).resolve(strict=True)
+            if not member.is_file() or not member.is_relative_to(self.installation.parent):
+                raise ValueError("Magnitude runtime dependency escapes installation")
+            closure.append((member, row["sha256"], row["size_bytes"]))
+        if self.executable not in {member for member, _, _ in closure}:
+            raise ValueError("Magnitude runtime dependency closure omits executable")
+        self.runtime_files = tuple(closure)
+        self.start_deadline = start_deadline
+        self.should_stop = should_stop
         self.model_store = model_store.resolve()
         self.cache_root = cache_root.resolve()
         if model_folder is not None and (not model_folder.is_absolute() or not model_folder.is_dir()):
@@ -64,9 +82,15 @@ class MagnitudeOwnedService:
         self._tree_stopped = False
         self._local_config_path: Path | None = None
 
+    def _check_start(self) -> None:
+        if ((self.should_stop is not None and self.should_stop())
+                or (self.start_deadline is not None and time.monotonic() >= self.start_deadline)):
+            raise InterruptedError("Magnitude runtime closure verification cancelled or expired")
+
     def start(self) -> None:
         """Launch the service under an already valid admission; no model request."""
         with self._lifecycle_lock:
+            self._check_start()
             self._start()
 
     def _start(self) -> None:
@@ -79,12 +103,32 @@ class MagnitudeOwnedService:
             raise PermissionError("Magnitude service requires current admission")
         for path, expected in ((self.executable, self.executable_sha256),
                                (self.installation, self.manifest_sha256)):
+            self._check_start()
             digest = hashlib.sha256()
             with path.open("rb") as stream:
                 for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    self._check_start()
                     digest.update(block)
             if digest.hexdigest() != expected:
                 raise ValueError("Magnitude executable or manifest identity changed")
+        for path, expected, size in self.runtime_files:
+            self._check_start()
+            if path.is_symlink() or path.resolve(strict=True) != path:
+                raise ValueError("Magnitude runtime dependency identity changed")
+            before = path.stat()
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    self._check_start()
+                    digest.update(block)
+            after = path.stat()
+            before_identity = (
+                before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            after_identity = (
+                after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+            if before_identity != after_identity or after.st_size != size or digest.hexdigest() != expected:
+                raise ValueError("Magnitude runtime dependency identity changed")
+        self._check_start()
         if self.admission_valid() is not True:
             raise PermissionError("Magnitude admission changed before launch")
         instance = uuid.uuid4().hex

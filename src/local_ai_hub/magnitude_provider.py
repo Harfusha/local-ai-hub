@@ -122,6 +122,7 @@ class MagnitudeProvider:
         self._candidate: dict[str, Any] | None = None
         self._model_stat: tuple[int, ...] | None = None
         self._candidate_files_stat: tuple[tuple[int, ...], ...] | None = None
+        self._candidate_runtime_file_stats: tuple[tuple[int, ...], ...] | None = None
         self._execution_proof: dict[str, Any] | None = None
         self._lock = threading.RLock()
 
@@ -143,6 +144,10 @@ class MagnitudeProvider:
                 paths = (self.route.model_path, self.route.executable, self.route.installation)
                 if tuple(model_file_stat_identity(path) for path in paths) != self._candidate_files_stat:
                     return None
+                runtime_files = self._candidate.get("runtime_files", [])
+                current_runtime = tuple(model_file_stat_identity(Path(row["path"])) for row in runtime_files)
+                if current_runtime != self._candidate_runtime_file_stats:
+                    return None
             except (OSError, ValueError):
                 return None
             digest = self._candidate.get("model_sha256")
@@ -158,15 +163,26 @@ class MagnitudeProvider:
             paths = (self.route.model_path, self.route.executable, self.route.installation)
             identities = tuple(model_file_stat_identity(path) for path in paths)
             identity = identities[0]
-            if self._candidate is None or self._candidate_files_stat != identities:
+            cache_valid = self._candidate is not None and self._candidate_files_stat == identities
+            if cache_valid:
+                try:
+                    runtime_files = self._candidate.get("runtime_files", [])
+                    current_runtime = tuple(model_file_stat_identity(Path(row["path"])) for row in runtime_files)
+                    cache_valid = current_runtime == self._candidate_runtime_file_stats
+                except (KeyError, OSError, TypeError, ValueError):
+                    cache_valid = False
+            if not cache_valid:
                 candidate = inspect_magnitude_candidate(
                     self.route.model_path, self.route.executable, self.route.installation,
                     revision=self.route.revision, expected_sha256=self.route.sha256,
                     deadline=deadline, should_stop=should_stop)
                 if tuple(model_file_stat_identity(path) for path in paths) != identities:
                     raise ValueError("Magnitude candidate changed during verification")
+                runtime_files = candidate.get("runtime_files", [])
+                runtime_file_stats = tuple(model_file_stat_identity(Path(row["path"])) for row in runtime_files)
                 self._candidate, self._model_stat = candidate, identity
                 self._candidate_files_stat = identities
+                self._candidate_runtime_file_stats = runtime_file_stats
             return dict(self._candidate)
 
     def listing(self) -> dict[str, Any] | None:
@@ -271,13 +287,17 @@ class MagnitudeProvider:
             if not self._host_memory_admitted():
                 raise PermissionError("Magnitude host memory reserve unavailable")
             candidate = self.verify_candidate(deadline=deadline, should_stop=should_stop)
+            if candidate.get("runtime_closure_verified") is not True or not candidate.get("runtime_files"):
+                raise PermissionError("Magnitude runtime dependency closure is not verified")
             if (not self._host_memory_admitted() or not grant.valid() or time.monotonic() >= deadline
                     or (should_stop and should_stop())):
                 raise InterruptedError("Magnitude admission expired during candidate inspection")
             service = MagnitudeOwnedService(
                 executable=self.route.executable, installation=self.route.installation,
                 executable_sha256=candidate["executable_sha256"], manifest_sha256=candidate["manifest_sha256"],
+                runtime_files=tuple(candidate["runtime_files"]),
                 model_store=self.route.model_store, cache_root=self.route.cache_root,
+                start_deadline=deadline, should_stop=should_stop,
                 model_folder=self.route.model_path.parent, port=self.route.port,
                 admission_valid=lambda: grant.valid() and self._host_memory_admitted())
             self.service = service

@@ -102,7 +102,10 @@ def test_provider_requires_live_grant_and_owns_only_its_service(route, monkeypat
 
     monkeypatch.setattr(provider, "MagnitudeOwnedService", Service)
     monkeypatch.setattr(provider, "inspect_magnitude_candidate", lambda *a, **k: {
-        "model_bytes": 8, "executable_sha256": "c" * 64, "manifest_sha256": "d" * 64})
+        "model_bytes": 8, "executable_sha256": "c" * 64, "manifest_sha256": "d" * 64,
+        "runtime_closure_verified": True,
+        "runtime_files": [{"path": str(route.executable), "sha256": "c" * 64,
+                           "size_bytes": route.executable.stat().st_size}]})
     instance = provider.MagnitudeProvider(route)
     kwargs = dict(deadline=time.monotonic() + 20, should_stop=None,
                   post_unload_admission=lambda: {"state": "admitted"})
@@ -120,6 +123,24 @@ def test_provider_requires_live_grant_and_owns_only_its_service(route, monkeypat
     assert calls[-1] == "close" and instance.service is None
 
 
+def test_missing_runtime_closure_blocks_service_creation(route, monkeypatch):
+    calls = []
+
+    class Service:
+        def __init__(self, **kwargs):
+            calls.append("construct")
+
+    monkeypatch.setattr(provider, "MagnitudeOwnedService", Service)
+    monkeypatch.setattr(provider, "inspect_magnitude_candidate", lambda *a, **k: {
+        "model_bytes": 8, "executable_sha256": "c" * 64, "manifest_sha256": "d" * 64,
+        "runtime_closure_verified": False, "runtime_files": []})
+    instance = provider.MagnitudeProvider(route)
+    with scoped_native_capacity_grant(grant(route)), pytest.raises(PermissionError, match="dependency closure"):
+        instance.prepare(route.model, deadline=time.monotonic() + 10, should_stop=None,
+                         post_unload_admission=lambda: {"state": "admitted"})
+    assert calls == []
+
+
 def test_failed_load_closes_owned_service_and_revoked_grant_blocks_request(route, monkeypatch):
     calls = []
 
@@ -135,7 +156,10 @@ def test_failed_load_closes_owned_service_and_revoked_grant_blocks_request(route
 
     monkeypatch.setattr(provider, "MagnitudeOwnedService", Service)
     monkeypatch.setattr(provider, "inspect_magnitude_candidate", lambda *a, **k: {
-        "model_bytes": 8, "executable_sha256": "c" * 64, "manifest_sha256": "d" * 64})
+        "model_bytes": 8, "executable_sha256": "c" * 64, "manifest_sha256": "d" * 64,
+        "runtime_closure_verified": True,
+        "runtime_files": [{"path": str(route.executable), "sha256": "c" * 64,
+                           "size_bytes": route.executable.stat().st_size}]})
     instance = provider.MagnitudeProvider(route)
     with scoped_native_capacity_grant(grant(route)), pytest.raises(ValueError, match="no fit"):
         instance.prepare(route.model, deadline=time.monotonic() + 10, should_stop=None,

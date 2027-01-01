@@ -23,6 +23,18 @@ Do not guess them or point at an unverified installation. Keep model storage in
 `C:/AI/models/`; keep runtime/cache and benchmark evidence in
 `C:/AI/benchmarks/`.
 
+## Runtime dependency closure
+
+Candidate inspection may report model and executable identity without proving a
+complete runtime. The installation manifest must contain a non-empty `files`
+array. Each entry has exactly a relative `path`, lowercase `sha256`, and integer
+`sizeBytes`; paths stay inside the installation and include the selected
+executable. Hub hashes every member and computes a portable closure digest from
+relative paths, sizes and content hashes. Missing or invalid closure keeps the
+candidate unverified and blocks Magnitude service launch. The pre-launch service
+rechecks every member. This proves local byte closure only; runtime qualification
+and activation still require their separate receipts.
+
 ## Required acceptance before activation
 
 1. Confirm exact model bytes, revision and SHA-256 against the existing artifact.

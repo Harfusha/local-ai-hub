@@ -1214,11 +1214,16 @@ class HardwareBenchmarkRunner:
                             float(self.config.get("server", {}).get("request_timeout_seconds", 30)))
                 try:
                     magnitude_candidate = magnitude.verify_candidate(deadline=deadline)
+                    closure_digest = (magnitude_candidate.get("runtime_closure_sha256")
+                                      if isinstance(magnitude_candidate, Mapping) else None)
                     if (not isinstance(magnitude_candidate, Mapping)
                             or not isinstance(magnitude_candidate.get("model_sha256"), str)
                             or len(magnitude_candidate["model_sha256"]) != 64
-                            or any(char not in "0123456789abcdef" for char in magnitude_candidate["model_sha256"])):
-                        raise ValueError("Invalid Magnitude candidate identity")
+                            or any(char not in "0123456789abcdef" for char in magnitude_candidate["model_sha256"])
+                            or magnitude_candidate.get("runtime_closure_verified") is not True
+                            or not isinstance(closure_digest, str) or len(closure_digest) != 64
+                            or any(char not in "0123456789abcdef" for char in closure_digest)):
+                        raise ValueError("Invalid Magnitude candidate identity or runtime closure")
                 except Exception as exc:
                     return {"success": False, "model": target_model, "error": "Magnitude candidate verification failed",
                             "failure_type": type(exc).__name__, "operation_not_started": True,
@@ -1981,6 +1986,7 @@ class HardwareBenchmarkRunner:
             )}
             record["candidate_provenance"] = {key: magnitude_candidate.get(key) for key in (
                 "schema", "declared_revision", "model_sha256", "executable_sha256", "manifest_sha256", "native_build",
+                "runtime_closure_verified", "runtime_closure_sha256",
             )}
         if context_tokens is not None:
             record["requested_context_tokens"] = context_tokens

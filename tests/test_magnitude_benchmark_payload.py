@@ -14,11 +14,12 @@ from local_ai_hub.model_policy import ModelExecutionPolicy
 def test_benchmark_payload_is_accepted_by_magnitude(monkeypatch, tmp_path):
     with (Path(__file__).resolve().parents[1] / "config.toml.example").open("rb") as source:
         config = tomllib.load(source)
-    config["magnitude"]["enabled"] = True
+    model = "magnitude:nemochonk-nano-95b-a7b-iq2-xxs"
+    config["magnitude"] = {"enabled": True, "model": model, "context_tokens": 131072}
     config["_execution_manifest"] = {}
-    model = config["magnitude"]["model"]
     policy = ModelExecutionPolicy(config)
-    candidate = {"model_sha256": "a" * 64, "executable_sha256": "b" * 64}
+    candidate = {"model_sha256": "a" * 64, "executable_sha256": "b" * 64,
+                 "runtime_closure_verified": True, "runtime_closure_sha256": "e" * 64}
     identity = {"model": model, "model_digest": candidate["model_sha256"], "provider": "magnitude",
                 "device_kind": "gpu", "device": "cuda:0", "runtime_version": "fixture:sha256:" + "b" * 64,
                 "template_digest": "c" * 64, "tokenizer_digest": "d" * 64, "quantization": "IQ2_XXS"}
@@ -48,12 +49,14 @@ def test_benchmark_payload_is_accepted_by_magnitude(monkeypatch, tmp_path):
     assert observed[0]["max_tokens"] == 3
 
 
-@pytest.mark.parametrize("failure", [None, "missing", "changed", "provider", "digest"])
+@pytest.mark.parametrize("failure", [None, "missing", "changed", "provider", "digest", "closure"])
 def test_magnitude_benchmark_receipt_requires_owned_identity(monkeypatch, tmp_path, failure):
     candidate = {
         "schema": "magnitude-candidate/1", "model_sha256": "a" * 64,
         "declared_revision": "b" * 40, "executable_sha256": "c" * 64,
         "manifest_sha256": "d" * 64, "native_build": "fixture",
+        "runtime_closure_verified": failure != "closure",
+        "runtime_closure_sha256": "e" * 64,
     }
     identity = {
         "model": "fixture", "model_digest": "a" * 64, "provider": "magnitude",
@@ -93,8 +96,10 @@ def test_magnitude_benchmark_receipt_requires_owned_identity(monkeypatch, tmp_pa
         assert result["model_digest_status"] == "owned_magnitude_verified"
         assert result["execution_identity"]["model_digest"] == candidate["model_sha256"]
         assert result["candidate_provenance"]["declared_revision"] == candidate["declared_revision"]
+        assert result["candidate_provenance"]["runtime_closure_verified"] is True
+        assert result["candidate_provenance"]["runtime_closure_sha256"] == candidate["runtime_closure_sha256"]
         assert result["request_identity"]["max_output_tokens"] == 3
         assert len(result["request_identity"]["prompt_sha256"]) == 64
     else:
         assert result["success"] is False, result
-        assert bool(calls) is (failure not in {"missing", "digest"})
+        assert bool(calls) is (failure not in {"missing", "digest", "closure"})

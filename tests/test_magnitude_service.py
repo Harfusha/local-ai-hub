@@ -19,10 +19,19 @@ def service(tmp_path):
     executable.write_bytes(b"runtime")
     manifest = tmp_path / "installation.json"
     manifest.write_text("{}", encoding="utf-8")
+    dependency = tmp_path / "lib" / "support.dll"
+    dependency.parent.mkdir()
+    dependency.write_bytes(b"support")
+    runtime_files = (
+        {"path": str(executable.resolve()), "sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
+         "size_bytes": executable.stat().st_size},
+        {"path": str(dependency.resolve()), "sha256": hashlib.sha256(dependency.read_bytes()).hexdigest(),
+         "size_bytes": dependency.stat().st_size},
+    )
     return magnitude_service.MagnitudeOwnedService(
         executable=executable, installation=manifest,
         executable_sha256=hashlib.sha256(b"runtime").hexdigest(),
-        manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
+        manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(), runtime_files=runtime_files,
         model_store=tmp_path, cache_root=tmp_path, port=18080, admission_valid=lambda: True,
     )
 
@@ -121,6 +130,24 @@ def test_launch_refuses_changed_binary_or_lost_admission(service, monkeypatch):
     service.executable.write_bytes(b"changed")
     with pytest.raises(ValueError, match="identity"):
         service.start()
+
+
+def test_changed_dependency_blocks_launch_before_spawn(service, monkeypatch):
+    calls = []
+    monkeypatch.setattr(magnitude_service, "popen_managed", lambda *a, **k: calls.append((a, k)))
+    service.runtime_files[1][0].write_bytes(b"changed")
+    with pytest.raises(ValueError, match="runtime dependency identity"):
+        service.start()
+    assert calls == []
+
+
+def test_expired_or_cancelled_closure_check_blocks_spawn(service, monkeypatch):
+    calls = []
+    monkeypatch.setattr(magnitude_service, "popen_managed", lambda *a, **k: calls.append((a, k)))
+    service.should_stop = lambda: True
+    with pytest.raises(InterruptedError, match="cancelled or expired"):
+        service.start()
+    assert calls == []
 
 
 def test_protocol_inspection_requires_owned_health_and_advertised_chat(service, monkeypatch):
