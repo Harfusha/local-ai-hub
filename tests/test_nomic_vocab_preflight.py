@@ -91,6 +91,24 @@ def test_private_frame_matches_ordered_validated_rows(monkeypatch):
     assert preflight.digest(frame) == manifest["frame_sha256"]
 
 
+def test_count_projection_is_bounded_and_not_qualification(monkeypatch):
+    role, manifest = fixture_roster(monkeypatch)
+    rows = preflight.role_plan(role, manifest)
+    counts = [512] * 79 + [513]
+    for sep in (b"\n", b"\r\n"):
+        raw = sep.join(str(n).encode() for n in counts) + sep
+        result = preflight.project_count_output(raw, rows)
+        assert result["max_tokens"] == 513 and result["over512_count"] == 1
+        assert result["status"] == "UNAUTHENTICATED_COUNTS"
+        assert not result["qualification"] and not result["activation_allowed"]
+        assert all("text" not in row for row in result["rows"])
+    for bad in (b"0", b"01", b"-1", b"65537", b"1 ", b"1\r2"):
+        with pytest.raises(ValueError):
+            preflight.project_count_output((bad + b"\n") * 80, rows)
+    with pytest.raises(ValueError):
+        preflight.project_count_output(b"1\n" * 79, rows)
+
+
 def test_pinned_helper_is_not_dispatch_authority(tmp_path, monkeypatch):
     recipe = {"identity": {"sha256": preflight.MODEL_SHA, "engineSha256": preflight.ENGINE_SHA,
               "runtime": "b13584", "coreDlls": preflight.CORE,

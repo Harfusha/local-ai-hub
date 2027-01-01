@@ -172,6 +172,29 @@ def plan(recipe_path, archive_path):
             "activation_allowed": False}
 
 
+def project_count_output(raw, rows):
+    """Parse carrier stdout as untrusted counts. This does not authenticate execution."""
+    require(type(raw) is bytes and 0 < len(raw) <= 560 and len(rows) == 80, "count output bounds")
+    separator = b"\r\n" if b"\r\n" in raw else b"\n"
+    require(raw.endswith(separator), "count output terminator")
+    lines = raw[:-len(separator)].split(separator)
+    require(len(lines) == 80, "count output roster")
+    result = []
+    for line, row in zip(lines, rows):
+        require(1 <= len(line) <= 5 and line.isdigit() and not line.startswith(b"0"), "invalid count")
+        count = int(line)
+        require(1 <= count <= 65536, "count out of bounds")
+        require(row["role"] in ("document", "query") and row["language"] in ("cs", "en")
+                and len(row["id_sha256"]) == 64, "invalid count identity")
+        result.append({"id_sha256": row["id_sha256"], "role": row["role"], "language": row["language"],
+                       "token_count": count, "over512": count > 512})
+    return {"schema": "nomic_vocab_count_projection.v1", "status": "UNAUTHENTICATED_COUNTS",
+            "model_sha256": MODEL_SHA, "manifest_sha256": MANIFEST_SHA,
+            "rows": result, "max_tokens": max(row["token_count"] for row in result),
+            "over512_count": sum(row["over512"] for row in result),
+            "qualification": False, "activation_allowed": False}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipe", type=Path, required=True)
