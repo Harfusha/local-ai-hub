@@ -38,8 +38,72 @@ def _source_scalar_at(text: str, span: str, start: int, end: int) -> bool:
     return False
 
 
+def _json_object_scalar_literals(text: str, name: str, field_type: str) -> list[tuple[str, Any]] | None:
+    """Bind an exact named scalar in a complete JSON object, not a quoted substring."""
+    whitespace = " \t\r\n"
+    start = len(text) - len(text.lstrip(whitespace))
+    if text[start:start + 1] != "{":
+        return None  # Ordinary prose retains the existing literal search.
+
+    duplicate = False
+
+    def unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        nonlocal duplicate
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                duplicate = True
+            result[key] = value
+        return result
+
+    def invalid_constant(value: str) -> None:
+        raise ValueError(f"Non-finite JSON constant: {value}")
+
+    decoder = json.JSONDecoder(object_pairs_hook=unique_pairs, parse_constant=invalid_constant)
+    try:
+        document, end = decoder.raw_decode(text, start)
+    except (ValueError, RecursionError):
+        return []
+    if duplicate or text[end:].strip(whitespace) or not isinstance(document, dict) or name not in document:
+        return []
+    value = document[name]
+    if not ((field_type == "integer" and type(value) is int)
+            or (field_type == "number" and type(value) in (int, float))
+            or (field_type == "boolean" and type(value) is bool)):
+        return []
+    if type(value) is float and not math.isfinite(value):
+        return []
+
+    def next_nonspace(index: int) -> int:
+        while index < end and text[index] in whitespace:
+            index += 1
+        return index
+
+    # Decode each top-level key/value with source offsets; the full strict
+    # parse above already checked the complete object and duplicate keys.
+    position = next_nonspace(start + 1)
+    while position < end and text[position] != "}":
+        key, key_end = decoder.raw_decode(text, position)
+        colon = next_nonspace(key_end)
+        value_start = next_nonspace(colon + 1)
+        scalar, value_end = decoder.raw_decode(text, value_start)
+        if key == name:
+            span = text[value_start:value_end]
+            if len(span) <= 240 and _JSON_LITERAL.fullmatch(span) and type(scalar) is type(value) and scalar == value:
+                return [(span, value)]
+            return []
+        separator = next_nonspace(value_end)
+        if text[separator:separator + 1] != ",":
+            break
+        position = next_nonspace(separator + 1)
+    return []
+
+
 def _field_scalar_literals(text: str, name: str, field_type: str) -> list[tuple[str, Any]]:
-    """Prefer a uniquely adjacent field label or unit when the source provides one."""
+    """Prefer an exact JSON key, or a uniquely adjacent prose label or unit."""
+    json_bound = _json_object_scalar_literals(text, name, field_type)
+    if json_bound is not None:
+        return json_bound
     candidates = []
     anchored = []
     label = re.escape(name).replace("_", r"[\s_-]+")
