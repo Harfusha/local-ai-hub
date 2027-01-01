@@ -4,6 +4,29 @@ from local_ai_hub.recipe_discovery_alternatives import plan_discovery_alternativ
 from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
 
 
+def test_local_estimation_uses_configured_central_root(monkeypatch, tmp_path):
+    import local_ai_hub.recipe_discovery_alternatives as module
+
+    configured = tmp_path / "configured"
+    environment = tmp_path / "environment"
+    monkeypatch.setenv("LOCAL_AI_HUB_MODELS_ROOT", str(environment))
+    config = {"recipe_discovery": {"models_root": str(configured)}}
+    assert module._configured_model_root(config) == configured
+    assert module._configured_model_root(None) == environment
+    assert module._configured_model_root({"recipe_discovery": {"models_root": "relative"}}) is None
+    candidate = {"id": "cpu", "model_id": "model", "backend_id": "llama_cpp:rev:cpu",
+                 "qualification_status": "candidate", "recipe": {}}
+    plan = {"baseline": None, "rejected_candidates": [
+        {"candidate_id": "cpu", "reasons": ["candidate_not_qualified"]}]}
+    seen = []
+    monkeypatch.setattr(module, "_estimate_local_cpu",
+                        lambda candidate, path, root, deadline: seen.append(root) or {"status": "unavailable"})
+    module.plan_discovery_alternatives(plan, [candidate], local_model_paths={"cpu": str(configured / "m.gguf")},
+                                       model_config=config)
+    assert seen == [configured]
+
+
+
 def test_alternatives_expose_pinned_sources_without_claiming_comparable_benchmarks():
     candidate = {
         "id": "candidate", "model_id": "selected", "backend_id": "llama_cpp:rev:cpu",

@@ -225,7 +225,7 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
 
         result["discovery_next_steps"] = plan_discovery_alternatives(
             result, candidates, local_model_paths=payload.get("local_model_paths"),
-            preferred_model_ids=payload.get("preferred_model_ids", ()),
+            preferred_model_ids=payload.get("preferred_model_ids", ()), model_config=effective_config,
         )
         # These declarations come only from the built-in content-pinned catalog,
         # not from a caller's candidate or qualification claim.

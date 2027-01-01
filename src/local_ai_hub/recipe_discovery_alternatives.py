@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
+import os
+import sys
 import time
 from typing import Any
 
@@ -57,6 +59,23 @@ def _estimate_local_gguf(candidate: Mapping[str, Any], raw_path: str, model_root
         return {"status": "gguf_header_estimate", "identity_verified": False, "estimate": estimate}
     except (OSError, ValueError, RuntimeError):
         return unavailable
+
+
+def _configured_model_root(config: Mapping | None) -> Path | None:
+    """Resolve the same central model root used by stock setup without creating it."""
+    policy = config.get("recipe_discovery", {}) if isinstance(config, Mapping) else {}
+    raw = (policy.get("models_root") if isinstance(policy, Mapping) else None) or os.environ.get(
+        "LOCAL_AI_HUB_MODELS_ROOT"
+    )
+    if raw is None and sys.platform == "win32":
+        raw = "C:/AI/models"
+    if not isinstance(raw, (str, Path)) or not str(raw).strip() or str(raw).startswith(("\\\\", "//")):
+        return None
+    root = Path(raw)
+    try:
+        return root if root.is_absolute() and root.resolve() == root else None
+    except (OSError, RuntimeError):
+        return None
 
 
 def _comparison_evidence(candidate: Mapping[str, Any]) -> dict:
@@ -144,7 +163,8 @@ def _estimate_local_gpu(candidate: Mapping[str, Any], raw_path: str, model_root:
 
 def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict], *,
                                 preferred_model_ids: tuple[str, ...] = (),
-                                local_model_paths: Mapping[str, str] | None = None) -> dict:
+                                local_model_paths: Mapping[str, str] | None = None,
+                                model_config: Mapping | None = None) -> dict:
     """Rank declared alternatives only after the qualified path is exhausted."""
     if (not isinstance(preferred_model_ids, (list, tuple))
             or any(type(item) is not str or not item.strip() for item in preferred_model_ids)):
@@ -382,21 +402,21 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                 or any(type(k) is not str or type(v) is not str for k, v in local_model_paths.items())):
             raise ValueError("recipe_local_model_paths_invalid")
         deadline = time.monotonic() + 2.0
+        model_root = _configured_model_root(model_config)
         by_id = {candidate["id"]: candidate for candidate in candidates}
         for row in [*alternatives, *capability_evidence_gaps]:
             path = local_model_paths.get(row["candidate_id"])
             if path is not None:
-                metadata = _estimate_local_cpu(
-                    by_id[row["candidate_id"]], path, Path("C:/AI/models"), deadline,
-                )
+                metadata = (_estimate_local_cpu(by_id[row["candidate_id"]], path, model_root, deadline)
+                            if model_root is not None else {"status": "model_root_unconfigured", "identity_verified": False})
                 row["resource_estimate"]["local_cpu_metadata"] = metadata
                 estimate = metadata.get("estimate") if metadata.get("status") == "gguf_header_estimate" else None
                 peak_ram = estimate.get("required_memory_bytes") if isinstance(estimate, Mapping) else None
                 if type(peak_ram) is int and peak_ram > 0:
                     row["resource_estimate"]["ram_bytes"] = peak_ram
                     row["resource_estimate"]["status"] = "gguf_header_estimate_advisory"
-                elif str(by_id[row["candidate_id"]].get("backend_id", "")).endswith(":cuda"):
-                    gpu = _estimate_local_gpu(by_id[row["candidate_id"]], path, Path("C:/AI/models"), deadline)
+                elif model_root is not None and str(by_id[row["candidate_id"]].get("backend_id", "")).endswith(":cuda"):
+                    gpu = _estimate_local_gpu(by_id[row["candidate_id"]], path, model_root, deadline)
                     row["resource_estimate"]["local_gpu_metadata"] = gpu
                     if gpu.get("status") == "gguf_full_offload_scenario":
                         row["resource_estimate"]["vram_bytes"] = gpu["estimated_vram_bytes"]

@@ -5,6 +5,23 @@ import pytest
 from local_ai_hub.http_routes_post import build_recipe_discovery_response
 
 
+def test_http_passes_central_model_configuration(monkeypatch, tmp_path):
+    import local_ai_hub.recipe_discovery_alternatives as alternatives
+
+    seen = []
+    original = alternatives.plan_discovery_alternatives
+
+    def capture(*args, **kwargs):
+        seen.append(kwargs["model_config"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(alternatives, "plan_discovery_alternatives", capture)
+    config = {"recipe_discovery": {"models_root": str(tmp_path)}}
+    build_recipe_discovery_response({"candidate_catalog": "selected_stock_models", "role": "embedding",
+                                     "hardware": {"capabilities": []}}, config=config)
+    assert seen == [config]
+
+
 def test_selected_model_catalog_stays_candidate_only_until_qualified():
     result = build_recipe_discovery_response({
         "candidate_catalog": "selected_stock_models",
