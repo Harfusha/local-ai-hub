@@ -1,7 +1,6 @@
 """Incremental, evidence-driven tuning proposals. Execution requires separate admission."""
 from __future__ import annotations
 
-from itertools import combinations
 import math
 from statistics import median
 from typing import Any
@@ -163,6 +162,7 @@ def plan_recipe_tuning(
     base = evidence(baseline)
     proposals = []
     measured = [base] if base["status"] == "verified_stable" else []
+    combination_search_truncated = False
 
     def priority_values(row: dict) -> tuple:
         return tuple(priority_metric_value(row, p, quality_key="quality") for p in priorities)
@@ -194,6 +194,7 @@ def plan_recipe_tuning(
                 "recommended_experiment_id": rankable[0]["id"] if rankable else None,
                 "recommendation_state": "recommended" if rankable else
                                         "priority_evidence_required" if frontier else "no_verified_frontier",
+                "combination_search_truncated": combination_search_truncated,
                 "activation_authorized": False}
 
     def propose(kind: str, spec: dict, proof: dict, components: list[str]) -> None:
@@ -246,18 +247,34 @@ def plan_recipe_tuning(
             propose("single", spec, proof, [])
 
     singles.sort(key=lambda pair: (*priority_values(pair[1]), pair[1]["id"]))
-    for (left, a), (right, b) in combinations(singles, 2):
-        if set(left) & set(right):
-            continue
-        overrides = {**left, **right}
-        if not valid(overrides):
-            continue
-        spec = spec_for(overrides)
-        proof = evidence(spec)
-        if proof["id"] in seen:
-            continue
-        seen.add(proof["id"])
-        if proof["status"] == "verified_stable":
-            measured.append(proof)
-        propose("combined", spec, proof, sorted([a["id"], b["id"]]))
+    # Expand only measured improvements. A successful pair can itself be
+    # combined with a disjoint successful change on a later tuning pass.
+    # Bound identity lookups even when a catalog declares many independent knobs.
+    frontier = list(singles)
+    checks = 0
+    while frontier:
+        next_frontier = []
+        for left, a in frontier:
+            for right, b in singles:
+                if set(left) & set(right):
+                    continue
+                overrides = {**left, **right}
+                if not valid(overrides):
+                    continue
+                spec = spec_for(overrides)
+                identity = canonical_experiment_identity(candidate, spec)
+                if identity in seen:
+                    continue
+                if checks >= 256:
+                    combination_search_truncated = True
+                    return result()
+                seen.add(identity)
+                checks += 1
+                proof = evidence(spec)
+                if proof["status"] == "verified_stable":
+                    measured.append(proof)
+                    if improves_baseline(proof):
+                        next_frontier.append((overrides, proof))
+                propose("combined", spec, proof, sorted([a["id"], b["id"]]))
+        frontier = sorted(next_frontier, key=lambda pair: (*priority_values(pair[1]), pair[1]["id"]))
     return result()

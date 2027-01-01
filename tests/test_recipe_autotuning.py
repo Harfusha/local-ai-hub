@@ -172,6 +172,28 @@ def test_tuning_requires_stable_baseline_and_combines_only_measured_improvements
     assert len(frontier["pareto_frontier"]) == 1
 
 
+def test_tuning_combines_verified_improving_pairs_with_third_change(tmp_path):
+    candidate, spec = inputs()
+    candidate["recipe"]["context_length"] = 8192
+    candidate["runtime_supported_parameters"].append("context_length")
+    candidate["experiment_options"].append({"parameters": {"context_length": 4096}})
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100)
+    a = record(store, candidate, spec, {"threads": 2}, duration=80)
+    b = record(store, candidate, spec, {"threads_batch": 2}, duration=85)
+    c = record(store, candidate, spec, {"context_length": 4096}, duration=90)
+    pair = record(store, candidate, spec, {"threads": 2, "threads_batch": 2}, duration=70)
+    result = plan(store, candidate, spec, max_proposals=16)
+    triple = {"threads": 2, "threads_batch": 2, "context_length": 4096}
+    identity = canonical_experiment_identity(candidate, {**spec, "config": triple})
+    proposals = [p for p in result["proposals"] if p["experiment_id"] == identity]
+    assert len(proposals) == 1
+    assert proposals[0]["components"] == sorted([pair, c])
+    assert proposals[0]["execution_authorized"] is False
+    record(store, candidate, spec, triple, duration=60)
+    assert plan(store, candidate, spec)["recommended_experiment_id"] == identity
+
+
 def test_unchanged_parameters_do_not_schedule_redundant_experiments(tmp_path):
     candidate, spec = inputs()
     candidate["experiment_options"] = [
