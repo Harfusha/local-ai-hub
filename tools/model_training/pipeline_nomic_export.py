@@ -7,7 +7,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
+from local_ai_hub.pipeline_manifest_validation import require_forward_available, validate_pipeline_manifest
 from local_ai_hub.teacher_independent_review import _digest
 from local_ai_hub.training_teacher import validate_teacher_proposal
 from .train_nomic_v2_moe import (
@@ -147,6 +147,8 @@ def export_nomic_triplets(manifest: Mapping, *, synthetic_fixture: bool = False)
 def write_nomic_run(manifest: Mapping, output: Path, *, base_model_revision: str,
                     synthetic_fixture: bool = False) -> dict:
     rows = export_nomic_triplets(manifest, synthetic_fixture=synthetic_fixture)
+    if not synthetic_fixture:
+        require_forward_available(manifest)
     data = b"".join(json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False).encode() + b"\n" for row in rows)
     validation = validate_disjoint_partitions(rows)
     validation.pop("rows_by_split")

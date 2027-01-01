@@ -2,9 +2,31 @@ import json
 
 import pytest
 
-from test_shared_training_service import job
+import test_shared_training_service
 from tools.model_training.preprocessing_training_inputs import preprocessing_training_pins
 from tools.model_training.train import train_from_manifest
+
+job = test_shared_training_service.job
+
+
+def test_reviewed_preprocessing_requires_forward_splits(job):
+    from test_shared_training_service import _seal
+    from tools.model_training.pipeline_export import validate_preprocessing_data_class
+
+    _, _, approved, _ = job
+    manifest = json.loads(approved.read_text())
+    manifest.pop("sha256")
+    for row in manifest["examples"]:
+        row["sample"]["provenance"]["source"] = "authorized-local-source"
+    with pytest.raises(ValueError, match="forward-available splits"):
+        validate_preprocessing_data_class(_seal(manifest), "operator-reviewed-local")
+
+    # Simulate the timestamp contract only; this fixture remains synthetic.
+    manifest["split_policy"] = "forward_available_v1"
+    for index, row in enumerate(manifest["examples"], start=1):
+        row["capture_time"] = index * 10
+        row["events"][-1]["created_at"] = index * 10 + 1
+    validate_preprocessing_data_class(_seal(manifest), "operator-reviewed-local")
 
 
 def test_preprocessing_requires_approved_source_before_training(job):

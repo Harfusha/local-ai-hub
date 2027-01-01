@@ -159,7 +159,11 @@ def test_direct_human_retrieval_labels_export_without_teacher_claim(tmp_path):
             "label_source": "human_reviewed",
         })
 
-    rows = export_nomic_triplets(store.build_manifest(task_type="embedding"))
+    manifest = store.build_manifest(task_type="embedding")
+    with pytest.raises(ValueError, match="forward-available splits"):
+        write_nomic_run(manifest, tmp_path / "reviewed-export", base_model_revision="a" * 40)
+    assert not (tmp_path / "reviewed-export").exists()
+    rows = export_nomic_triplets(manifest)
 
     assert len(rows) == 3
     assert all(row["label_source"] == "human_reviewed" for row in rows)

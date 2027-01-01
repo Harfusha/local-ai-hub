@@ -48,6 +48,13 @@ def validate_capture_time_split(manifest: Mapping) -> None:
         raise ValueError("labels unavailable at forward split cutoff")
 
 
+def require_forward_available(manifest: Mapping) -> None:
+    """Require historical label availability for reviewed training data."""
+    if manifest.get("split_policy") != "forward_available_v1":
+        raise ValueError("reviewed training requires forward-available splits")
+    validate_capture_time_split(manifest)
+
+
 def validate_pipeline_manifest(manifest: Mapping, *, task_type: str) -> None:
     if task_type not in ("preprocessing", "embedding"):
         raise ValueError("unsupported pipeline manifest task")

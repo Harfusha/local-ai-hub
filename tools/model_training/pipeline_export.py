@@ -32,7 +32,7 @@ def _source_matches_original(text: str, original_hash: str, styles: Any) -> bool
 
 def validate_preprocessing_data_class(manifest: Mapping[str, Any], data_class: str) -> None:
     """Bind the declared data class to every sealed example's provenance."""
-    from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
+    from local_ai_hub.pipeline_manifest_validation import require_forward_available, validate_pipeline_manifest
 
     if data_class not in ("synthetic-fixture", "operator-reviewed-local"):
         raise ValueError("explicit preprocessing data class required")
@@ -51,6 +51,8 @@ def validate_preprocessing_data_class(manifest: Mapping[str, Any], data_class: s
             raise ValueError("synthetic data cannot be reclassified as operator-reviewed")
         if data_class == "synthetic-fixture" and not synthetic:
             raise ValueError("synthetic-fixture requires explicit synthetic provenance")
+    if data_class == "operator-reviewed-local":
+        require_forward_available(manifest)
 
 
 def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
