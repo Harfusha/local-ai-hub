@@ -26,12 +26,13 @@ class QualifiedPreprocessingOwner:
     def __init__(self, *, state: Any, hardware: dict, hardware_ceiling: dict, actual_capabilities: list,
                  expected_plan_sha256: str, install_receipt_sha256: str, scheduler: Any,
                  memory_limit_mib: int, activation_authorized: bool, authority_current: Callable[[], bool],
-                 trusted_public_keys: tuple[str, ...] = ()) -> None:
+                 trusted_public_keys: tuple[str, ...] = (), selection_policy: dict | None = None) -> None:
         if activation_authorized is not True or not callable(authority_current):
             raise ValueError("qualified_preprocessing_activation_required")
         binding = preprocessing_install_binding(state, hardware=hardware, hardware_ceiling=hardware_ceiling,
             actual_capabilities=actual_capabilities, expected_plan_sha256=expected_plan_sha256,
-            install_receipt_sha256=install_receipt_sha256, trusted_public_keys=trusted_public_keys)
+            install_receipt_sha256=install_receipt_sha256, trusted_public_keys=trusted_public_keys,
+            selection_policy=selection_policy)
         # The existing native CPU owner currently supports this exact stock pack.
         if binding["profile_id"] != "gemma-cpu-short-4k":
             raise ValueError("qualified_preprocessing_owner_profile_unsupported")

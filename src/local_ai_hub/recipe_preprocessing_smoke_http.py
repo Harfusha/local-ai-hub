@@ -26,7 +26,9 @@ def handle_staged_preprocessing_smoke(handler: Any, payload: Any) -> dict:
         return _hold("recipe_cpu_local_operator_required", 403)
     required = {"action", "confirm", "run_id", "valid_until", "expected_plan_sha256",
                 "stage_receipt_sha256", "memory_limit_mib"}
-    if (type(payload) is not dict or set(payload) != required or payload.get("confirm") is not True
+    if (type(payload) is not dict or not required <= set(payload) or set(payload) - required - {"selection_policy"}
+            or ("selection_policy" in payload and type(payload["selection_policy"]) is not dict)
+            or payload.get("confirm") is not True
             or payload.get("action") != "smoke_staged_cpu_preprocessing"):
         return _hold("recipe_cpu_explicit_confirmation_required", 400)
     run_id = payload["run_id"]
@@ -95,6 +97,7 @@ def handle_staged_preprocessing_smoke(handler: Any, payload: Any) -> dict:
                 stage_receipt_sha256=payload["stage_receipt_sha256"], model_root=next(iter(roots["model"])),
                 runtime_root=next(iter(roots["runtime"])), memory_limit_mib=payload["memory_limit_mib"],
                 scheduler=scheduler, authority_current=current, smoke_authorized=True,
+                **({"selection_policy": payload["selection_policy"]} if "selection_policy" in payload else {}),
                 trusted_public_keys=tuple(k for k in keys if isinstance(k, str)) if isinstance(keys, list) else ())
             return {"success": True, **result}
 

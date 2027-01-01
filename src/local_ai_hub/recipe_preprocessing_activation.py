@@ -21,7 +21,7 @@ def _digest(value: Any) -> str:
 
 def preview_preprocessing_activation(config_path: Path, state: Path, *, expected_plan_sha256: str,
                                      install_receipt_sha256: str, memory_limit_mib: int,
-                                     trusted_public_keys: tuple[str, ...] = ()) -> dict:
+                                     trusted_public_keys: tuple[str, ...] = (), selection_policy: dict | None = None) -> dict:
     from .config import load_config, runtime_override_revision
     from .state_paths import configured_state_dir
 
@@ -31,22 +31,27 @@ def preview_preprocessing_activation(config_path: Path, state: Path, *, expected
     config = load_config(config_path, probe_hardware=False, include_capability_evidence=False)
     if configured_state_dir(config, create=False) != state:
         raise ValueError("qualified_preprocessing_state_mismatch")
-    local = plan_local_qualified_stock_installation(state, "preprocessing", trusted_public_keys=trusted_public_keys)
+    local = plan_local_qualified_stock_installation(state, "preprocessing", trusted_public_keys=trusted_public_keys,
+        **({"selection_policy": selection_policy} if selection_policy is not None else {}))
     plan, hardware = local["plan"], local["hardware_evidence"]
     ram = hardware["static_capabilities"]["installed_physical_ram_bytes"]
-    if (plan["plan_sha256"] != expected_plan_sha256 or type(memory_limit_mib) is not int
+    if (plan["profile_id"] != "gemma-cpu-short-4k" or plan["plan_sha256"] != expected_plan_sha256
+            or type(memory_limit_mib) is not int
             or not 512 <= memory_limit_mib <= ram // (1024 * 1024)
             or config.get("preprocessing", {}).get("model") != stock._profile(plan["profile_id"])["model"]):
         raise ValueError("qualified_preprocessing_plan_or_model_mismatch")
     binding = preprocessing_install_binding(state, hardware=hardware, hardware_ceiling={"ram_mib": ram // (1024 * 1024)},
         actual_capabilities=[plan["actual_capability"]], expected_plan_sha256=expected_plan_sha256,
-        install_receipt_sha256=install_receipt_sha256, trusted_public_keys=trusted_public_keys)
+        install_receipt_sha256=install_receipt_sha256, trusted_public_keys=trusted_public_keys,
+        selection_policy=selection_policy)
     if runtime_override_revision(config_path) != revision:
         raise ValueError("qualified_preprocessing_config_changed")
     if binding.get("smoke_memory_limit_mib") not in (None, memory_limit_mib):
         raise ValueError("qualified_preprocessing_smoke_memory_mismatch")
     marker = {"enabled": True, "plan_sha256": expected_plan_sha256,
-              "install_receipt_sha256": install_receipt_sha256, "memory_limit_mib": memory_limit_mib}
+              "install_receipt_sha256": install_receipt_sha256, "memory_limit_mib": memory_limit_mib,
+              **({"selection_policy": {key: value for key, value in plan["selection_policy"].items()
+                                      if value is not None}} if "selection_policy" in plan else {})}
     projection = {"schema": "hub-preprocessing-activation-projection/1", "status": "pending_activation",
                   "config_revision": revision, "qualified_version": binding["qualified_version"],
                   "recipe_sha256": binding["recipe_sha256"], "desired_sections": {"preprocessing": {

@@ -84,7 +84,8 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
     if "local_qualified_preprocessing_preview" in payload:
         required = {"local_qualified_preprocessing_preview", "verify_local_files", "expected_plan_sha256",
                     "install_receipt_sha256", "memory_limit_mib"}
-        if (set(payload) != required or payload["local_qualified_preprocessing_preview"] is not True
+        if (not required <= set(payload) or set(payload) - required - {"selection_policy"}
+                or payload["local_qualified_preprocessing_preview"] is not True
                 or payload["verify_local_files"] is not True):
             raise ValueError("qualified_preprocessing_preview_request_invalid")
         effective_config = config if config is not None else getattr(services_module.APP, "config", None)
@@ -98,6 +99,7 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
             configured_state_dir(effective_config, create=False),
             expected_plan_sha256=payload["expected_plan_sha256"],
             install_receipt_sha256=payload["install_receipt_sha256"], memory_limit_mib=payload["memory_limit_mib"],
+            **({"selection_policy": payload["selection_policy"]} if "selection_policy" in payload else {}),
             trusted_public_keys=tuple(k for k in keys if isinstance(k, str)) if isinstance(keys, list) else ())
     if "local_qualified_nomic_cpu_preview" in payload:
         required = {"local_qualified_nomic_cpu_preview", "verify_local_files", "qualified_version",

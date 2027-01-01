@@ -21,6 +21,7 @@ from .selected_pack_installer import (
 def preprocessing_install_binding(
     state: Path, *, hardware: dict, hardware_ceiling: dict, actual_capabilities: list,
     expected_plan_sha256: str, install_receipt_sha256: str, trusted_public_keys: tuple[str, ...] = (),
+    selection_policy: dict | None = None,
 ) -> dict[str, Any]:
     """Recheck signed identity, local installation, smoke settings and all files.
 
@@ -34,6 +35,7 @@ def preprocessing_install_binding(
     plan = plan_qualified_stock_installation(
         state, "preprocessing", hardware=hardware, hardware_ceiling=hardware_ceiling,
         actual_capabilities=actual_capabilities, trusted_public_keys=trusted_public_keys,
+        selection_policy=selection_policy,
     )
     require(plan["plan_sha256"] == expected_plan_sha256)
     raw = _read_evidence(state, "install", install_receipt_sha256)

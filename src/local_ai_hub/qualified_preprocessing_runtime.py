@@ -27,23 +27,26 @@ class QualifiedPreprocessingRuntime:
             from .state_paths import configured_state_dir
 
             marker = self.config.get("preprocessing", {}).get("qualified_cpu_recipe")
-            if (not isinstance(marker, dict) or set(marker) != {
-                    "enabled", "plan_sha256", "install_receipt_sha256", "memory_limit_mib"}
-                    or marker["enabled"] is not True):
+            required = {"enabled", "plan_sha256", "install_receipt_sha256", "memory_limit_mib"}
+            if (not isinstance(marker, dict) or not required <= set(marker)
+                    or set(marker) - required - {"selection_policy"} or marker["enabled"] is not True):
                 raise ValueError("qualified_preprocessing_configuration_invalid")
             state = configured_state_dir(self.config, create=False)
             trust = self.config.get("recipe_discovery", {}).get("trusted_public_keys", [])
             keys = tuple(k for k in trust if isinstance(k, str)) if isinstance(trust, list) else ()
-            local = plan_local_qualified_stock_installation(state, "preprocessing", trusted_public_keys=keys)
+            policy = marker.get("selection_policy")
+            local = plan_local_qualified_stock_installation(state, "preprocessing", trusted_public_keys=keys,
+                **({"selection_policy": policy} if policy is not None else {}))
             plan, hardware = local["plan"], local["hardware_evidence"]
-            if plan["plan_sha256"] != marker["plan_sha256"] or stock._profile(plan["profile_id"])["model"] != self.model:
+            if (plan["profile_id"] != "gemma-cpu-short-4k" or plan["plan_sha256"] != marker["plan_sha256"]
+                    or stock._profile(plan["profile_id"])["model"] != self.model):
                 raise ValueError("qualified_preprocessing_configuration_changed")
             ram = hardware["static_capabilities"]["installed_physical_ram_bytes"]
             self.owner = QualifiedPreprocessingOwner(state=state, hardware=hardware,
                 hardware_ceiling={"ram_mib": ram // (1024 * 1024)}, actual_capabilities=[plan["actual_capability"]],
                 expected_plan_sha256=marker["plan_sha256"], install_receipt_sha256=marker["install_receipt_sha256"],
                 scheduler=self.scheduler, memory_limit_mib=marker["memory_limit_mib"], activation_authorized=True,
-                authority_current=self.authority_current, trusted_public_keys=keys)
+                authority_current=self.authority_current, trusted_public_keys=keys, selection_policy=policy)
             self.recipe = self.owner._candidate["recipe"]
         return self.owner.start()
 

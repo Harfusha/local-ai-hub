@@ -7,6 +7,64 @@ from local_ai_hub import config, state_paths
 from local_ai_hub import recipe_preprocessing_activation as activation
 
 
+def test_policy_is_bound_to_preview_and_revalidated_at_runtime(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import qualified_preprocessing_runtime as runtime
+
+    config_path = tmp_path / "hub.toml"
+    config_path.write_text("# fixture", encoding="utf-8")
+    policy = {"priority": ["speed"], "quality_floor": 0.9, "comparison_key": None}
+    seen = []
+    plan = {"plan_sha256": "a" * 64, "profile_id": "gemma-cpu-short-4k",
+            "actual_capability": {}, "selection_policy": policy}
+    hardware = {"static_capabilities": {"installed_physical_ram_bytes": 8 * 1024**3}}
+
+    def select(*_args, **kwargs):
+        seen.append(kwargs.get("selection_policy"))
+        return {"plan": plan, "hardware_evidence": hardware}
+
+    def binding(*_args, **kwargs):
+        assert kwargs["selection_policy"] == policy
+        return {"qualified_version": "b" * 64, "recipe_sha256": "c" * 64}
+
+    monkeypatch.setattr(config, "runtime_override_revision", lambda _: "d" * 64)
+    monkeypatch.setattr(config, "load_config", lambda *a, **k: {
+        "preprocessing": {"model": activation.stock._profile(plan["profile_id"])["model"]}})
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(activation, "plan_local_qualified_stock_installation", select)
+    monkeypatch.setattr(activation, "preprocessing_install_binding", binding)
+    projection = activation.preview_preprocessing_activation(
+        config_path, tmp_path, expected_plan_sha256="a" * 64, install_receipt_sha256="e" * 64,
+        memory_limit_mib=1024, selection_policy=policy,
+    )
+    marker = projection["desired_sections"]["preprocessing"]["qualified_cpu_recipe"]
+    persisted_policy = {"priority": ["speed"], "quality_floor": 0.9}
+    assert marker["selection_policy"] == persisted_policy
+    import tomllib
+    assert tomllib.loads(config._dump_toml_tables({"preprocessing": {"qualified_cpu_recipe": marker}}))[
+        "preprocessing"]["qualified_cpu_recipe"] == marker
+    import local_ai_hub.recipe_stock_installation as installation
+    monkeypatch.setattr(installation, "plan_local_qualified_stock_installation", select)
+
+    def owner(**kwargs):
+        assert kwargs["selection_policy"] == persisted_policy
+        return SimpleNamespace(_candidate={"recipe": {}}, start=lambda: True)
+
+    monkeypatch.setattr(runtime, "QualifiedPreprocessingOwner", owner)
+    bridge = runtime.QualifiedPreprocessingRuntime(
+        {"preprocessing": {"qualified_cpu_recipe": marker}}, activation.stock._profile(plan["profile_id"])["model"],
+        scheduler=object(), authority_current=lambda: True,
+    )
+    assert bridge.ensure_running()
+    assert seen == [policy, persisted_policy]
+    plan["profile_id"] = "qwen-cuda-short-q4-dflash2-n7"
+    with pytest.raises(ValueError, match="plan_or_model_mismatch"):
+        activation.preview_preprocessing_activation(
+            config_path, tmp_path, expected_plan_sha256="a" * 64, install_receipt_sha256="e" * 64,
+            memory_limit_mib=1024, selection_policy=policy,
+        )
+
+
 def test_preview_apply_and_revision_bound_rollback(tmp_path, monkeypatch):
     path = tmp_path / "hub.toml"
     path.write_text("# fixture", encoding="utf-8")

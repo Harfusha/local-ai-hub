@@ -50,6 +50,25 @@ def setup_smoke(tmp_path, monkeypatch):
     return plan, hardware, events, args
 
 
+def test_smoke_replans_with_selection_policy_before_native_admission(tmp_path, monkeypatch):
+    policy = {"priority": ["speed"], "quality_floor": 0.9}
+    seen = {}
+
+    def select(*_args, **kwargs):
+        seen.update(kwargs)
+        return {"plan": {"plan_sha256": "a" * 64},
+                "hardware_evidence": {"static_capabilities": {"installed_physical_ram_bytes": 8 * 1024**3}}}
+
+    monkeypatch.setattr(smoke, "plan_local_qualified_stock_installation", select)
+    with pytest.raises(ValueError, match="plan_or_memory_invalid"):
+        smoke.run_staged_preprocessing_smoke(
+            tmp_path, expected_plan_sha256="b" * 64, stage_receipt_sha256="c" * 64,
+            model_root=tmp_path, runtime_root=tmp_path, memory_limit_mib=1024, scheduler=object(),
+            authority_current=lambda: True, smoke_authorized=True, selection_policy=policy,
+        )
+    assert seen["selection_policy"] == policy
+
+
 def test_smoke_signs_only_after_cleanup_and_binds_plan(tmp_path, setup_smoke):
     plan, hardware, events, args = setup_smoke
     with pytest.raises(ValueError, match="authorization_required"):

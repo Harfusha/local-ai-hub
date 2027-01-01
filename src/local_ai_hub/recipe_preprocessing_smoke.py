@@ -38,11 +38,13 @@ def run_staged_preprocessing_smoke(
     state: Path, *, expected_plan_sha256: str, stage_receipt_sha256: str,
     model_root: Path, runtime_root: Path, memory_limit_mib: int, scheduler: Any,
     authority_current: Callable[[], bool], smoke_authorized: bool, trusted_public_keys: tuple[str, ...] = (),
+    selection_policy: dict | None = None,
 ) -> dict:
     """Run one bounded native check under the caller's live scheduler and authority."""
     if smoke_authorized is not True or not callable(authority_current) or authority_current() is not True:
         raise ValueError("preprocessing_smoke_authorization_required")
-    local = plan_local_qualified_stock_installation(state, "preprocessing", trusted_public_keys=trusted_public_keys)
+    local = plan_local_qualified_stock_installation(state, "preprocessing", trusted_public_keys=trusted_public_keys,
+        **({"selection_policy": selection_policy} if selection_policy is not None else {}))
     plan, hardware = local["plan"], local["hardware_evidence"]
     ram = hardware["static_capabilities"]["installed_physical_ram_bytes"]
     if (plan["plan_sha256"] != expected_plan_sha256 or type(memory_limit_mib) is not int

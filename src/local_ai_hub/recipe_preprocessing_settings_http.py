@@ -49,7 +49,9 @@ def handle_preprocessing_settings(handler: Any, payload: Any) -> dict:
                 return _hold("recipe_cpu_settings_request_invalid", 400)
         else:
             required = fields | ({"expected_projection_sha256"} if action == "apply" else set())
-            if (set(request) != required or type(request["memory_limit_mib"]) is not int
+            if (not required <= set(request) or set(request) - required - {"selection_policy"}
+                    or ("selection_policy" in request and type(request["selection_policy"]) is not dict)
+                    or type(request["memory_limit_mib"]) is not int
                     or not 512 <= request["memory_limit_mib"] <= 65536
                     or any(type(request[k]) is not str or re.fullmatch(r"[a-f0-9]{64}", request[k]) is None
                            for k in required - {"memory_limit_mib"})):
