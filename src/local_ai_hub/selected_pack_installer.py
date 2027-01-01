@@ -592,23 +592,49 @@ def rollback_portable_stage(receipt: PortableStageReceipt, *, model_root: str,
             or hashlib.sha256(_canonical(receipt_base)).hexdigest() != receipt.stage_id):
         raise PortablePackError("portable_rollback_receipt_invalid")
     roots = {"model": Path(model_root).resolve(), "runtime": Path(runtime_root).resolve()}
+    if any(row.kind not in roots for row in receipt.members):
+        raise PortablePackError("portable_rollback_path_invalid")
     closure_roots = {}
     for kind in ("model", "runtime"):
         identity = [(Path(row.destination).name, row.size_bytes, row.sha256)
                     for row in receipt.members if row.kind == kind]
         if identity:
             closure_roots[kind] = _artifact_closure_root(roots[kind], identity)
-    removed: list[str] = []
+
+    # Validate the entire removal set before removing any member. A changed
+    # later member must leave earlier, still-valid links intact.
+    def identity(stat):
+        # Unlinking another hardlink changes ctime without changing content.
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+    pending = []
+    seen = set()
     for row in receipt.members:
         if not row.created:
             continue
         path = Path(row.destination)
         allowed = {roots[row.kind], closure_roots[row.kind]}
-        if path.parent.resolve() not in allowed or path.is_symlink():
+        if (not path.is_absolute() or path.parent.resolve() not in allowed
+                or path.is_symlink() or path in seen):
             raise PortablePackError("portable_rollback_path_invalid")
+        seen.add(path)
         if not path.exists():
             continue
+        before = path.stat()
         if _observe_file(path) != (row.size_bytes, row.sha256):
+            raise PortablePackError("portable_rollback_member_changed")
+        after = path.stat()
+        if identity(before) != identity(after) or before.st_ctime_ns != after.st_ctime_ns:
+            raise PortablePackError("portable_rollback_member_changed")
+        pending.append((path, path.parent.resolve(), identity(after)))
+
+    if owner_idle() is not True:
+        raise PortablePackError("portable_rollback_owner_not_idle")
+    removed: list[str] = []
+    for path, expected_parent, expected_identity in pending:
+        if path.is_symlink() or path.parent.resolve() != expected_parent:
+            raise PortablePackError("portable_rollback_path_invalid")
+        if identity(path.stat()) != expected_identity:
             raise PortablePackError("portable_rollback_member_changed")
         path.unlink()
         removed.append(str(path))
