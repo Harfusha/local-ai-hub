@@ -174,6 +174,43 @@ def test_release_rejects_untrusted_or_changed_bundle_before_writing(tmp_path):
     assert not output.exists()
 
 
+def test_catalog_builder_cli_emits_reviewed_package_data(tmp_path):
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    bundle = signed_stock(tmp_path / "source")
+    bundle_path = tmp_path / "bundle.json"
+    bundle_path.write_text(json.dumps(bundle), encoding="utf-8")
+    output = tmp_path / "package-data"
+    repo_root = Path(__file__).resolve().parents[1]
+    command = [
+        sys.executable,
+        str(repo_root / "tools" / "build_qualified_recipe_catalog.py"),
+        "--bundle", str(bundle_path),
+        "--trusted-public-key", bundle["signature"]["public_key"],
+        "--output", str(output),
+    ]
+
+    completed = subprocess.run(
+        command, cwd=repo_root, check=True, capture_output=True, text=True, timeout=30
+    )
+    result = json.loads(completed.stdout)
+    version = bundle["record"]["version"]
+    assert result == {
+        "activation_authorized": False,
+        "public_keys": [bundle["signature"]["public_key"]],
+        "versions": [version],
+    }
+    assert json.loads((output / "qualified_recipe_trust.json").read_text(encoding="utf-8")) == {
+        "schema": "hub-recipe-release-trust/1",
+        "public_keys": [bundle["signature"]["public_key"]],
+    }
+    assert json.loads(
+        (output / "qualified_recipes" / f"{version}.json").read_text(encoding="utf-8")
+    ) == bundle
+
+
 @pytest.mark.parametrize("variant", [False, True])
 def test_released_preprocessing_recipe_selects_install_plan(tmp_path, monkeypatch, variant):
     from importlib import resources
