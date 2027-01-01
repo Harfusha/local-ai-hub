@@ -351,3 +351,29 @@ def test_running_cancel_waits_for_worker_return_and_replay_is_safe(tmp_path):
     assert result["state"] == "cancelled"
     assert result["step"] == 6
     assert store.get_job("cancel-request-job")["state"] == "cancelled"
+
+ 
+ 
+def test_paused_result_keeps_authoritative_job_envelope(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    orchestrator = TrainingOrchestrator(store)
+    job_id = "authority-job"
+    recipe = {"trainer": "worker", "role": "fixture"}
+    orchestrator.enqueue(job_id, recipe, "6" * 64)
+
+    def worker(job):
+        request = orchestrator.request_control(job_id, "pause", expected_revision=job["revision"])
+        job["checkpoint_writer"]({"step": 5}, expected_revision=request["revision"])
+        return {"job_id": "forged", "state": "complete", "revision": 999,
+                "reused": True, "step": 999}
+
+    orchestrator.register("worker", worker)
+    result = orchestrator.run(job_id)
+    persisted = store.get_job(job_id)
+
+    assert persisted["state"] == "paused"
+    assert result["job_id"] == job_id
+    assert result["state"] == persisted["state"]
+    assert result["revision"] == persisted["revision"]
+    assert result["reused"] is False
+    assert result["step"] == 5
