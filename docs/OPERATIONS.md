@@ -6,7 +6,7 @@ Use the active installation and its Python environment for operator commands. Th
 
 ## Changes during preprocessing
 
-If a source disappears or becomes a directory while the Hub hashes files or updates the deterministic index, the current snapshot can no longer be published. The Hub queues a new inventory for the same project registration and records `source_path_missing`. A temporary read permission error during hashing still follows the retry policy.
+If a source disappears or becomes a directory while the Hub hashes files or updates the deterministic index, the current snapshot can no longer be published. The Hub queues a new inventory for the same project registration and records `source_path_missing`. If a batch also contains readable files, the Hub keeps their verified hashes. A temporary permission error alone follows the retry policy. It cannot mask a missing path in the same batch. A pending watcher request covers the missing path without an extra scan generation.
 
 When a code index batch processes fewer files than expected, the Hub checks the attempted paths against the inventory, including files that disappeared from the pending list. A confirmed change returns the project to inventory with `code_index_inventory_stale`. Unchanged files with no indexing progress and temporarily inaccessible paths retain a retry delay. Files deferred by the storage budget remain deferred.
 

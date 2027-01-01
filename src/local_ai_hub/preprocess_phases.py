@@ -70,10 +70,15 @@ class PreprocessPhaseMixin(PreprocessState):
 
         def reconcile_missing(con: sqlite3.Connection) -> bool:
             changed = con.execute(
-                "UPDATE projects SET inventory_request_generation=inventory_request_generation+1,"
+                # A pending watcher request already covers the missing path.
+                # On a first scan the scheduler owns that redirect. A completed
+                # snapshot normally keeps publishing, so abort it here.
+                "UPDATE projects SET inventory_request_generation="
+                "MAX(inventory_request_generation,inventory_completed_generation+1),"
                 "phase='inventory',status='queued',retry_after=0,next_check_at=0,"
                 "last_error='source_path_missing',updated_at=? WHERE "
-                + _SNAPSHOT_GUARD + " AND paused=0",
+                + _SNAPSHOT_GUARD + " AND paused=0 "
+                "AND (inventory_completed_generation>0 OR inventory_request_generation<=inventory_completed_generation)",
                 (services_module.time.time(), *project_identity),
             ).rowcount == 1
             if changed:
@@ -94,7 +99,7 @@ class PreprocessPhaseMixin(PreprocessState):
         limit = max(1, int(self.cfg.get("hash_files_per_step", 256)))
         with self._hash_git_maps_lock:
             if not hasattr(self, "_hash_scan_cursors"):
-                self._hash_scan_cursors = {}
+                self._hash_scan_cursors: dict[str, str] = {}
             cursor = self._hash_scan_cursors.get(root)
         with self._db_lock, services_module.closing(self._connect()) as con:
             selected = con.execute(
@@ -201,7 +206,15 @@ class PreprocessPhaseMixin(PreprocessState):
             # Once no readable files remain, use the existing retry/reinventory path.
             pairs = [(item, result) for item, result in zip(pending, results, strict=True)
                      if not isinstance(result, Exception)]
+            # A missing snapshot member takes precedence over unrelated read
+            # errors. Publish any usable hashes before requesting a fresh scan.
+            missing_source = next((
+                result for result in results if isinstance(result, Exception)
+                and isinstance(result.__cause__, (FileNotFoundError, NotADirectoryError, IsADirectoryError))
+            ), None)
             last_path = str(pending[-1]["path"])
+            if not pairs and missing_source is not None:
+                raise missing_source
             if not pairs:
                 # Skip a wholly unreadable batch only when later pending paths
                 # exist. At the end, surface the error and use normal backoff.
@@ -221,6 +234,8 @@ class PreprocessPhaseMixin(PreprocessState):
             pending, hashed_results = map(list, zip(*pairs, strict=True))
         except services_module._RetryablePreprocessingError as exc:
             if isinstance(exc.__cause__, (FileNotFoundError, NotADirectoryError, IsADirectoryError)):
+                with self._hash_git_maps_lock:
+                    self._hash_scan_cursors.pop(root, None)
                 self._requeue_missing_source(project_identity)
                 return False
             raise
@@ -279,7 +294,7 @@ class PreprocessPhaseMixin(PreprocessState):
             # separate path namespace, so it still needs its own chunk rows. The
             # RAG step reuses global content-hash embeddings without re-embedding.
             con.commit()
-        if cursor is not None or len(pairs) != len(results):
+        if missing_source is None and (cursor is not None or len(pairs) != len(results)):
             with self._hash_git_maps_lock:
                 self._hash_scan_cursors[root] = last_path
         if hasattr(self, "ingest_cache") and self.ingest_cache is not None:
@@ -293,6 +308,11 @@ class PreprocessPhaseMixin(PreprocessState):
             with self._stats_lock:
                 self._stats["hashed_files"] = self._stats.get("hashed_files", 0) + len(accepted)
             self._record_progress(root, len(accepted))
+        if missing_source is not None:
+            with self._hash_git_maps_lock:
+                self._hash_scan_cursors.pop(root, None)
+            self._requeue_missing_source(project_identity)
+        # Report committed file progress even if the next phase is inventory.
         return bool(accepted)
 
     def _step_lexical(self, row: dict[str, Any]) -> bool:

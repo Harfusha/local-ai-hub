@@ -7,7 +7,7 @@ from local_ai_hub.preprocess import ProjectPreprocessor, _RetryablePreprocessing
 from local_ai_hub.repo_tools import RepositoryTools
 
 
-@pytest.mark.parametrize("interruption", ["rename", "paused", "new_request", "permission"])
+@pytest.mark.parametrize("interruption", ["rename", "paused", "new_request", "publishing_recheck", "permission"])
 def test_hash_disappearance_reconciles_only_current_project(tmp_path, monkeypatch, interruption):
     root = tmp_path / "repo"
     root.mkdir()
@@ -33,13 +33,15 @@ def test_hash_disappearance_reconciles_only_current_project(tmp_path, monkeypatc
             with closing(prep._connect()) as con:
                 con.execute("UPDATE projects SET paused=1,status='paused' WHERE root=?", (key,))
                 con.commit()
-        elif interruption == "new_request":
-            assert prep.request_project_inventory(key)
+        elif interruption in ("new_request", "publishing_recheck"):
+            assert prep.request_project_inventory(key, content_recheck=interruption == "publishing_recheck")
         return original_hash(path)
 
     monkeypatch.setattr(tools, "_hash_file_only", interrupted_hash)
     try:
         prep.register(key)
+        if interruption == "publishing_recheck":
+            assert prep.request_project_inventory(key)
         assert prep._step_inventory(dict(prep._project_row(key)))
         before = dict(prep._project_row(key))
         if interruption == "permission":
@@ -63,6 +65,11 @@ def test_hash_disappearance_reconciles_only_current_project(tmp_path, monkeypatc
         elif interruption == "new_request":
             assert after["inventory_request_generation"] == before["inventory_request_generation"] + 1
             assert after["phase"] == before["phase"]
+        elif interruption == "publishing_recheck":
+            assert before["inventory_completed_generation"] > 0
+            assert after["phase"] == "inventory" and after["status"] == "queued"
+            assert after["inventory_request_generation"] == before["inventory_request_generation"] + 1
+            assert after["inventory_content_recheck_generation"] == after["inventory_request_generation"]
         else:
             assert after["inventory_request_generation"] == before["inventory_request_generation"]
     finally:
