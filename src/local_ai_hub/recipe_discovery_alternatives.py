@@ -114,6 +114,18 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
         raise ValueError("recipe_preferred_model_ids_invalid")
     if plan.get("baseline") is not None:
         return {"status": "qualified_path_available", "alternatives": [], "execution_authorized": False}
+    preference_source = "caller" if preferred_model_ids else "none"
+    if not preferred_model_ids:
+        guidance = plan.get("fallback_guidance")
+        nearest = guidance.get("nearest_qualified_recipes", []) if isinstance(guidance, Mapping) else []
+        if isinstance(nearest, list):
+            preferred_model_ids = tuple(dict.fromkeys(
+                row["model_id"] for row in nearest if isinstance(row, Mapping)
+                and type(row.get("model_id")) is str and row["model_id"].strip()
+                and row.get("qualification_evidence") == "candidate_declared"
+            ))
+        if preferred_model_ids:
+            preference_source = "declared_qualified_recipes"
     rejected = {row["candidate_id"]: row.get("reasons", []) for row in plan.get("rejected_candidates", [])}
     guidance = plan.get("fallback_guidance")
     fingerprints = {}
@@ -363,7 +375,7 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
     status = ("qualification_required" if alternatives else
               "capability_evidence_required" if capability_evidence_gaps else
               "no_suitable_alternative")
-    return {"status": status,
+    return {"status": status, "model_preference_source": preference_source,
             "next_actions": [
                 "inspect_local_runtime_and_model_inventory",
                 "compare_compatible_formats_of_approved_models",

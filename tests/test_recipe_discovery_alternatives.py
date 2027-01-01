@@ -86,6 +86,23 @@ def test_unmatched_custom_catalog_guidance_reaches_cli_and_api(tmp_path):
     assert baseline["measurement_method"]["reject_truncated_and_fallback_runs"] is True
 
 
+def test_alternatives_prefer_model_from_nearest_declared_qualified_recipe():
+    candidates = [
+        {"id": "a", "model_id": "other", "backend_id": "llama_cpp:cpu", "qualification_status": "candidate"},
+        {"id": "z", "model_id": "approved", "backend_id": "llama_cpp:cpu", "qualification_status": "candidate"},
+    ]
+    plan = {"fallback_guidance": {"nearest_qualified_recipes": [
+        {"model_id": "approved", "qualification_evidence": "candidate_declared"},
+        {"model_id": "untrusted", "qualification_evidence": "unknown"},
+    ]}, "rejected_candidates": [{"candidate_id": c["id"], "reasons": ["candidate_not_qualified"]} for c in candidates]}
+    result = plan_discovery_alternatives(plan, candidates)
+    assert result["model_preference_source"] == "declared_qualified_recipes"
+    assert [row["candidate_id"] for row in result["alternatives"]] == ["z", "a"]
+    explicit = plan_discovery_alternatives(plan, candidates, preferred_model_ids=("other",))
+    assert explicit["model_preference_source"] == "caller"
+    assert explicit["alternatives"][0]["candidate_id"] == "a"
+
+
 def test_alternative_baseline_uses_benchmark_metric_contract():
     candidate = {"id": "cpu", "model_id": "model", "backend_id": "llama_cpp:cpu",
                  "qualification_status": "candidate", "recipe": {"threads": 4}}
