@@ -177,8 +177,15 @@ def test_triplet_eval_rejects_bad_vector_count_and_width():
         def encode(self, *_args, **_kwargs):
             return [[1.0] * 255 for _ in range(3)]
 
-    with pytest.raises(ValueError, match="255 dimensions; 256 required"):
+    with pytest.raises(ValueError, match="255 dimensions; exactly 256 required"):
         _evaluate_triplets(TooShort(), [row], [256], 1)
+
+    class TooLong:
+        def encode(self, *_args, **_kwargs):
+            return [[1.0] * 257 for _ in range(3)]
+
+    with pytest.raises(ValueError, match="257 dimensions; exactly 256 required"):
+        _evaluate_triplets(TooLong(), [row], [256], 1)
 
 
 def test_triplet_eval_rejects_nonfinite_and_zero_norm_embeddings():

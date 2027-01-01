@@ -149,9 +149,9 @@ def _evaluate_triplets(model: Any, rows: list[dict[str, Any]], dimensions: list[
                 vector_width = len(vector)
             except TypeError as exc:
                 raise ValueError(f"embedding {vector_index} has no vector dimension") from exc
-            if vector_width < max_dimension:
+            if vector_width != max_dimension:
                 raise ValueError(
-                    f"embedding {vector_index} has {vector_width} dimensions; {max_dimension} required"
+                    f"embedding {vector_index} has {vector_width} dimensions; exactly {max_dimension} required"
                 )
             numeric: list[float] = []
             for component_index in range(max_dimension):
