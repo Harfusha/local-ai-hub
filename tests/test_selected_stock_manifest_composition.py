@@ -41,6 +41,23 @@ def test_versioned_stock_manifests_compose_every_existing_profile():
         assert profile["activation_allowed"] is False
 
 
+def test_discovery_projects_new_recipe_manifests_without_a_second_roster(monkeypatch):
+    from dataclasses import replace
+    from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates, PortablePackError
+
+    original = stock.RECIPE_MANIFESTS["gemma-cpu-short-4k"]
+    added = replace(original, profile_id="gemma-cpu-test-profile")
+    monkeypatch.setitem(stock.RECIPE_MANIFESTS, added.profile_id, added)
+    rows = selected_stock_recipe_candidates(added.role)
+    assert rows[-1]["id"] == rows[-1]["source_profile_id"] == added.profile_id
+    assert rows[-1]["recipe"] == stock._profile(added.profile_id)["route_settings"]
+    assert rows[-1]["qualification_status"] == "candidate"
+    assert rows[-1]["activation_authorized"] is False
+    assert added.profile_id not in {row["id"] for row in selected_stock_recipe_candidates("embedding")}
+    with pytest.raises(PortablePackError, match="recipe_discovery_role_invalid"):
+        selected_stock_recipe_candidates("unknown")
+
+
 def test_runtime_target_and_revision_are_composed_from_manifest(monkeypatch):
     from dataclasses import replace
     from local_ai_hub import selected_pack_installer as install

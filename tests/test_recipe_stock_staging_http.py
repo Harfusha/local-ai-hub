@@ -23,6 +23,21 @@ def request(tmp_path):
     return handler, payload
 
 
+def test_staging_roles_follow_recipe_manifests(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from local_ai_hub import selected_stock_packs as stock, http_server
+
+    original = stock.RECIPE_MANIFESTS["gemma-cpu-short-4k"]
+    added = replace(original, profile_id="test-role-profile", role="test-role")
+    monkeypatch.setitem(stock.RECIPE_MANIFESTS, added.profile_id, added)
+    handler, payload = request(tmp_path)
+    monkeypatch.setattr(http_server, "APP", None)
+    result = handle_qualified_stock_staging(handler, {**payload, "role": "test-role"})
+    assert result["error_code"] == "qualified_staging_owner_unavailable"
+    assert result["operation_not_started"]
+    assert handle_qualified_stock_staging(handler, {**payload, "role": []})["status_code"] == 400
+
+
 def test_staging_rejects_nonlocal_and_unjournaled_requests(tmp_path):
     handler, payload = request(tmp_path)
     handler.headers["Origin"] = "https://example.org"

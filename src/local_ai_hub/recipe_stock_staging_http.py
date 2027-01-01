@@ -23,13 +23,16 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
             or headers.get("X-LocalAI-Client") != "desktop"
             or any(headers.get(k) for k in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"))):
         return _hold("qualified_staging_local_operator_required", 403)
+    from .selected_stock_packs import RECIPE_MANIFESTS
+
+    supported_roles = {manifest.role for manifest in RECIPE_MANIFESTS.values()}
     required = {"action", "confirm", "run_id", "valid_until", "role", "expected_plan_sha256",
                 "artifact_store_root", "model_root", "runtime_root", "authorize_downloads"}
     if (type(payload) is not dict or not required <= set(payload)
             or set(payload) - required - {"artifact_paths", "selection_policy"}
             or payload.get("action") != "stage_qualified_stock_recipe" or payload.get("confirm") is not True
             or type(payload.get("authorize_downloads")) is not bool
-            or payload.get("role") not in ("embedding", "preprocessing", "vision")
+            or type(payload.get("role")) is not str or payload["role"] not in supported_roles
             or type(payload.get("expected_plan_sha256")) is not str
             or not _SHA.fullmatch(payload["expected_plan_sha256"])):
         return _hold("qualified_staging_request_invalid", 400)

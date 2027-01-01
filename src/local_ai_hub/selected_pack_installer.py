@@ -708,14 +708,9 @@ def _stock_candidate_exact_identities(profile: Mapping[str, Any]) -> dict[str, A
 
 def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
     """Project approved-model recipes into existing recipe-discovery contract."""
-    profile_ids_by_role = {
-        "embedding": ("nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4"),
-        "preprocessing": ("qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7",
-                          "gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384", "gemma-cpu-short-4k"),
-        "vision": ("qwen-vision-nvfp4-b13584-cuda",),
-    }
-    profile_ids = profile_ids_by_role.get(role)
-    if profile_ids is None:
+    profile_ids = tuple(profile_id for profile_id, manifest in stock.RECIPE_MANIFESTS.items()
+                        if manifest.role == role) if type(role) is str else ()
+    if not profile_ids:
         raise PortablePackError("recipe_discovery_role_invalid")
     result: list[dict[str, Any]] = []
     for profile_id in profile_ids:
@@ -955,8 +950,9 @@ def _authorize_local_qualified_pack(
     root = Path(state_dir)
     if not root.is_absolute() or root.resolve() != root:
         raise PortablePackError("managed_install_profile_not_authorized")
-    candidates = [candidate for role in ("embedding", "preprocessing", "vision")
-                  for candidate in selected_stock_recipe_candidates(role) if candidate["id"] == profile_id]
+    manifest = stock.RECIPE_MANIFESTS.get(profile_id)
+    candidates = ([candidate for candidate in selected_stock_recipe_candidates(manifest.role)
+                   if candidate["id"] == profile_id] if manifest is not None else [])
     records = [row for row in RecipeCandidateStore(root).list_versions()
                if row.get("version") == version and row.get("candidate_id") == profile_id]
     if len(candidates) != 1 or len(records) != 1:
