@@ -6,6 +6,9 @@ from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.training_orchestrator import TrainingOrchestrator
 from tools.model_training import portable_reference
 from tools.model_training.orchestrator_adapters import (
+    enqueue_preprocessing_sft,
+    register_preprocessing_sft_trainer,
+    run_preprocessing_sft,
     enqueue_classical_decision,
     register_classical_decision_trainer,
     run_classical_decision,
@@ -28,6 +31,15 @@ def test_synthetic_roles_resume_from_shared_queue(tmp_path):
         })
     decision = store.build_manifest(task_type="context_budget")
     embedding = portable_reference.synthetic_manifest()
+    # Exercise the preprocessing dispatch boundary with an explicit stub.
+    # Native Qwen fitting is covered separately and requires local weights.
+    preprocessing = tmp_path / "synthetic-run.json"
+    preprocessing.write_text('{"task_type":"preprocessing_sft","backend":"transformers_lora","synthetic":true}', encoding="utf-8")
+    calls = []
+
+    def synthetic_preprocessing(path, *, allow_model_download):
+        calls.append((path, allow_model_download))
+        return {"task_type": "preprocessing_sft", "synthetic_stub": True}
 
     def workers(current_store):
         orchestrator = TrainingOrchestrator(current_store)
@@ -40,6 +52,7 @@ def test_synthetic_roles_resume_from_shared_queue(tmp_path):
             "portable_reference_embedding_smoke",
             portable_reference.orchestrator_adapter(embedding),
         )
+        register_preprocessing_sft_trainer(orchestrator, train=synthetic_preprocessing)
         return orchestrator
 
     first = workers(store)
@@ -49,6 +62,7 @@ def test_synthetic_roles_resume_from_shared_queue(tmp_path):
     }, embedding["sha256"])
 
     # Reopen the store and register workers again as a fresh process would.
+    enqueue_preprocessing_sft(first, "preprocessing-fixture", preprocessing)
     restarted_store = ModelPipelineStore(database)
     restarted = workers(restarted_store)
     with pytest.raises(ValueError, match="resource admission denied"):
@@ -56,7 +70,10 @@ def test_synthetic_roles_resume_from_shared_queue(tmp_path):
     assert restarted_store.get_job("decision-fixture")["state"] == "queued"
     result = run_classical_decision(restarted, "decision-fixture", admit=lambda _: True)
     reference = restarted.run("embedding-fixture", admit=lambda _: True)
-    assert result["state"] == reference["state"] == "complete"
+    preprocessing_result = run_preprocessing_sft(restarted, "preprocessing-fixture", admit=lambda _: True)
+    assert result["state"] == reference["state"] == preprocessing_result["state"] == "complete"
+    assert calls == [(preprocessing.resolve(), False)]
+    assert preprocessing_result["training_receipt"]["synthetic_stub"] is True
     assert reference["synthetic_only"] is True
     assert reference["runtime_eligible"] is False
     assert reference["qualification"] == "not_qualified"
