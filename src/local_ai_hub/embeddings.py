@@ -2528,10 +2528,13 @@ class EmbeddingModel:
                     "error": "No embedding model is configured.", "operation_not_started": True,
                     "request_not_sent": True, "terminal": True, "retryable": False}
         started_wait = time.monotonic()
+        # Ordinary cache and single-flight identities already canonicalize CRLF.
+        # Apply the same input rule before either direct or budgeted dispatch.
+        clean_texts = [str(text).replace("\r\n", "\n") for text in texts]
         # A qualified caller holds the lock that pins the verified snapshot
         # through inference. Its worker cannot acquire that same lock.
         if getattr(self._execution_local, "qualified_pin_digest", None):
-            return self._encode_owned(texts, query=query, priority=priority, wait_timeout_seconds=wait_timeout_seconds)
+            return self._encode_owned(clean_texts, query=query, priority=priority, wait_timeout_seconds=wait_timeout_seconds)
         if current_execution_budget() is None and wait_timeout_seconds is None:
             from .client import CURRENT_REQUEST_CANCEL_EVENT
             from .async_jobs import capture_job_cancellation
@@ -2539,7 +2542,7 @@ class EmbeddingModel:
 
             if (current_deadline() is None and CURRENT_REQUEST_CANCEL_EVENT.get() is None
                     and capture_job_cancellation() is None):
-                return self._encode_owned(texts, query=query, priority=priority)
+                return self._encode_owned(clean_texts, query=query, priority=priority)
         if not texts:
             return {"success": True, "model": self.model_name, "embeddings": []}
         try:
@@ -2548,7 +2551,6 @@ class EmbeddingModel:
                 ready = self._load_model_for_request(wait_timeout_seconds, priority=priority)
                 if ready.get("success") is not True:
                     return ready
-            clean_texts = [str(text).replace("\r\n", "\n") for text in texts]
             batch_size = 1 if self.active_backend == "openvino" and str(self.active_device).upper().startswith("NPU") else self.batch_size
             cache_preflight = self._local_cache_preflight_stamp()
             cached = (

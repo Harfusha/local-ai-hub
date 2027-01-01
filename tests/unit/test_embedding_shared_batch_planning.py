@@ -125,3 +125,41 @@ def test_expired_budgeted_embedding_does_not_count_or_dispatch_batches(monkeypat
                       "retryable": False, "operation_not_started": True, "request_not_sent": True}
     assert activity["token_batches"] == activity["worker"] == activity["owned"] == []
     assert activity["cache_plan_slots"] == [0]
+
+
+def test_direct_and_qualified_embedding_inputs_match_canonical_cache_identity(monkeypatch):
+    from local_ai_hub import async_jobs, client, monotonic_deadline
+
+    model = module.EmbeddingModel.__new__(module.EmbeddingModel)
+    model.backend = model.active_backend = "sentence-transformers"
+    model.device = model.active_device = "cpu"
+    model.model_name = "fixture-model"
+    model.config = {}
+    model._active_cache_identity = None
+    model._configured_embedding_dimension = lambda: 2
+    model._embedding_normalized = lambda _identity: True
+    model._embedding_input_protocol = lambda _identity: None
+    model._embedding_precision_protocol = lambda _identity: None
+    model._execution_local = SimpleNamespace(qualification_id="fixture")
+    monkeypatch.setattr(module, "current_execution_budget", lambda: None)
+    monkeypatch.setattr(client, "CURRENT_REQUEST_CANCEL_EVENT", SimpleNamespace(get=lambda: None))
+    monkeypatch.setattr(async_jobs, "capture_job_cancellation", lambda: None)
+    monkeypatch.setattr(monotonic_deadline, "current_deadline", lambda: None)
+    seen = []
+
+    def owned(payload, *, query, priority, **_kwargs):
+        seen.append((payload, model._encode_request_key(payload, query),
+                     [model._embedding_key_for_space("space", query, text) for text in payload], priority))
+        return {"success": True}
+
+    model._encode_owned = owned
+    target = module.EmbeddingModel.encode.__wrapped__
+    raw = ["a\r\nč", "b\rc", "a\nč", " ", ""]
+    canonical = ["a\nč", "b\rc", "a\nč", " ", ""]
+    assert target(model, canonical, query=True, priority=2)["success"]
+    assert target(model, raw, query=True, priority=2)["success"]
+    model._execution_local.qualified_pin_digest = "fixture-pin"
+    assert target(model, raw, query=True, priority=2, wait_timeout_seconds=1.0)["success"]
+    assert seen[0] == seen[1] == seen[2]
+    assert seen[0][0] == canonical
+    assert raw == ["a\r\nč", "b\rc", "a\nč", " ", ""]
