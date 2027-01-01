@@ -24,7 +24,7 @@ def scheduler(tmp_path, monkeypatch):
             inventory_content_recheck_generation INTEGER NOT NULL DEFAULT 0
         )""")
         con.executescript("""
-            CREATE TABLE file_refs (root TEXT, size INTEGER, card_key TEXT, content_hash TEXT);
+            CREATE TABLE file_refs (root TEXT, size INTEGER, card_key TEXT, content_hash TEXT, needs_hash INTEGER DEFAULT 0);
             CREATE TABLE content_cards (card_key TEXT, model TEXT);
             CREATE TABLE file_card_enrichment (
                 content_hash TEXT, model TEXT, pipeline_version TEXT, status TEXT,

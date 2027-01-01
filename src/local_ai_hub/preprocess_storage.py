@@ -267,7 +267,10 @@ class PreprocessStorageMixin(PreprocessState):
                 # its current phase. That redirect needs no GPU admission.
                 inventory_pending = (int(fresh.get("inventory_request_generation") or 0)
                                      > int(fresh.get("inventory_completed_generation") or 0))
-                if fresh.get("phase") not in self.CPU_INDEX_PHASES and not inventory_pending:
+                # A RAG step on this lane can only redirect to inventory or
+                # repair invalidated hashes. _step rechecks before dispatch.
+                if (fresh.get("phase") not in self.CPU_INDEX_PHASES
+                        and fresh.get("phase") != "rag" and not inventory_pending):
                     return None
                 cpu_owner = f"preprocess-index:{services_module.threading.get_ident()}"
                 admission = self.scheduler.acquire_background_cpu(
@@ -416,6 +419,7 @@ class PreprocessStorageMixin(PreprocessState):
                     PRIMARY KEY(root,path)
                 );
                 CREATE INDEX IF NOT EXISTS idx_file_refs_root_card ON file_refs(root,card_key);
+                CREATE INDEX IF NOT EXISTS idx_file_refs_pending_hash ON file_refs(root,path) WHERE needs_hash=1;
                 CREATE INDEX IF NOT EXISTS idx_file_refs_status ON file_refs(root,card_key,needs_hash,content_hash,rag_hash);
                 CREATE TABLE IF NOT EXISTS source_index (
                     root TEXT NOT NULL,

@@ -34,6 +34,46 @@ def _valid_coverage_counts(
     return all(type(value) is int and value >= 0 for value in values)
 
 
+def redirect_pending_rag_hash(prep: PreprocessState, row: dict[str, Any]) -> bool | None:
+    """Return None only if this snapshot may continue with semantic work."""
+    from . import preprocess as services_module
+    from .preprocess_phases import _SNAPSHOT_GUARD
+
+    root = str(row["root"])
+    identity = (root, row["registered_at"], row["workspace"], row["generation"],
+                "rag", row["inventory_completed_generation"])
+    # Watcher requests can advance while the completed inventory is publishing.
+    # Repair its invalidated refs without consuming the newer request or
+    # waiting for unrelated embedding batches to drain.
+    guard = (_SNAPSHOT_GUARD + " AND paused=0 AND status IN ('queued','running') AND retry_after<=?")
+    pending = "EXISTS (SELECT 1 FROM file_refs WHERE root=? AND needs_hash=1)"
+    with prep._db_lock, closing(prep._connect()) as con:
+        current = con.execute(
+            "SELECT " + pending + " FROM projects WHERE " + guard,
+            (root, *identity, services_module.time.time()),
+        ).fetchone()
+    if current is None:
+        return False
+    if not current[0]:
+        return None
+
+    def redirect(con: sqlite3.Connection) -> bool:
+        now = services_module.time.time()
+        return con.execute(
+            "UPDATE projects SET phase='hash',status='queued',updated_at=? WHERE "
+            + guard + " AND " + pending,
+            (now, *identity, now, root),
+        ).rowcount == 1
+
+    if not prep._write_retry(redirect, actor_priority=0):
+        return False
+    with prep._db_lock:
+        getattr(prep, "_rag_batch_successes", {}).pop(root, None)
+    prep._invalidate_status_cache()
+    prep._wake_all()
+    return True
+
+
 class PreprocessRAGMixin(PreprocessState):
     _rag_sync_audit_cursors: dict[str, str]
     _rag_audit_scopes: dict[str, tuple[str, float | None, str, str]]
@@ -211,6 +251,10 @@ class PreprocessRAGMixin(PreprocessState):
             with self._db_lock:
                 getattr(self, "_rag_batch_successes", {}).pop(root, None)
             return False
+        if row.get("registered_at") is not None and row.get("phase") == "rag":
+            redirected = redirect_pending_rag_hash(self, row)
+            if redirected is not None:
+                return redirected
         workspace = str(row["workspace"])
         from .rag import RAGStore
         from .rag_workspace_router import RAGWorkspaceRouter
@@ -326,6 +370,8 @@ class PreprocessRAGMixin(PreprocessState):
                     (root,),
                 ).fetchone()
             if pending_hash is not None:
+                if row.get("registered_at") is not None and row.get("phase") == "rag":
+                    return bool(redirect_pending_rag_hash(self, row))
                 with self._db_lock:
                     batch_limits.pop(root, None)
                     batch_successes.pop(root, None)

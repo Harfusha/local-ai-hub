@@ -20,6 +20,14 @@ Before writing lexical search results, the Hub checks the source again, includin
 
 While background work is suspended, a late watcher event confined to ignored directories such as `.serena` and `.local-ai-hub` does not request another scan. Moves into tracked paths and lost notifications still require reconciliation. Reattaching a watcher after an unobserved interval also triggers a check.
 
+When a source needs hashing during RAG processing, the scheduler can send
+the project back through hashing and code indexing before the remaining
+embedding batches finish. A CPU indexing slot may request this repair. It
+cannot run an embedding batch. A newer watcher request remains queued for
+a subsequent inventory. Pausing, replacing the project, or scheduling a retry
+before the transition prevents the old step from changing the phase.
+Check semantic coverage separately after the code graph updates.
+
 ### Optional Serena indexing
 
 Recovery checks the current code intelligence and Serena settings before

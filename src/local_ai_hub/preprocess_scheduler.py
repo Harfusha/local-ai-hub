@@ -387,7 +387,10 @@ class PreprocessSchedulerMixin(PreprocessState):
                      AND status IN ('queued','running')
                      AND phase IN ('inventory', 'hash', 'code_index', 'deterministic', 'lexical', 'rag', 'files', 'serena_optional', 'file_card_enrichment', 'modules', 'project', 'hot_queries', 'diagnostics')
                      AND (?=0 OR phase IN (""" + ",".join("?" for _ in cpu_phases) + """
-                          ) OR inventory_request_generation>inventory_completed_generation) """
+                          ) OR (inventory_request_generation>inventory_completed_generation
+                                AND (phase<>'rag' OR inventory_completed_generation=0))
+                            OR (phase='rag' AND EXISTS (
+                                SELECT 1 FROM file_refs f WHERE f.root=projects.root AND f.needs_hash=1))) """
                 + "ORDER BY " + order_sql + " LIMIT ?",
                 (now, int(cpu_index_only), *cpu_phases, *order_params, self._selection_candidate_limit()),
             ).fetchall()
@@ -1465,6 +1468,10 @@ class PreprocessSchedulerMixin(PreprocessState):
             if str(row.get("status")) == "running":
                 self._set_project(str(row["root"]), status="queued")
             return False
+        if phase == "rag" and getattr(getattr(self, "_cpu_index_step", None), "owner", None):
+            # A stale CPU selection must never fall through to embedding work.
+            from .preprocess_rag import redirect_pending_rag_hash
+            return bool(redirect_pending_rag_hash(self, row))
         # Claim the phase atomically with respect to pause and phase changes.
         # A pause after this point may let this one step reach its checkpoint.
         if not self._claim_project_step(root, phase):
