@@ -52,6 +52,27 @@ def test_evaluation_and_prompt_rendering_over_real_mcp_http(tmp_path, monkeypatc
         }))
         assert rendered["success"] is True, rendered
         assert rendered["rendered_prompt"] == "Hello Ada", rendered
+        assert rendered["variables_encountered"] == ["name"], rendered
+        assert rendered["variables_applied"] == ["name"], rendered
+        assert rendered["variables_unused"] == [], rendered
+        assert rendered["variables_unresolved"] == [], rendered
+        assert rendered["variable_usage_counts"] == {
+            "encountered": 1, "applied": 1, "unused": 0, "unresolved": 0,
+        }, rendered
+
+        _, usage = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
+            "action": "prompt_eval", "prompt": "{{name}} / {name} / {missing}",
+            "candidate_data": {"unused": "ignored", "name": "Ada {inserted}"},
+        }))
+        assert usage["success"] is True, usage
+        assert usage["rendered_prompt"] == "Ada {inserted} / Ada {inserted} / {missing}", usage
+        assert usage["variables_encountered"] == ["name", "missing"], usage
+        assert usage["variables_applied"] == ["name"], usage
+        assert usage["variables_unused"] == ["unused"], usage
+        assert usage["variables_unresolved"] == ["missing"], usage
+        assert usage["variable_usage_counts"] == {
+            "encountered": 2, "applied": 1, "unused": 1, "unresolved": 1,
+        }, usage
         for cohort, duration in (("hub_on", 8), ("hub_off", 12)):
             _, recorded = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
                 "action": "evaluation_record", "evaluation_task_id": "fixture-case",
@@ -86,3 +107,39 @@ def test_evaluation_and_prompt_rendering_over_real_mcp_http(tmp_path, monkeypatc
         server.server_close()
         if app is not None:
             app.close()
+
+
+def test_prompt_eval_reports_original_template_variable_usage_without_recursive_substitution():
+    from local_ai_hub.budget import estimate_tokens
+    from local_ai_hub.service_eval import prompt_eval
+
+    template = "{{name}} / {name} / {missing} / {zero} / {false} / { spaced }"
+    variables = {"unused": 1, "false": False, "name": "Ada {inserted}", "zero": 0, " spaced ": None}
+    result = prompt_eval(None, {"template": template, "variables": variables})
+    assert result["success"] is True
+    assert result["template"] == template
+    assert result["rendered_prompt"] == "Ada {inserted} / Ada {inserted} / {missing} / 0 / False / None"
+    assert result["token_estimate"] == estimate_tokens(result["rendered_prompt"])
+    assert result["variables_encountered"] == ["name", "missing", "zero", "false", " spaced "]
+    # Preserve the supplied key order for applied and unused variable lists.
+    assert result["variables_applied"] == ["false", "name", "zero", " spaced "]
+    assert result["variables_unused"] == ["unused"]
+    assert result["variables_unresolved"] == ["missing"]
+    assert result["variable_usage_counts"] == {"encountered": 5, "applied": 4, "unused": 1, "unresolved": 1}
+
+
+def test_prompt_eval_reports_empty_and_bounded_delivery_counts():
+    from local_ai_hub.service_eval import prompt_eval
+
+    result = prompt_eval(None, {"template": "No placeholders.", "variables": {"unused": ""}})
+    assert result["success"] is True and result["rendered_prompt"] == "No placeholders."
+    assert result["variables_encountered"] == result["variables_applied"] == result["variables_unresolved"] == []
+    assert result["variables_unused"] == ["unused"]
+    assert result["variable_usage_counts"] == {"encountered": 0, "applied": 0, "unused": 1, "unresolved": 0}
+
+    # HTTP service reports exact counts and lists even when a downstream
+    # compact MCP projection has a smaller list budget.
+    keys = [f"field_{i}" for i in range(60)]
+    result = prompt_eval(None, {"template": " ".join("{" + key + "}" for key in keys), "variables": {}})
+    assert result["variables_encountered"] == result["variables_unresolved"] == keys
+    assert result["variable_usage_counts"] == {"encountered": 60, "applied": 0, "unused": 0, "unresolved": 60}

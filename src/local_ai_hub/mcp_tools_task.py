@@ -810,7 +810,9 @@ def local_ai_task(
     if action == "prompt_eval":
         return services_module._compact(_post("/api/task/prompt_eval", {
             "template": prompt, "variables": candidate_data if candidate_data is not None else {},
-        }, timeout=services_module._timeout("state_control")), "delegate")
+        }, timeout=services_module._timeout("state_control")), "delegate",
+            extra_fields=[*(extra_fields or []), "variables_encountered", "variables_applied",
+                          "variables_unused", "variables_unresolved", "variable_usage_counts"])
     if action == "eval_drift":
         return services_module._compact(_post("/api/task/eval_drift", {
             "suite_name": task or "default",

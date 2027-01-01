@@ -398,12 +398,18 @@ def prompt_eval(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
     reject_retired_tenancy_fields(payload)
     template = str(payload.get("template", ""))
     variables = payload.get("variables", {}) if isinstance(payload.get("variables"), dict) else {}
+    encountered: dict[str, None] = {}
+
     def substitute(match: re.Match[str]) -> str:
         key = match.group(1) if match.group(1) is not None else match.group(2)
+        encountered[key] = None
         return str(variables[key]) if key in variables else match.group(0)
 
     # Substitute against the original template only. Values may contain placeholders.
     rendered = re.sub(r"\{\{([^{}]+)\}\}|\{([^{}]+)\}", substitute, template)
+    applied = [key for key in variables if key in encountered]
+    unused = [key for key in variables if key not in encountered]
+    unresolved = [key for key in encountered if key not in variables]
 
     token_est = estimate_tokens(rendered)
     return {
@@ -411,7 +417,16 @@ def prompt_eval(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
         "template": template,
         "rendered_prompt": rendered,
         "token_estimate": token_est,
-        "variables_applied": list(variables.keys()),
+        "variables_encountered": list(encountered),
+        "variables_applied": applied,
+        "variables_unused": unused,
+        # These are unmatched tokens from the existing substitution grammar,
+        # not a declaration that all such tokens are required parameters.
+        "variables_unresolved": unresolved,
+        "variable_usage_counts": {
+            "encountered": len(encountered), "applied": len(applied),
+            "unused": len(unused), "unresolved": len(unresolved),
+        },
     }
 
 
