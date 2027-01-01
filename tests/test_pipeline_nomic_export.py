@@ -189,6 +189,16 @@ def test_direct_human_retrieval_labels_export_without_teacher_claim(tmp_path):
     approved.write_text(json.dumps(manifest), encoding="utf-8")
     run = json.loads((output / "run-manifest.json").read_text(encoding="utf-8"))
     assert validate_nomic_training_approval(run, approved) == approved.resolve()
+    from tools.model_training.artifact_identity import sha256_file
+    from tools.model_training.training_preflight import preflight
+
+    run_path, dataset_path = output / "run-manifest.json", output / "triplets.jsonl"
+    before = {path: sha256_file(path) for path in (run_path, dataset_path, approved)}
+    result = preflight("nomic", run_path, before[run_path], approved=approved, dataset=dataset_path)
+    assert result["inputs"] == "validated"
+    assert result["split_counts"] == {"train": 1, "validation": 1, "holdout": 1}
+    assert result["training"] == "not_started"
+    assert before == {path: sha256_file(path) for path in before}
     with pytest.raises(ValueError, match="approved source manifest"):
         validate_nomic_training_approval(run, None)
     with pytest.raises(ValueError, match="dataset differs"):
