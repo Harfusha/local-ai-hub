@@ -37,6 +37,22 @@ in its development limits JSON. Selection reports `p50_decision_path_ms` and
 loading and Hub routing. Use the runtime benchmark for end-to-end admission
 and cold-load measurements.
 
+## Teacher language qualification
+
+New `operator-reviewed-local` training requires
+`teacher-training-policy-v2`. Supply `language_rules` for both `cs` and
+`en`, with explicit `min_groups`, `min_group_accuracy`,
+`min_answer_coverage`, `min_negative_groups` and
+`max_false_acceptance`. Decision policies require independently assessed
+negative groups in each language. Other tasks set `min_negative_groups` to
+zero. Choose thresholds from the task risk and representative holdout.
+
+Gold rows must carry independently reviewed `language` values. The evaluation
+reports `by_language_groups` alongside per-language row counts. Recompute
+the evaluation and obtain a new review bound to the v2 policy and evaluation
+digests before training. Historical v1 evaluations remain readable. Synthetic
+v1 acceptance cannot authorize real training or activation.
+
 ## Annotation group planning
 
 Run `python -m tools.model_training.annotation_plan --policy POLICY_JSON`.
