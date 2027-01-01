@@ -170,6 +170,28 @@ def test_tiered_runtime_forwards_managed_vision_attestation_to_model_owner(tmp_p
     assert smart.events == []
 
 
+def test_tiered_runtime_rejects_owner_change_during_managed_vision_attestation(tmp_path: Path):
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    model = "qwen3.5:9b-nvfp4-vision"
+    config = _config(tmp_path)
+    config["models"]["vision"] = model
+
+    class VisionRuntime(FakeRuntime):
+        def _managed_vision_identity(self, selected_model: str, *, require_explicit_load: bool = False):
+            self.events.append(("_managed_vision_identity", selected_model, require_explicit_load))
+            return (selected_model, "verified-generation")
+
+    fast = VisionRuntime()
+    smart = FakeRuntime()
+    tiered = TieredOllamaRuntime(config, fast_runtime=fast, smart_runtime=smart)
+    owners = iter((("fast", fast, smart), ("smart", smart, fast)))
+    tiered._runtime_for_model = lambda selected_model: next(owners)
+
+    assert tiered._managed_vision_identity(model, require_explicit_load=True) is None
+    assert fast.events == [("_managed_vision_identity", model, True)]
+
+
 def test_tiered_runtime_fails_closed_when_managed_vision_identity_is_missing_or_raises(tmp_path: Path):
     from local_ai_hub.tiered_ollama import TieredOllamaRuntime
 
