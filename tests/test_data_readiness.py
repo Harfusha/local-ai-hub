@@ -1,4 +1,8 @@
+import json
+from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 
 import pytest
@@ -193,3 +197,22 @@ def test_decision_preflight_checks_trainer_and_reports_closed_labels(tmp_path):
     assert sum(split["examples"] for split in result["splits"].values()) == 40
     assert sum(sum(split["labels"].values()) for split in result["splits"].values()) == 40
     assert "synthetic-fixture" not in str(result)
+
+
+@pytest.mark.parametrize("arguments", [("--teacher-backlog",), ("--decision-role", "context_budget")])
+def test_readiness_script_direct_entrypoint_resolves_role_imports(tmp_path, arguments):
+    database = tmp_path / "pipeline.sqlite3"
+    ModelPipelineStore(database)
+    root = Path(__file__).resolve().parents[1]
+    script = root / "tools" / "model_training" / "data_readiness.py"
+    result = subprocess.run(
+        [sys.executable, str(script), "--database", str(database), *arguments],
+        cwd=root, capture_output=True, text=True, timeout=15,
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    if arguments[0] == "--teacher-backlog":
+        assert payload["teacher_backlog"] == {"decision": 0, "embedding": 0, "preprocessing": 0}
+    else:
+        assert payload["decision_preflight"]["context_budget"]["reason"] == "no_approved_examples"

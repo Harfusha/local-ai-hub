@@ -60,7 +60,10 @@ def manifest_preflight(database: Path, roles: tuple[str, ...]) -> dict:
 def decision_preflight(database: Path, role: str) -> dict:
     """Check the actual role trainer contract and report only closed-label counts."""
     from local_ai_hub.laya_decisions import allowed_decision_options
-    from .train_decision_classical import _validated_rows
+    if __package__:
+        from .train_decision_classical import _validated_rows
+    else:
+        from train_decision_classical import _validated_rows
 
     legal = allowed_decision_options(role)
     store = _ReadOnlyPipeline(database)
@@ -135,7 +138,10 @@ def main() -> None:
         parser.error("--targets must contain a JSON object mapping task types to positive group counts")
     result = readiness(args.database, targets)
     if args.teacher_backlog:
-        from .teacher_backfill import teacher_backlog_counts
+        if __package__:
+            from .teacher_backfill import teacher_backlog_counts
+        else:
+            from teacher_backfill import teacher_backlog_counts
 
         result["teacher_backlog"] = teacher_backlog_counts(_ReadOnlyPipeline(args.database))
     if args.check_manifests:
