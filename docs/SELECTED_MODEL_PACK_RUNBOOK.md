@@ -289,11 +289,17 @@ journaled `stage_bundle_qualified_stock_recipe` HTTP action passes the
 matching plan to the existing stock staging owner, which recomputes and checks
 the plan before staging. Model members can come from shared CAS or exact local
 artifact paths, which the stock owner verifies against the pinned manifest.
-The adapter does not download, smoke, register, or activate. Other bundle roles
-remain unsupported until their stock-role mapping is explicitly defined; a
-CLI surface is still missing. The runtime closure stays in its separately
-pinned portable manifest. Keep package staging, qualification, smoke, and
-activation receipts distinct; do not add a second model manager.
+The adapter does not download, smoke, register, or activate. Other bundle
+roles remain unsupported until their stock-role mapping is explicitly defined.
+The CLI route is
+`tools/recipe_discovery.py --stage-bundle-qualified-stock-recipe REQUEST
+--state-dir STATE --config-path CONFIG --authorize-staging`. Its bounded JSON
+request supplies the manifest path and digest, preprocessing preset ID, exact
+plan digest, artifact-store/model/runtime roots, and optional exact artifact
+paths or selection policy. Missing artifact downloads require the separate
+`--authorize-artifact-downloads` flag. The runtime closure stays in its
+separately pinned portable manifest. Keep package staging, qualification,
+smoke, and activation receipts distinct; do not add a second model manager.
 
 Current Nomic local metadata lacks publisher/conversion provenance, and Qwen's
 draft has no source revision in the local pack; neither

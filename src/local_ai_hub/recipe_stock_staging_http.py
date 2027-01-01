@@ -156,23 +156,18 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
         if bundle_staging:
             from .model_release_bundle import current_hardware_fingerprint
             from .model_release_bundle_staging import load_local_model_release_bundle
-            from .model_release_bundle_stock_adapter import stage_bound_preprocessing_bundle
+            from .model_release_bundle_stock_adapter import (
+                current_preprocessing_bundle_route, stage_bound_preprocessing_bundle,
+            )
 
             bundle = load_local_model_release_bundle(
                 manifest_path=payload["bundle_manifest_path"],
                 manifest_sha256=payload["bundle_manifest_sha256"],
             )
-            preset = next((item for item in bundle.presets
-                           if item.preset_id == payload["bundle_preset_id"]), None)
             config = app.config
-            roles = config.get("preprocessing") if isinstance(config, dict) else None
-            llama = config.get("llama_cpp") if isinstance(config, dict) else None
-            routes = llama.get("models") if isinstance(llama, dict) else None
-            current_route = routes.get(preset.model) if preset is not None and isinstance(routes, dict) else None
-            if (preset is None or not isinstance(roles, dict)
-                    or roles.get("model") != preset.model or not isinstance(current_route, dict)
-                    or not isinstance(llama, dict) or llama.get("mode") != "on"):
-                return _hold("bundle_stock_current_route_unavailable", 409)
+            preset, current_route = current_preprocessing_bundle_route(
+                config, bundle, payload["bundle_preset_id"],
+            )
             # Complete transactional writes even if the client disconnects.
             dispatched = True
             result = stage_bound_preprocessing_bundle(

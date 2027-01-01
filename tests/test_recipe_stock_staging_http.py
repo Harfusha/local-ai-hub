@@ -75,8 +75,8 @@ def test_bundle_stage_route_uses_current_config_and_existing_stage_owner(tmp_pat
             return None
 
     app = SimpleNamespace(config=app_config, async_jobs=Jobs())
-    preset = SimpleNamespace(preset_id="preprocess-preset", model="model-1")
-    bundle = SimpleNamespace(presets=(preset,))
+    preset = SimpleNamespace(preset_id="preprocess-preset", model="model-1", role="preprocessing")
+    bundle = model_release_bundle.ModelReleaseBundle("c" * 64, "test-release", (), (), (preset,))
     mode = SimpleNamespace(degraded=False, mode="active")
     monkeypatch.setattr(http_server, "APP", app)
     monkeypatch.setattr(state_paths, "configured_state_dir", lambda config, create=False: tmp_path / "state")

@@ -154,6 +154,24 @@ def bind_bundle_preset_to_stock_plan(
     )
 
 
+def current_preprocessing_bundle_route(
+    config: Mapping[str, Any], bundle: ModelReleaseBundle, preset_id: str,
+) -> tuple[Any, Mapping[str, Any]]:
+    """Resolve an exact preprocessing route from the current Hub config snapshot."""
+    _fail(isinstance(config, Mapping) and isinstance(bundle, ModelReleaseBundle),
+          "bundle_stock_current_route_unavailable")
+    preset = next((item for item in bundle.presets if item.preset_id == preset_id), None)
+    roles = config.get("preprocessing")
+    llama = config.get("llama_cpp")
+    routes = llama.get("models") if isinstance(llama, Mapping) else None
+    route = routes.get(preset.model) if preset is not None and isinstance(routes, Mapping) else None
+    _fail(preset is not None and preset.role == "preprocessing"
+          and isinstance(roles, Mapping) and roles.get("model") == preset.model
+          and isinstance(llama, Mapping) and llama.get("mode") == "on"
+          and isinstance(route, Mapping), "bundle_stock_current_route_unavailable")
+    return preset, route
+
+
 def stage_bound_preprocessing_bundle(
     bundle: ModelReleaseBundle,
     *,

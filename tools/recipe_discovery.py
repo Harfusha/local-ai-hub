@@ -383,6 +383,56 @@ def _probe_staged_runtime(input_path: str) -> dict:
     return probe_staged_recipe_runtime(stage, probe_authorized=True)
 
 
+def _stage_bundle_qualified_stock_recipe(input_path: str, config_path: str, state_dir: str,
+                                          trusted_keys: list[str], *, staging_authorized: bool,
+                                          downloads_authorized: bool) -> dict:
+    if staging_authorized is not True:
+        raise ValueError("qualified_staging_authorization_required")
+    if not Path(config_path).is_absolute() or not Path(state_dir).is_absolute():
+        raise ValueError("--config-path and --state-dir must be absolute paths")
+    with Path(input_path).open("r", encoding="utf-8") as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("bundle_stock_staging_request_too_large")
+    request = json.loads(raw)
+    required = {
+        "bundle_manifest_path", "bundle_manifest_sha256", "bundle_preset_id", "expected_plan_sha256",
+        "artifact_store_root", "model_root", "runtime_root",
+    }
+    optional = {"artifact_paths", "selection_policy"}
+    if (type(request) is not dict or not required <= set(request) or set(request) - required - optional
+            or any(type(request.get(key)) is not str or not request[key] for key in required)
+            or ("artifact_paths" in request and type(request["artifact_paths"]) is not dict)
+            or ("selection_policy" in request and type(request["selection_policy"]) is not dict)):
+        raise ValueError("bundle_stock_staging_request_invalid")
+
+    from local_ai_hub.config import load_config
+    from local_ai_hub.model_release_bundle import current_hardware_fingerprint
+    from local_ai_hub.model_release_bundle_staging import load_local_model_release_bundle
+    from local_ai_hub.model_release_bundle_stock_adapter import (
+        current_preprocessing_bundle_route, stage_bound_preprocessing_bundle,
+    )
+
+    bundle = load_local_model_release_bundle(
+        manifest_path=request["bundle_manifest_path"],
+        manifest_sha256=request["bundle_manifest_sha256"],
+    )
+    config = load_config(config_path)
+    preset, current_route = current_preprocessing_bundle_route(
+        config, bundle, request["bundle_preset_id"],
+    )
+    return stage_bound_preprocessing_bundle(
+        bundle, preset_id=preset.preset_id,
+        hardware_fingerprint=current_hardware_fingerprint(config), current_route=current_route,
+        expected_plan_sha256=request["expected_plan_sha256"], state=Path(state_dir),
+        artifact_store_root=Path(request["artifact_store_root"]),
+        model_root=Path(request["model_root"]), runtime_root=Path(request["runtime_root"]),
+        staging_authorized=True, downloads_authorized=downloads_authorized,
+        artifact_paths=request.get("artifact_paths"), trusted_public_keys=tuple(trusted_keys),
+        selection_policy=request.get("selection_policy"),
+    )
+
+
 def _preview_nomic_config(input_path: str, config_path: str, state_dir: str, trusted_keys: list[str]) -> dict:
     from local_ai_hub.recipe_stock_activation_evidence import preview_owned_nomic_cpu_config
 
@@ -465,6 +515,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="review three recorded Nomic observations without publishing or activating")
     mode.add_argument("--stage-qualified-install", metavar="JSON",
                       help="stage a signed local recipe without smoke or activation")
+    mode.add_argument("--stage-bundle-qualified-stock-recipe", metavar="JSON",
+                      help="stage a locally qualified stock recipe bound to a release bundle; never activates")
     mode.add_argument("--stage-model-release-bundle", metavar="JSON",
                       help="stage a pinned model release bundle into the canonical CAS without qualification or activation")
     mode.add_argument("--preprocessing-settings", metavar="JSON",
@@ -500,7 +552,7 @@ def main(argv: list[str] | None = None) -> int:
         args.review_nomic is not None, args.plan_qualified_install is not None, args.plan_experiments is not None,
         args.preprocessing_settings is not None, args.vision_settings is not None,
         args.nomic_settings is not None, args.stage_qualified_install is not None,
-        args.stage_model_release_bundle is not None,
+        args.stage_model_release_bundle is not None, args.stage_bundle_qualified_stock_recipe is not None,
     )):
         parser.error("--probe-request is only valid for discovery planning")
     try:
@@ -541,6 +593,16 @@ def main(argv: list[str] | None = None) -> int:
                 from stage_model_release_bundle import stage_request
             result = stage_request(
                 Path(args.stage_model_release_bundle), staging_authorized=args.authorize_staging,
+            )
+        elif args.stage_bundle_qualified_stock_recipe is not None:
+            if not args.state_dir or not args.config_path:
+                parser.error("--state-dir and --config-path are required with --stage-bundle-qualified-stock-recipe")
+            if not args.authorize_staging:
+                parser.error("--authorize-staging is required with --stage-bundle-qualified-stock-recipe")
+            result = _stage_bundle_qualified_stock_recipe(
+                args.stage_bundle_qualified_stock_recipe, args.config_path, args.state_dir,
+                args.trusted_public_key, staging_authorized=args.authorize_staging,
+                downloads_authorized=args.authorize_artifact_downloads,
             )
         elif args.stage_qualified_install is not None:
             if not args.state_dir:

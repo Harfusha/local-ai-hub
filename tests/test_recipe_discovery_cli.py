@@ -107,6 +107,73 @@ def _publish_one_version(state_dir: Path) -> dict:
     )
 
 
+def test_bundle_qualified_stock_cli_requires_staging_authorization(tmp_path: Path):
+    request = tmp_path / "request.json"
+    request.write_text("{}", encoding="utf-8")
+    result = _run(
+        "--stage-bundle-qualified-stock-recipe", str(request),
+        "--state-dir", str(tmp_path), "--config-path", str(tmp_path / "config.toml"),
+    )
+
+    assert result.returncode != 0
+    assert "--authorize-staging is required" in result.stderr
+    help_result = _run("--help")
+    assert "--stage-bundle-qualified-stock-recipe" in help_result.stdout
+
+
+def test_bundle_qualified_stock_cli_binds_route_and_dispatches_existing_stage_owner(tmp_path: Path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("recipe_discovery_cli_bundle_test", _CLI)
+    assert spec and spec.loader
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    from types import SimpleNamespace
+    from local_ai_hub import (
+        config, model_release_bundle, model_release_bundle_staging, model_release_bundle_stock_adapter,
+    )
+
+    bundle = object()
+    config_snapshot = {"preprocessing": {"model": "model-1"}}
+    preset = SimpleNamespace(preset_id="preset-1")
+    route = {"model_filename": "model.gguf"}
+    calls = {}
+    monkeypatch.setattr(config, "load_config", lambda path: config_snapshot)
+    monkeypatch.setattr(model_release_bundle, "current_hardware_fingerprint", lambda current: "a" * 64)
+    monkeypatch.setattr(model_release_bundle_staging, "load_local_model_release_bundle",
+                        lambda **kwargs: bundle)
+    monkeypatch.setattr(model_release_bundle_stock_adapter, "current_preprocessing_bundle_route",
+                        lambda current, loaded, preset_id: (preset, route))
+
+    def stage(loaded, **kwargs):
+        calls.update(bundle=loaded, **kwargs)
+        return {"activation_allowed": False}
+
+    monkeypatch.setattr(model_release_bundle_stock_adapter, "stage_bound_preprocessing_bundle", stage)
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "bundle_manifest_path": str(tmp_path / "bundle.json"),
+        "bundle_manifest_sha256": "b" * 64,
+        "bundle_preset_id": "preset-1",
+        "expected_plan_sha256": "c" * 64,
+        "artifact_store_root": str(tmp_path / "store"),
+        "model_root": str(tmp_path / "models"),
+        "runtime_root": str(tmp_path / "runtime"),
+    }), encoding="utf-8")
+
+    result = cli._stage_bundle_qualified_stock_recipe(
+        str(request), str(tmp_path / "config.toml"), str(tmp_path), [],
+        staging_authorized=True, downloads_authorized=False,
+    )
+
+    assert result == {"activation_allowed": False}
+    assert calls["bundle"] is bundle
+    assert calls["preset_id"] == "preset-1"
+    assert calls["hardware_fingerprint"] == "a" * 64
+    assert calls["current_route"] is route
+    assert calls["expected_plan_sha256"] == "c" * 64
+    assert calls["staging_authorized"] is True
+    assert calls["downloads_authorized"] is False
+
+
 def test_cli_keeps_json_stdin_discovery_behavior():
     request = {
         "hardware": {"capabilities": {}, "available_resources": {"ram_gib": 4}},
