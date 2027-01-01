@@ -255,6 +255,37 @@ def _declares(values: Any, requested: FeatureSetting) -> bool:
                     and value.value == requested.value for value in values))
 
 
+def option_compatibility_reason(candidate: Mapping[str, Any], parameters: Mapping[str, Any], role: str) -> str | None:
+    """Reject structurally incompatible proposals. A pass never proves native support."""
+    backend = candidate.get("backend_id")
+    backend = backend.casefold() if isinstance(backend, str) else ""
+    recipe = candidate.get("recipe")
+    recipe = recipe if isinstance(recipe, Mapping) else {}
+    generation = role in {"text", "fast_code", "preprocessing", "vision"}
+    keys = set(parameters)
+    if keys & {"cache_type_k", "cache_type_v", "spec_type", "spec_draft_n_max"} and not generation:
+        return "model_role_incompatible"
+    if keys & {"spec_type", "spec_draft_n_max"}:
+        if role not in {"text", "fast_code", "preprocessing"}:
+            return "model_role_incompatible"
+        spec = parameters.get("spec_type", recipe.get("spec_type"))
+        if spec != "none" and (type(spec) is not str or spec not in {"draft-mtp", "draft-dflash", "draft-dflash2"}
+                               or not _digest(recipe.get("spec_draft_model_sha256"))):
+            return "speculation_pair_not_declared"
+    if keys & {"moe_cache_mib", "moe_ram_cache_mib", "moe_prefetch"}:
+        architecture = candidate.get("architecture")
+        if type(architecture) is not str or architecture not in {"moe", "hybrid-moe"}:
+            return "model_architecture_unreported" if architecture is None else "model_architecture_incompatible"
+        if not (backend.endswith(":cuda") or backend == Backend.LLAMA_CUDA.value):
+            return "backend_feature_incompatible"
+    if keys & {Feature.NPU_COMPILER_DQ.value, Feature.NPU_PLUGIN_DQ.value}:
+        if not ("openvino" in backend and backend.endswith("npu")):
+            return "backend_feature_incompatible"
+    if "precision" in keys:
+        return "feature_mapping_not_declared"
+    return None
+
+
 def recommend_feature(
     current: ExecutionScope, model: ModelFeatureEvidence, observed: BackendFeatureEvidence,
     baseline: Mapping[Feature, FeatureValue], request: FeatureSetting,

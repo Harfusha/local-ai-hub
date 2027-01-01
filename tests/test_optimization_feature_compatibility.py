@@ -11,6 +11,21 @@ from local_ai_hub.preprocessing_speculative_presets import (
 )
 
 
+def test_option_compatibility_requires_applicable_role_architecture_and_backend():
+    from local_ai_hub.optimization_feature_compatibility import option_compatibility_reason
+
+    candidate = {"backend_id": "llama_cpp:build:cuda", "architecture": "hybrid-moe",
+                 "recipe": {"spec_type": "draft-dflash2", "spec_draft_model_sha256": "a" * 64}}
+    assert option_compatibility_reason(candidate, {"moe_cache_mib": 1024}, "preprocessing") is None
+    assert option_compatibility_reason(candidate, {"cache_type_k": "q8_0"}, "embedding") == "model_role_incompatible"
+    assert option_compatibility_reason(candidate, {"spec_type": "draft-dflash2"}, "preprocessing") is None
+    assert option_compatibility_reason(candidate, {"spec_type": "draft-dflash2"}, "vision") == "model_role_incompatible"
+    assert option_compatibility_reason({**candidate, "recipe": {}}, {"spec_type": "draft-mtp"}, "text") == "speculation_pair_not_declared"
+    assert option_compatibility_reason({**candidate, "architecture": None}, {"moe_prefetch": True}, "text") == "model_architecture_unreported"
+    assert option_compatibility_reason({**candidate, "architecture": "dense"}, {"moe_prefetch": True}, "text") == "model_architecture_incompatible"
+    assert option_compatibility_reason({**candidate, "backend_id": "llama_cpp:build:cpu"}, {"moe_prefetch": True}, "text") == "backend_feature_incompatible"
+
+
 def setting(feature, value):
     return FeatureSetting(feature, value)
 

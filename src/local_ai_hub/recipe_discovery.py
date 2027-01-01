@@ -8,6 +8,7 @@ import json
 import math
 from typing import Any
 
+from .optimization_feature_compatibility import option_compatibility_reason
 from .recipe_candidate_store import RecipeCandidateStoreError, canonical_experiment_identity
 from .recipe_metrics import (
     METRIC_DIRECTIONS, OPTIONAL_METRICS, PRIORITY_METRICS, dominates, metric_number, priority_metric_value,
@@ -813,6 +814,8 @@ def build_recipe_discovery_plan(
                 continue
             option_requires = _requirements(option.get("requires"))
             parameters = option["parameters"]
+            if option_compatibility_reason(candidate, parameters, role):
+                continue
             option_backends = [*option_requires, *(parameters.get(key) for key in
                                 ("backend", "backend_id", "device", "accelerator", "runtime"))]
             if any(type(value) is str and "vulkan" in value.casefold() for value in option_backends):
@@ -1063,7 +1066,7 @@ def build_recipe_discovery_plan(
         },
     }
     result["fallback_guidance"] = (
-        _unmatched_guidance(hardware, candidates, rejected, result["benchmark"]) if chosen is None else None
+        _unmatched_guidance(hardware, candidates, rejected, result["benchmark"], role) if chosen is None else None
     )
     if portable_candidates:
         versions = {item["id"]: item["qualification_evidence"] for item in portable_candidates}
@@ -1078,7 +1081,7 @@ def build_recipe_discovery_plan(
     return result
 
 
-def _unmatched_guidance(hardware, candidates, rejected, benchmark):
+def _unmatched_guidance(hardware, candidates, rejected, benchmark, role):
     """Explain unqualified candidates without turning declarations into runtime proof."""
     raw = hardware.get("capabilities")
     statuses = {
@@ -1107,6 +1110,8 @@ def _unmatched_guidance(hardware, candidates, rejected, benchmark):
                     continue
                 params = option.get("parameters")
                 if not isinstance(params, Mapping) or not params or not all(key in supported for key in params):
+                    continue
+                if option_compatibility_reason(candidate, params, role):
                     continue
                 prerequisites = _requirements(option.get("requires"))
                 backends = [*prerequisites, *(params.get(key) for key in

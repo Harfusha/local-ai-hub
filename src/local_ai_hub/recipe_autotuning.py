@@ -5,6 +5,7 @@ import math
 from statistics import median
 from typing import Any
 
+from .optimization_feature_compatibility import option_compatibility_reason
 from .recipe_candidate_store import RecipeCandidateStore, _resolve_experiment_role, canonical_experiment_identity
 from .recipe_metrics import PRIORITY_METRICS, aggregate_optional, dominates, priority_metric_value
 
@@ -252,6 +253,10 @@ def plan_recipe_tuning(
                                      "capabilities": missing})
             continue
         overrides = option["parameters"]
+        reason = option_compatibility_reason(candidate, overrides, _resolve_experiment_role(candidate, baseline))
+        if reason:
+            excluded_options.append({"option_id": option.get("id"), "reason": reason})
+            continue
         if not overrides or not set(overrides) <= supported or not valid(overrides):
             continue
         spec = spec_for(overrides)

@@ -119,6 +119,31 @@ def plan(store, candidate, spec, **kwargs):
         "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1, **kwargs})
 
 
+def test_discovery_and_tuning_exclude_role_incompatible_options(tmp_path):
+    from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+
+    candidate, spec = inputs("embedding")
+    candidate.update(model_id="model", backend_id="llama_cpp:build:cpu")
+    candidate["recipe"]["cache_type_k"] = "f16"
+    candidate["runtime_supported_parameters"].append("cache_type_k")
+    candidate["experiment_options"] = [{"id": "kv", "parameters": {"cache_type_k": "q8_0"}},
+                                       {"id": "threads", "parameters": {"threads": 2}}]
+    from local_ai_hub.recipe_metrics import evaluate_retrieval_rankings
+    dataset = {"corpus_sha256": "d" * 64, "queries": [
+        {"id": "q", "query": "example", "judgments": {"a": True, "b": False}},
+    ]}
+    quality = evaluate_retrieval_rankings(dataset, {"q": ["a"]}, metric="recall_at_k", k=1)
+    spec["workload"]["data_sha256"] = quality["dataset_sha256"]
+    spec["methodology"].update(retrieval_quality_metric="recall_at_k", retrieval_k=1, retrieval_query_count=1)
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100, quality=quality["score"], retrieval_quality=quality)
+    tuning = plan(store, candidate, spec)
+    assert [row["scheduler_input"]["spec"]["config"] for row in tuning["proposals"]] == [{"threads": 2}]
+    assert tuning["excluded_options"] == [{"option_id": "kv", "reason": "model_role_incompatible"}]
+    discovery = build_recipe_discovery_plan(hardware={"capabilities": {}}, candidates=[candidate], role="embedding")
+    assert [row["option_id"] for row in discovery["fallback_guidance"]["candidates"][0]["optimization_options"]] == ["threads"]
+
+
 def test_tuning_requires_positive_capability_evidence_for_options(tmp_path):
     candidate, spec = inputs()
     candidate["experiment_options"] = [
