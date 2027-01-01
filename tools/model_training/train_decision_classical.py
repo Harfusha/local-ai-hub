@@ -339,13 +339,15 @@ def _dev_thresholds(rows: list[dict[str, Any]], bias: Mapping[str, float],
 
 
 def _metrics(rows: list[dict[str, Any]], bias: Mapping[str, float], weights: Mapping[str, Mapping[str, float]],
-             options: list[str], temperature: float, minimum: float, margin_floor: float) -> dict[str, Any]:
+             options: list[str], temperature: float, minimum: float, margin_floor: float,
+             *, abstain_empty: bool = False) -> dict[str, Any]:
     confusion = {actual: {predicted: 0 for predicted in [*options, "ABSTAIN"]} for actual in [*options, "ABSTAIN"]}
     accepted = correct = false_acceptance = 0
     for row in rows:
         probs = _predict(row["features"], bias, weights, _legal_options(row, options), temperature)
         ranked = sorted(((value, option) for option, value in probs.items()), reverse=True)
-        prediction = ranked[0][1] if ranked[0][0] >= minimum and ranked[0][0] - ranked[1][0] >= margin_floor else "ABSTAIN"
+        prediction = ranked[0][1] if (not (abstain_empty and not row["features"])
+            and ranked[0][0] >= minimum and ranked[0][0] - ranked[1][0] >= margin_floor) else "ABSTAIN"
         actual = row["label"] if row["label"] is not None else "ABSTAIN"
         confusion[actual][prediction] += 1
         if prediction != "ABSTAIN":
@@ -364,6 +366,8 @@ def _metrics(rows: list[dict[str, Any]], bias: Mapping[str, float], weights: Map
         "abstention_examples": abstention_examples,
         "false_acceptance": false_acceptance,
         "false_acceptance_rate": false_acceptance / abstention_examples if abstention_examples else None,
+        "false_accepts": accepted - correct,
+        "false_accept_rate": (accepted - correct) / len(rows),
         "selective_error_rate": (accepted - correct) / accepted if accepted else None,
         "accuracy_all": correct / len(rows),
         "selective_accuracy": correct / accepted if accepted else 0.0,
@@ -373,12 +377,14 @@ def _metrics(rows: list[dict[str, Any]], bias: Mapping[str, float], weights: Map
 
 def _calibration_metrics(rows: list[dict[str, Any]], bias: Mapping[str, float],
                          weights: Mapping[str, Mapping[str, float]], options: list[str],
-                         temperature: float) -> dict[str, Any]:
-    """Report top-label reliability before abstention on the untouched test split."""
+                         temperature: float, *, abstain_empty: bool = False) -> dict[str, Any]:
+    """Report top-label reliability before confidence abstention on the untouched test split."""
     bins = [{"count": 0, "confidence_sum": 0.0, "correct": 0} for _ in range(10)]
     brier_sum = 0.0
     labelled = 0
     for row in rows:
+        if abstain_empty and not row["features"]:
+            continue
         probabilities = _predict(row["features"], bias, weights, _legal_options(row, options), temperature)
         predicted = max(probabilities, key=lambda option: (probabilities[option], option))
         confidence = probabilities[predicted]
@@ -395,9 +401,11 @@ def _calibration_metrics(rows: list[dict[str, Any]], bias: Mapping[str, float],
          "accuracy": bucket["correct"] / bucket["count"] if bucket["count"] else None}
         for bucket in bins
     ]
+    scored = sum(bucket["count"] for bucket in reliability)
     error = sum(bucket["count"] * abs(bucket["mean_confidence"] - bucket["accuracy"])
-                for bucket in reliability if bucket["count"]) / max(1, len(rows))
-    return {"count": len(rows), "bins": reliability, "top_label_ece": error,
+                for bucket in reliability if bucket["count"]) / scored if scored else None
+    return {"count": len(rows), "scored_count": scored, "unscored_count": len(rows) - scored,
+            "bins": reliability, "top_label_ece": error,
             "brier_labelled_count": labelled,
             "multiclass_brier": brier_sum / labelled if labelled else None,
             "abstention_policy": "abstention_is_incorrect_for_top_label"}

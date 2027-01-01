@@ -263,6 +263,7 @@ def test_trains_matching_runtime_artifact_and_reports_only_final_test_metrics():
     assert set(report["test"]) == {
         "count", "coverage", "accuracy_all", "selective_accuracy", "macro_f1", "confusion",
         "abstention_examples", "false_acceptance", "false_acceptance_rate", "selective_error_rate",
+        "false_accepts", "false_accept_rate",
     }
 
 
