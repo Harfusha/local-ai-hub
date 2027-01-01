@@ -870,6 +870,28 @@ class ServiceRepositoryMixin:
                     "candidate_only": True, "production_authorized": False,
                     "operation_not_started": True, "terminal": True, "retryable": False}
 
+        from .nomic_candidate_execution import _ShadowBinding
+
+        registered = self.config
+        binding = None
+        try:
+            if "nomic_shadow" in registered:
+                binding = _ShadowBinding(owner)
+                target = binding.snapshot["nomic_shadow"]
+                if target["device"] != expected_device:
+                    raise ValueError("Wrong Nomic evaluation device")
+            else:
+                # A registered Nomic CPU owner already has its own declaration.
+                # A BGE registration must never inherit a hard-coded research path.
+                if registered.get("models", {}).get("embedding") == "Harfusha/local-ai-hub-bge-small-en-v1-5-code":
+                    raise ValueError("BGE requires an explicit Nomic evaluation target")
+                target = registered.get("nomic_cpu_retrieval", {}) if expected_device == "cpu" else {}
+            model_dir, url = target.get("model_dir", ""), target.get("url", "")
+        except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+            return {"success": False, "error_code": "nomic_holdout_target_invalid",
+                    "candidate_only": True, "production_authorized": False, "activation_allowed": False,
+                    "operation_not_started": True, "terminal": True, "retryable": False}
+
         requests, identities = [], {}
         for role, records, id_key in (
                 ("document", dataset["documents"], "document_id"),
@@ -901,10 +923,15 @@ class ServiceRepositoryMixin:
                 nonlocal linked
                 linked = _LinkedCancelEvent(threading.Event(), lambda: (
                     shutdown.is_set() or getattr(self, "embeddings", None) is not owner
-                    or owner.config is not self.config
+                    or owner.config is not registered or self.config is not registered
+                    or (binding is not None and not binding.current())
+                    or (binding is None and "nomic_shadow" in registered)
                     or (cancel_event is not None and cancel_event.is_set())
                     or (inherited is not None and inherited.is_set())
                     or (job_stop is not None and job_stop())))
+                if linked.is_set():
+                    return {"success": False, "error_code": "nomic_holdout_candidate_cancelled",
+                            "operation_not_started": True, "cancelled": True, "terminal": True, "retryable": False}
                 if expected_device == "cpu":
                     from .nomic_candidate_execution import run_nomic_cpu_heldout_candidate
                     runner = run_nomic_cpu_heldout_candidate
@@ -917,8 +944,7 @@ class ServiceRepositoryMixin:
                     "dataset_sha256": dataset_sha256, "requests": requests, "run_id": run_id,
                     "valid_until": valid_until, "priority": priority,
                     "wait_timeout_seconds": wait_timeout, "cancel_event": linked,
-                    "measurement_model_dir": r"C:\AI\models\research\moe-20261222",
-                    "measurement_url": "http://127.0.0.1:12675",
+                    "measurement_model_dir": model_dir, "measurement_url": url,
                 }
                 if expected_device == "cuda:0":
                     runner_kwargs["device"] = "cuda:0"
@@ -992,6 +1018,8 @@ class ServiceRepositoryMixin:
                     raise ValueError("CPU held-out terminal receipt invalid")
                 parsed_runtime = parse_nomic_cpu_runtime_receipt(
                     runtime_receipt, expected_host_fingerprint=runtime_identity)
+                if binding is not None and parsed_runtime.cpu_capabilities_sha256 != target["cpu_capabilities_sha256"]:
+                    raise ValueError("CPU held-out capability differs from selected target")
                 if (parsed_runtime.runtime_fingerprint != terminal.get("runtime_fingerprint")
                         or parsed_runtime.runtime_manifest_sha256 != terminal.get("runtime_manifest_sha256")
                         or parsed_runtime.runtime_manifest_sha256 != approved_runtime_manifest_sha256
@@ -1061,6 +1089,8 @@ class ServiceRepositoryMixin:
             if producer_hashes() != producer or not matches_startup_source():
                 raise ValueError("Measurement source changed")
             owner_hash, runtime = measured["owner_identity_sha256"], measured["runtime_fingerprint"]
+            if binding is not None and runtime != target["runtime_fingerprint"]:
+                raise ValueError("Held-out runtime differs from selected target")
             cleanup_receipt_id = (metadata["owner_receipt"]["cleanup_receipt_id"]
                                   if expected_device == "cpu" else None)
             public_requests = [{

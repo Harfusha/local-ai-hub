@@ -299,6 +299,17 @@ def run_nomic_cpu_heldout_candidate(
     except (AttributeError, TypeError, ValueError, UnicodeError, OverflowError, RuntimeError):
         return _rejection("nomic_cpu_heldout_manifest_invalid")
 
+    binding = None
+    try:
+        if "nomic_shadow" in getattr(embedder, "config", {}):
+            binding = _ShadowBinding(embedder)
+            target = binding.snapshot["nomic_shadow"]
+            if (target["device"] != "cpu" or target["model_dir"] != measurement_model_dir
+                    or target["url"] != measurement_url or not binding.idle()):
+                return _rejection("nomic_holdout_target_invalid")
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+        return _rejection("nomic_holdout_target_invalid")
+
     first = normalized_requests[0]
     workload = {
         "run_id": run_id, "dataset_sha256": dataset_sha256,
@@ -312,7 +323,7 @@ def run_nomic_cpu_heldout_candidate(
         expected_backend="llama_cpp", expected_device="cpu", query=first["role"] == "query",
         priority=priority, wait_timeout_seconds=wait_timeout_seconds, cancel_event=cancel_event,
         language=first["language"], runtime_candidate_only=True,
-        cpu_heldout_workload=workload)
+        cpu_heldout_workload=workload, shadow_binding=binding)
     if result.get("success") is not True:
         return result
     terminal = result.get("cpu_terminal_receipt")
@@ -366,12 +377,18 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
     Re-resolve the current qualified route before admission and after terminal
     cleanup. Ordinary vectors are issued only for a positively bound route.
     """
-    if shadow_binding is not None and (
-            shadow_index_callback is None or not runtime_candidate_only or texts or query
-            or measurement_target is not None or measurement_workload is not None
-            or shadow_binding.owner is not embedder or not shadow_binding.current()
-            or shadow_binding.config["models"]["embedding_device"] != expected_device):
-        return _rejection("nomic_shadow_owner_configuration_invalid")
+    if shadow_binding is not None:
+        # Only the explicit staging callback or validated CPU holdout can
+        # borrow an unloaded BGE registration. Ordinary queries never can.
+        staging = shadow_index_callback is not None and not texts and not query and cpu_heldout_workload is None
+        cpu_evaluation = (expected_device == "cpu" and cpu_heldout_workload is not None
+                          and shadow_index_callback is None)
+        if (not (staging or cpu_evaluation) or not runtime_candidate_only
+                or retrieval_route is not None or document_splitter is not None
+                or measurement_target is not None or measurement_workload is not None
+                or shadow_binding.owner is not embedder or not shadow_binding.current()
+                or shadow_binding.config["models"]["embedding_device"] != expected_device):
+            return _rejection("nomic_shadow_owner_configuration_invalid")
     if expected_device == "cpu":
         return _run_owned_nomic_cpu(embedder, texts, expected_model_digest=expected_model_digest,
                                     expected_backend=expected_backend, query=query, priority=priority,
@@ -901,7 +918,8 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
             or type(wait_timeout_seconds) not in (int, float)
             or not 0 < wait_timeout_seconds <= (
                 _SHADOW_TIMEOUT_SECONDS if shadow_candidate else 600 if cpu_heldout_workload is not None else 30)
-            or (shadow_binding is not None and (not shadow_candidate or not shadow_binding.idle()))
+            or (shadow_binding is not None and (
+                (not shadow_candidate and cpu_heldout_workload is None) or not shadow_binding.idle()))
             or (shadow_binding is None and (embedder.model_name != NOMIC_V2_MOE_MODEL
                                            or embedder.backend != "llama_cpp" or embedder.device != "cpu"))):
         return _rejection("nomic_cpu_candidate_invalid_or_unqualified")
@@ -932,7 +950,9 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                 or type(cpu_heldout_workload.get("requests")) is not list
                 or not cpu_heldout_workload["requests"]
                 or type(cpu_heldout_workload["requests"][0]) is not dict
-                or cpu_heldout_workload["requests"][0].get("text") != (texts[0] if texts else None)):
+                or len(texts) != 1 or cpu_heldout_workload["requests"][0].get("text") != texts[0]
+                or cpu_heldout_workload["requests"][0].get("role") != ("query" if query else "document")
+                or cpu_heldout_workload["requests"][0].get("language") != language):
             return _rejection("nomic_cpu_heldout_runtime_identity_unavailable")
         settings = config["llama_cpp"]
         preset = managed_nomic_preset(NOMIC_V2_MOE_MODEL, settings["models"][NOMIC_V2_MOE_MODEL], settings)
@@ -1124,7 +1144,10 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                     runtime_receipt = owner.cpu_runtime_receipt
                     if runtime_receipt is None or not lease.lost.is_set():
                         raise NomicOwnerError("Nomic CPU held-out cleanup receipt unavailable")
-                    if (runtime_receipt.get("cpu_capabilities_sha256") != runtime.get("cpu_capabilities_sha256")
+                    if (stop(released=True) or not nomic_cpu_runtime_files_current(runtime)
+                            or runtime_receipt.get("capacity_lease_receipt_id") != lease.lease_id
+                            or runtime_receipt.get("process_generation") != lease.generation
+                            or runtime_receipt.get("cpu_capabilities_sha256") != runtime.get("cpu_capabilities_sha256")
                             or runtime_receipt.get("runtime_manifest_sha256") != runtime.get("runtime_manifest_sha256")
                             or runtime_receipt.get("runtime_roster_sha256") != runtime.get("runtime_roster_sha256")
                             or runtime_receipt.get("runtime_fingerprint") != runtime.get("runtime_fingerprint")
@@ -1182,7 +1205,7 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
             result = _rejection("nomic_cpu_heldout_measurement_unavailable", unknown=True)
         else:
             result = error.result()
-    except (NomicOwnerError, OSError, RuntimeError, TypeError, ValueError, OverflowError):
+    except (NomicOwnerError, OSError, RuntimeError, TypeError, ValueError, OverflowError, KeyError, AttributeError):
         if cpu_heldout_workload is not None:
             cleanup_confirmed = (owner is None or (lease.lost.is_set()
                                   and owner._job_closed and owner._marker_cleaned))

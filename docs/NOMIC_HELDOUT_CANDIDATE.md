@@ -26,13 +26,25 @@ qualification. Synthetic reports cannot authorize activation.
 
 `POST /api/models/manage` accepts `evaluate_nomic_holdout_candidate` as a
 local, operator-only measurement action. It uses the registered embedding
-owner through the internal candidate hook. For CUDA measurement, the
-registered incumbent must be `Harfusha/local-ai-hub-bge-small-en-v1-5-code`
-with backend `auto` or `sentence-transformers` and device `auto`, `cuda` or
-`cuda:0`. It must be unloaded with no snapshot pin or in-flight work. The
-measurement uses a private Nomic Q5 configuration under the same owner locks
-and GPU reservation. BGE never supplies candidate vectors. CPU measurement
-uses its own registered CPU route and installed runtime manifest.
+owner through the internal candidate hook. With BGE registered, select the
+same [private Nomic target](#preparing-a-separate-nomic-candidate-index)
+for both held-out evaluation and index preparation. The operator must
+enable `[nomic_shadow]` and request its exact device. The service takes the
+model directory and dedicated loopback URL from that profile. Missing,
+disabled or mismatched profiles block dispatch. A profile change during
+evaluation invalidates the run. The separate synthetic CUDA diagnostic
+keeps its existing settings.
+
+The BGE owner must be `Harfusha/local-ai-hub-bge-small-en-v1-5-code`,
+unloaded with no snapshot pin or in-flight work. CUDA measurement requires
+backend `auto` or `sentence-transformers` and device `auto`, `cuda` or
+`cuda:0`. It uses the owner's existing locks and exclusive GPU reservation.
+A CPU profile can use an idle OpenVINO NPU registration. CPU inference
+requires a scheduler lease and the installed CPU manifest. The service checks
+the declared runtime and CPU capabilities, and the runner checks the lease
+ID, generation and runtime files again after release. BGE supplies no
+candidate vectors. An already registered Nomic CPU owner can still use its
+own retrieval declaration without a staging profile.
 
 The request uses the existing desktop, loopback, durable request ID, and
 cancel-on-disconnect headers. Its JSON body has exactly these fields:
