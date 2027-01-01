@@ -471,7 +471,7 @@ python tools/rollback_snapshot.py create --output "D:\HubBackups\pre-upgrade-202
   --service-stopped
 ```
 
-The command copies every selected root, writes a manifest, and verifies its SHA-256 digests. Keep the snapshot directory outside the source roots. Do not start the upgraded service until the snapshot command reports success.
+The command records the SHA-256 digest of each source before copying begins. After the last copy, it checks every payload and source against those original digests before publishing the manifest. Keep all writers stopped throughout the operation. These checks detect incomplete copies and changes visible at verification time. They cannot provide an atomic snapshot of running services. Keep the snapshot directory outside the source roots. Do not start the upgraded service until the snapshot command reports success.
 
 If the upgraded service fails or reports an incompatible database schema, stop it and preserve its current state directory for investigation. Restore the previous installation, matching Hub configuration, matching state directory, and matching agent MCP config files from the same backup set. Reconcile the existing single user-service registration with the matching restored release before restarting it; never add a second registration for another agent, chat, or worktree. Do not run older code against state written by a newer release. Keep the backup until doctor checks and task/evidence lookups pass on the restored release.
 

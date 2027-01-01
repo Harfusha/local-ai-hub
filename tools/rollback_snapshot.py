@@ -104,7 +104,7 @@ def _validate_roots(roots: dict[str, Path], *, allow_missing: bool = False) -> l
     return validated
 
 
-def _digest(path: Path, kind: str) -> str:
+def _digest(path: Path, kind: str, *, role: str = "payload") -> str:
     digest = hashlib.sha256()
     if kind == "file":
         digest.update(b"file\0")
@@ -115,7 +115,7 @@ def _digest(path: Path, kind: str) -> str:
 
     junction = _first_junction_in_tree(path)
     if junction is not None:
-        raise SnapshotError(f"directory payload cannot contain junctions: {junction}")
+        raise SnapshotError(f"directory {role} cannot contain junctions: {junction}")
     digest.update(b"directory\0")
     for child in sorted(path.rglob("*"), key=lambda item: item.relative_to(path).as_posix()):
         relative = child.relative_to(path).as_posix().encode("utf-8", "surrogateescape")
@@ -167,6 +167,9 @@ def create_snapshot(
     if output.exists():
         raise SnapshotError(f"snapshot output already exists: {output}")
 
+    # Freeze all roots before the first copy. Hashing the copies alone would
+    # certify a partial copy or a mixture of different installation states.
+    expected = {name: _digest(source, kind, role="copy source") for name, source, kind in validated}
     output.mkdir(parents=True)
     entries = []
     try:
@@ -181,8 +184,17 @@ def create_snapshot(
                 "source": str(source),
                 "kind": kind,
                 "payload": relative,
-                "sha256": _digest(payload, kind),
+                "sha256": expected[name],
             })
+
+        # Verify the complete set after the last copy, including earlier
+        # roots which may have changed while transferring a later one.
+        for entry in entries:
+            for role, location in (("payload", output / entry["payload"]), ("source", Path(entry["source"]))):
+                if (_redirecting_component(location) is not None
+                        or _root_kind(location) != entry["kind"]
+                        or _digest(location, entry["kind"], role=role) != entry["sha256"]):
+                    raise SnapshotError(f"snapshot {role} integrity check failed for {entry['name']!r}")
         manifest = {"version": 1, "coverage": coverage, "roots": entries}
         manifest_path = output / "manifest.json"
         temporary_manifest = output / "manifest.json.tmp"
@@ -208,7 +220,7 @@ def _load_manifest(snapshot: Path, roots: dict[str, Path], coverage: Iterable[st
     except (OSError, json.JSONDecodeError) as exc:
         raise SnapshotError(f"cannot read snapshot manifest: {exc}") from exc
     if (
-        not isinstance(manifest, dict) or manifest.get("version") != 1
+        not isinstance(manifest, dict) or type(manifest.get("version")) is not int or manifest["version"] != 1
         or manifest.get("coverage") != coverage or not isinstance(manifest.get("roots"), list)
     ):
         raise SnapshotError("unsupported or invalid snapshot manifest")
@@ -221,9 +233,11 @@ def _load_manifest(snapshot: Path, roots: dict[str, Path], coverage: Iterable[st
     seen: set[str] = set()
     result: list[dict[str, str]] = []
     for index, entry in enumerate(entries):
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or not all(
+            isinstance(entry.get(field), str) for field in ("name", "source", "payload", "kind", "sha256")
+        ):
             raise SnapshotError("invalid root entry in snapshot manifest")
-        name = entry.get("name")
+        name = entry["name"]
         target = requested.get(name)
         expected_payload = f"payload/{index:03d}"
         if target is None or name in seen or entry.get("payload") != expected_payload:
@@ -232,7 +246,7 @@ def _load_manifest(snapshot: Path, roots: dict[str, Path], coverage: Iterable[st
         target_path, target_kind = target
         if str(target_path) != entry.get("source"):
             raise SnapshotError(f"restore path for {name!r} differs from its snapshot path")
-        kind = entry.get("kind")
+        kind = entry["kind"]
         if kind not in {"file", "directory"} or target_kind not in {"missing", kind}:
             raise SnapshotError(f"restore root type changed for {name!r}")
         payload = snapshot / expected_payload

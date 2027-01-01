@@ -134,6 +134,37 @@ def test_rollback_snapshot_requires_stopped_service_and_rejects_tampered_payload
     assert not list(tmp_path.glob("code.pre-rollback-*"))
 
 
+@pytest.mark.parametrize("field,value", [
+    ("version", True), ("version", 1.0), ("name", ["bundle"]), ("kind", {}),
+])
+def test_restore_refuses_mistyped_manifest_before_writing(tmp_path, field, value, capsys):
+    import json
+    from tools import rollback_snapshot
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    config = bundle / "config.toml"
+    config.write_text("before", encoding="utf-8")
+    snapshot = rollback_snapshot.create_snapshot(
+        tmp_path / "snapshot", {"bundle": bundle}, coverage=("code", "config", "state"),
+        service_stopped=True,
+    )
+    config.write_text("current", encoding="utf-8")
+    manifest = snapshot / "manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    target = data if field == "version" else data["roots"][0]
+    target[field] = value
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    assert rollback_snapshot.main([
+        "restore", "--snapshot", str(snapshot), "--root", f"bundle={bundle}",
+        *COMPLETE_COVERAGE, "--service-stopped",
+    ]) == 2
+    assert "Rollback snapshot error" in capsys.readouterr().err
+    assert config.read_text(encoding="utf-8") == "current"
+    assert not list(tmp_path.glob("bundle.pre-rollback-*"))
+    assert not list(tmp_path.glob(".bundle.restore-*"))
+
+
 def test_rollback_snapshot_recreates_a_missing_root(tmp_path: Path) -> None:
     installation = tmp_path / "installation"
     installation.mkdir()
