@@ -88,8 +88,9 @@ def _compression_workflow_allowance(config: Mapping[str, Any], payload: Mapping[
     text = payload.get("text", "")
     text = text if isinstance(text, str) else ""
     if payload.get("root") and payload.get("evidence_ids"):
-        laya = config.get("laya", {})
-        if isinstance(laya, Mapping) and laya.get("enabled") is True and estimate_tokens(text) > chunk_tokens:
+        decision = config.get("decision_ml", {})
+        if (isinstance(decision, Mapping) and decision.get("enabled", True) is True
+                and estimate_tokens(text) > chunk_tokens):
             chunk_tokens = max(512, int(chunk_tokens * 0.75))
     chunk_chars = chars_for_tokens(chunk_tokens)
     chunks = max(1, (len(text) + chunk_chars - 1) // chunk_chars)

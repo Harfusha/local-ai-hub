@@ -256,9 +256,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
     from .laya_usage import laya_retrieval_backend_observed, record_laya_usage
     laya_retrieval_choice = None
     laya_retrieval_fallback = None
-    laya_cfg = getattr(self, "config", {}).get("laya", {})
-    if (mode == "adaptive" and isinstance(laya_cfg, dict) and laya_cfg.get("enabled") is True
-            and self.laya_advisory_available()):
+    if mode == "adaptive" and self.laya_advisory_available():
         raw_rows = base.get("evidence")
         evidence_ids = list(dict.fromkeys(
             row.get("evidence_id") for row in raw_rows

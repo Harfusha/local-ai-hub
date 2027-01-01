@@ -2201,12 +2201,14 @@ def test_adaptive_applied_laya_records_verified_paired_evidence_not_gold(tmp_pat
                            "end_line": 1, "file_sha256": hashlib.sha256(file.read_bytes()).hexdigest()})
     assert eid and store.get(eid, root=root, verify=True)["source_verified"]
     services.evidence_store = store
-    services.config["laya"] = {"enabled": True}
+    services.config["laya"] = {"enabled": False}
+    services.config["decision_ml"] = {"enabled": True}
     services.laya_advisory_available = lambda: True
     decision_id = "laya_" + "a" * 32
     services.laya_decision_evaluator = lambda *a, **kw: {
         "success": True, "decision": {"decision_id": decision_id, "mode": "advisory", "status": "success",
-                                        "suggestion": "lexical_bm25", "category": "retrieval_strategy"},
+                                        "suggestion": "lexical_bm25", "category": "retrieval_strategy",
+                                        "reason_codes": ["EVIDENCE_SUFFICIENT"]},
     }
     measurements = []
     services.telemetry = SimpleNamespace(record_snapshot=lambda name, payload: measurements.append((name, payload)))

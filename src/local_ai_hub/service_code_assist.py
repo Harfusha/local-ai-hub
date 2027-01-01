@@ -156,10 +156,8 @@ def compress(
     laya_context_budget = None
     root_value = args.get("root")
     supplied_evidence_ids = args.get("evidence_ids")
-    laya_config = services.config.get("laya", {})
     if (
-        isinstance(laya_config, dict) and laya_config.get("enabled") is True
-        and services.laya_advisory_available()
+        services.laya_advisory_available()
         and estimate_tokens(text) > chunk_tokens
         and isinstance(root_value, str) and root_value.strip()
     ):
