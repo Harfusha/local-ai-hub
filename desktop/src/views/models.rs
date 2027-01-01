@@ -1223,6 +1223,44 @@ impl Desktop {
                     translations::text(self.locale, "Approved groups"), count("/approved_group_count"),
                     translations::text(self.locale, "Teacher queue"), count("/teacher_queue/total"),
                     translations::text(self.locale, "Training jobs"), count("/training_jobs/open")));
+                let job_control_id = egui::Id::new(("training_job_control", &self.scope_id));
+                let (mut job_id, mut job_revision, mut job_operation, mut job_confirm) = ui.ctx()
+                    .data(|data| data.get_temp::<(String, u64, String, bool)>(job_control_id))
+                    .unwrap_or_else(|| (String::new(), 0, "pause".into(), false));
+                ui.collapsing("Training job control", |ui| {
+                    if let Some(items) = training.pointer("/training_jobs/items").and_then(Value::as_array) {
+                        ui.small("Latest 25 training jobs");
+                        for item in items {
+                            if let (Some(id), Some(revision), Some(state)) = (
+                                item["job_id"].as_str(), item["revision"].as_u64(), item["state"].as_str(),
+                            ) {
+                                if ui.button(format!("{id} · {state} · {revision}")).clicked() {
+                                    job_id = id.to_owned();
+                                    job_revision = revision;
+                                    job_confirm = false;
+                                }
+                            }
+                        }
+                    }
+                    ui.label(format!("{job_id} · revision {job_revision}"));
+                    let previous = job_operation.clone();
+                    egui::ComboBox::from_id_salt(job_control_id).selected_text(&job_operation).show_ui(ui, |ui| {
+                        for choice in ["pause", "resume", "cancel"] {
+                            ui.selectable_value(&mut job_operation, choice.into(), choice);
+                        }
+                    });
+                    if previous != job_operation { job_confirm = false; }
+                    ui.checkbox(&mut job_confirm, "Confirm this training job operation");
+                    if ui.add_enabled(job_confirm && !job_id.is_empty() && job_revision > 0,
+                        egui::Button::new("Apply training job control")).clicked() {
+                        job_confirm = false;
+                        self.submit(ui.ctx(), "Training job control".into(), request("training_job_control",
+                            json!({"confirmed": true, "job_id": job_id, "revision": job_revision,
+                                   "operation": job_operation})));
+                    }
+                });
+                ui.ctx().data_mut(|data| data.insert_temp(job_control_id,
+                    (job_id, job_revision, job_operation, job_confirm)));
                 let control_id = egui::Id::new(("teacher_queue_control", &self.scope_id));
                 let (mut queue_id, mut revision, mut operation, mut approve) = ui.ctx()
                     .data(|data| data.get_temp::<(String, String, String, bool)>(control_id))

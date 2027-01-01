@@ -267,6 +267,20 @@ class HttpGetMixin:
             except (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error):
                 queue_items = None
         teacher_counts = _training_count_map(status.get("teacher_queue_by_status"), allowed=teacher_statuses)
+        job_reader = getattr(getattr(app, "model_pipeline", None), "list_training_jobs", None)
+        job_items = None
+        if callable(job_reader):
+            try:
+                job_items = [
+                    {key: row.get(key) for key in ("job_id", "state", "revision")}
+                    for row in job_reader(limit=25) if isinstance(row, dict)
+                    and isinstance(row.get("job_id"), str)
+                    and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", row["job_id"])
+                    and isinstance(row.get("state"), str) and row["state"] in job_statuses
+                    and type(row.get("revision")) is int and row["revision"] > 0
+                ]
+            except (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error):
+                job_items = None
         job_counts = _training_count_map(status.get("training_jobs_by_status"), allowed=job_statuses)
         self._send(200, {
             "success": True,
@@ -286,6 +300,7 @@ class HttpGetMixin:
                 "by_status": teacher_counts,
             },
             "training_jobs": {
+                "items": job_items,
                 "total": _training_count(status.get("training_job_count")),
                 "open": sum(job_counts.get(state, 0) for state in ("queued", "running", "paused")),
                 "by_state": job_counts,

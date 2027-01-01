@@ -67,6 +67,7 @@ def test_training_status_is_aggregate_only_and_gaming_read(monkeypatch) -> None:
         "by_status": {"queued": 2, "running": 1, "verified": 1},
     }
     assert body["training_jobs"] == {
+        "items": None,
         "total": 5,
         "open": 3,
         "by_state": {"complete": 1, "failed": 1, "paused": 1, "queued": 1, "running": 1},

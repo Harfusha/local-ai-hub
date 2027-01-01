@@ -86,6 +86,21 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
     if not isinstance(args, dict):
         raise ValueError("args must be an object")
 
+    if op == "training_job_control":
+        import re
+
+        if (set(args) != {"job_id", "revision", "operation", "confirmed"}
+                or args["confirmed"] is not True
+                or type(args["job_id"]) is not str
+                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", args["job_id"]) is None
+                or type(args["revision"]) is not int or args["revision"] < 1
+                or args["operation"] not in ("pause", "resume", "cancel")):
+            raise ValueError("Confirm a valid training job and revision.")
+        return bridge.checked_post(control, "/api/model-training/control", {
+            "job_id": args["job_id"], "expected_revision": args["revision"],
+            "operation": args["operation"],
+        })
+
     if op == "training_teacher_control":
         import re
 

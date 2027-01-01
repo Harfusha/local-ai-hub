@@ -743,6 +743,17 @@ class ModelPipelineStore:
             db.execute("INSERT INTO job_events(job_id, revision, event_json, created_at) VALUES (?, ?, ?, ?)", (job_id, revision, _json(event), now))
         return revision
 
+    def list_training_jobs(self, *, limit: int = 25) -> list[dict[str, Any]]:
+        """Return bounded operator metadata without recipes or checkpoints."""
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be an integer from 1 through 100")
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT job_id, state, revision FROM jobs ORDER BY updated_at DESC, job_id LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self._connect() as db:
             row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
