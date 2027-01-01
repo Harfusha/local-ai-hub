@@ -372,9 +372,11 @@ def test_code_index_allowed_paths_cache_reuses_and_invalidates_on_source_changes
     assert pre._step_code_index({"root": root_s, "generation": 2})
 
     assert path_checks == ["pkg/a.py", "pkg/b.py", "pkg/a.py", "pkg/b.py", "pkg/c.py", "pkg/a.py", "pkg/c.py"]
+    # Finish the pending unchanged suffix before revisiting changed and new
+    # paths. A frequently edited seed must not starve its stable neighbors.
     assert pre.code_index.batches == [
-        ("pkg/a.py", "hash-a"), ("pkg/a.py", "hash-a2"),
-        ("pkg/b.py", "hash-b"), ("pkg/c.py", "hash-c"), ("pkg/a.py", "hash-a3"),
+        ("pkg/a.py", "hash-a"), ("pkg/b.py", "hash-b"),
+        ("pkg/a.py", "hash-a2"), ("pkg/c.py", "hash-c"), ("pkg/a.py", "hash-a3"),
     ]
     assert pre.code_index.pruned == [
         {"pkg/a.py", "pkg/b.py"},
