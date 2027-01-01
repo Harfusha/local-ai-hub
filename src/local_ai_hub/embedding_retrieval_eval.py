@@ -33,7 +33,7 @@ def parse_heldout_retrieval_dataset(raw: bytes) -> tuple[dict[str, Any], str]:
     dataset = json.loads(raw.decode("utf-8"), object_pairs_hook=object_without_duplicate_keys)
     top_keys = {"schema", "held_out", "operator_id", "dataset_role", "label_scope", "documents", "cases"}
     if (type(dataset) is not dict or set(dataset) - top_keys
-            or dataset.get("schema") != "embedding_retrieval_dataset.v1"
+            or dataset.get("schema") not in ("embedding_retrieval_dataset.v1", "embedding_retrieval_dataset.v2")
             or dataset.get("held_out") is not True
             or dataset.get("dataset_role") != "holdout"
             or dataset.get("label_scope") != "document"
@@ -66,6 +66,8 @@ def parse_heldout_retrieval_dataset(raw: bytes) -> tuple[dict[str, Any], str]:
     query_inputs: set[tuple[str, str]] = set()
     for row in cases:
         allowed = {"case_id", "text", "language", "relevant_document_ids", "judged_negative_document_ids"}
+        if dataset["schema"] == "embedding_retrieval_dataset.v2":
+            allowed.add("content_type")
         relevant = row.get("relevant_document_ids") if type(row) is dict else None
         negative = row.get("judged_negative_document_ids") if type(row) is dict else None
         if (type(row) is not dict or set(row) != allowed
@@ -82,6 +84,8 @@ def parse_heldout_retrieval_dataset(raw: bytes) -> tuple[dict[str, Any], str]:
                 or len(set(relevant)) != len(relevant) or len(set(negative)) != len(negative)
                 or set(relevant) & set(negative) or set(relevant) | set(negative) != document_ids):
             raise ValueError("held-out case row must fully judge the document pool")
+        if dataset["schema"] == "embedding_retrieval_dataset.v2" and row["content_type"] not in ("code", "text"):
+            raise ValueError("held-out query content type must be code or text")
         query_input = (row["language"], " ".join(row["text"].split()))
         if query_input in query_inputs:
             raise ValueError("held-out query inputs must be distinct per language")
@@ -96,6 +100,10 @@ def parse_heldout_retrieval_dataset(raw: bytes) -> tuple[dict[str, Any], str]:
     for language in {row["language"] for row in documents}:
         if sum(row["language"] == language for row in cases) < 20:
             raise ValueError("held-out language has fewer than 20 query inputs")
+    if dataset["schema"] == "embedding_retrieval_dataset.v2":
+        for language in languages:
+            if {row["content_type"] for row in cases if row["language"] == language} != {"code", "text"}:
+                raise ValueError("held-out language must cover code and text queries")
     return dataset, hashlib.sha256(raw).hexdigest()
 
 
@@ -213,6 +221,27 @@ def retrieval_metrics_by_language(cases: list[dict[str, Any]], ranked: dict[str,
     return result
 
 
+def retrieval_metrics_by_content_type(cases: list[dict[str, Any]], ranked: dict[str, list[str]], *,
+                                      full_relevance: bool) -> dict[str, dict[str, float]]:
+    """Score explicitly annotated code/text queries; never infer type from language."""
+    if (type(cases) is not list or not cases or type(ranked) is not dict
+            or any(type(case) is not dict or case.get("content_type") not in ("code", "text")
+                   or type(case.get("case_id")) is not str for case in cases)):
+        raise ValueError("retrieval query content types are invalid")
+    case_ids = [case["case_id"] for case in cases]
+    if len(set(case_ids)) != len(case_ids) or set(ranked) != set(case_ids):
+        raise ValueError("retrieval case or ranking set is invalid")
+    return {
+        content_type: retrieval_metrics(
+            [case for case in cases if case["content_type"] == content_type],
+            {case["case_id"]: ranked[case["case_id"]] for case in cases
+             if case["content_type"] == content_type},
+            full_relevance=full_relevance,
+        )
+        for content_type in sorted({case["content_type"] for case in cases})
+    }
+
+
 def evaluate_retrieval_vectors(documents: list[dict[str, Any]], document_vectors: list[Any],
                                cases: list[dict[str, Any]], query_vectors: dict[str, Any], *,
                                full_relevance: bool = True) -> dict[str, Any]:
@@ -230,8 +259,12 @@ def evaluate_retrieval_vectors(documents: list[dict[str, Any]], document_vectors
         for case in cases
     }
     metrics = retrieval_metrics(cases, ranked, full_relevance=full_relevance)
-    return {"ranked_document_ids": ranked,
-            "retrieval_metrics": metrics,
-            "retrieval_metrics_by_query_language": retrieval_metrics_by_language(
-                cases, ranked, full_relevance=full_relevance),
-            "retrieval_judgment_scope": "full_relevance" if "ndcg_at_10" in metrics else "known_positive_only"}
+    result = {"ranked_document_ids": ranked,
+              "retrieval_metrics": metrics,
+              "retrieval_metrics_by_query_language": retrieval_metrics_by_language(
+                  cases, ranked, full_relevance=full_relevance),
+              "retrieval_judgment_scope": "full_relevance" if "ndcg_at_10" in metrics else "known_positive_only"}
+    if any("content_type" in case for case in cases):
+        result["retrieval_metrics_by_query_content_type"] = retrieval_metrics_by_content_type(
+            cases, ranked, full_relevance=full_relevance)
+    return result

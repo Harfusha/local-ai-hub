@@ -89,10 +89,13 @@ def _measure(owner: OwnedEncoder, model: Path, dataset: dict) -> dict:
         samples = sorted(t["elapsed_ms"] for t in timings if t["role"] == role)
         latency[role] = {"batch_count": len(samples), "p50_ms": statistics.median(samples),
                          "p95_ms": samples[math.ceil(0.95 * len(samples)) - 1]}
-    return {"identity": identity, "metrics": result["retrieval_metrics"],
-            "metrics_by_language": result["retrieval_metrics_by_query_language"],
-            "judgment_scope": result["retrieval_judgment_scope"],
-            "batch_timings": timings, "latency_by_role": latency}
+    report = {"identity": identity, "metrics": result["retrieval_metrics"],
+              "metrics_by_language": result["retrieval_metrics_by_query_language"],
+              "judgment_scope": result["retrieval_judgment_scope"],
+              "batch_timings": timings, "latency_by_role": latency}
+    if "retrieval_metrics_by_query_content_type" in result:
+        report["metrics_by_content_type"] = result["retrieval_metrics_by_query_content_type"]
+    return report
 
 
 def _measure_and_release(owner: OwnedEncoder, model: Path, dataset: dict) -> dict:

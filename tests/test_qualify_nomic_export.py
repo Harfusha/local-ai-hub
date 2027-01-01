@@ -30,6 +30,7 @@ def paired(tmp_path):
     manifest = {"schema": "nomic_q5_export.v1", "status": "exported_unqualified",
                 "base_model": "nomic-ai/nomic-embed-text-v2-moe", "quantization": "Q5_K_M",
                 "deploy_dimension": 256, "qualified": False, "activated": False,
+                "data_class": "synthetic-fixture", "teacher_evidence_identity": None,
                 "dimension_verified": False, "converter_source_sha256": "b" * 64,
                 "checkpoint_tree_sha256": tree, "training_receipt_sha256": sha256_file(training_receipt),
                 "gguf_sha256": sha256_file(model),
@@ -114,3 +115,20 @@ def test_rejects_malformed_vectors(paired):
 
     with pytest.raises(ValueError, match="invalid owned encoder vector"):
         measure_nomic_export(**{**paired, "candidate": replace(paired["candidate"], encode=invalid)})
+
+
+def test_v2_paired_report_preserves_explicit_content_strata(paired):
+    dataset = json.loads(paired["dataset_raw"])
+    dataset["schema"] = "embedding_retrieval_dataset.v2"
+    for index, row in enumerate(dataset["cases"]):
+        row["content_type"] = "code" if index % 2 else "text"
+    raw = json.dumps(dataset).encode()
+    provenance = json.loads(paired["holdout_provenance_raw"])
+    provenance["dataset_sha256"] = hashlib.sha256(raw).hexdigest()
+    report = measure_nomic_export(**{**paired, "dataset_raw": raw,
+                                     "holdout_provenance_raw": json.dumps(provenance).encode()})
+    assert report["dataset_sha256"] == provenance["dataset_sha256"]
+    assert report["baseline"]["metrics_by_content_type"] == report["candidate"]["metrics_by_content_type"]
+    assert set(report["candidate"]["metrics_by_content_type"]) == {"code", "text"}
+    assert report["candidate_only"] and not report["activation_allowed"]
+    json.dumps(report, allow_nan=False)
