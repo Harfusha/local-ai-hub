@@ -207,10 +207,11 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
                 or not isinstance(draft_receipt.get("draft_sha256"), str)
                 or not _SHA.fullmatch(draft_receipt["draft_sha256"])):
             raise ValueError("DFlash2 measurement must bind the exact candidate and dataset")
-        from .reviewed_qwen_speculation import derive_dflash_receipt
+        from .reviewed_qwen_speculation import derive_dflash_receipt, validate_phase_evidence
 
         if not isinstance(draft_report, dict):
             raise ValueError("native speculation report required")
+        validate_phase_evidence(draft_report)
         derived = derive_dflash_receipt(draft_report, candidate_identity=identities["candidate"],
             metadata={"pipeline_manifest_sha256": pipeline_sha256, "holdout_identity_sha256": holdout_identity,
                       "speculation_dataset_sha256": speculation_dataset, "output_schema_sha256": schema_sha256},

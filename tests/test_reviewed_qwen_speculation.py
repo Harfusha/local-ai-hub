@@ -45,7 +45,7 @@ def test_draft_quality_regression_blocks_shadow():
         candidate_identity=args["identities"]["candidate"],
         metadata={"pipeline_manifest_sha256": args["pipeline_sha256"], "holdout_identity_sha256": "f" * 64,
                   "speculation_dataset_sha256": "1" * 64, "output_schema_sha256": args["schema_sha256"]},
-        case_ids=["cs", "en"])
+        case_ids=["cs-cold", "cs-warm", "en-cold", "en-warm"])
     args["draft_receipt_sha256"] = _digest(args["draft_receipt"])
     result = qualify_preprocessing_candidate(**args)
     assert not result["checks"]["draft/cs/quality"]
@@ -78,6 +78,11 @@ def test_owned_runner_checks_modes_and_cleanup(monkeypatch, tmp_path):
         def current(self, identity, mode):
             return identity == draft_identity and self.mode == mode
 
+        def prepare_phase(self, identity, mode, phase, case_id):
+            assert self.current(identity, mode)
+            assert phase in ("cold", "warm") and case_id
+            return True
+
         def endpoint(self, identity, mode):
             assert self.current(identity, mode)
             return {"port": 1234, "model_alias": "fixture", "seed": 1, "max_tokens": 64,
@@ -105,6 +110,25 @@ def test_owned_runner_checks_modes_and_cleanup(monkeypatch, tmp_path):
     owner = Owner()
     result = run_owned_reviewed_qwen_speculation(owner=owner, **kwargs)
     assert owner.closed and result["receipt"]["accepted_tokens"] == 3
+    assert result["report"]["phase_preparation"]["source"] == "runtime-owner"
+    assert result["report"]["by_phase"]
+    assert result["receipt"]["speculation_report_sha256"] == _digest(result["report"])
+    from tools.model_training.reviewed_qwen_speculation import validate_phase_evidence
+    validate_phase_evidence(result["report"])
+    bad = deepcopy(result["report"])
+    bad["phase_preparation"]["requests"].pop()
+    with pytest.raises(ValueError, match="phase evidence mismatch"):
+        validate_phase_evidence(bad)
+    bad = deepcopy(result["report"])
+    bad["evidence_class"] = "operator-reviewed-local"
+    bad.pop("phase_preparation")
+    with pytest.raises(ValueError, match="phase evidence required"):
+        validate_phase_evidence(bad)
+    owner = Owner()
+    owner.prepare_phase = None
+    with pytest.raises(RuntimeError, match="phase_unconfirmed"):
+        run_owned_reviewed_qwen_speculation(owner=owner, **kwargs)
+    assert owner.closed
     owner = Owner()
     owner.cleanup_ok = False
     with pytest.raises(RuntimeError, match="cleanup_unconfirmed"):

@@ -49,10 +49,14 @@ def run_owned_reviewed_qwen_speculation(*, owner, export_directory, export_manif
     owner.admit(identity, mode) and owner.current(identity, mode) must verify
     the exact live model, runtime, configuration and resource lease. The
     endpoint returns port, model_alias, seed, max_tokens, timeout_seconds and
-    sample_memory. owner.close() must confirm cleanup before releasing capacity.
+    sample_memory. owner.prepare_phase(identity, mode, phase, case_id) must
+    confirm the requested cold/warm state immediately before each request.
+    The owner controls any permitted preparation. owner.close() must confirm
+    cleanup before releasing capacity.
     """
     kwargs = deepcopy(kwargs)
     identity = kwargs["draft_identity"]
+    prepared = []
 
     def admitted(identity, mode):
         return owner.admit(deepcopy(identity), mode) is True and owner.current(deepcopy(identity), mode) is True
@@ -61,12 +65,18 @@ def run_owned_reviewed_qwen_speculation(*, owner, export_directory, export_manif
         current = lambda: owner.current(deepcopy(identity), mode) is True
         if not current():
             raise RuntimeError("qwen_speculation_owner_lost")
+        phase = kwargs["annotations"][prompt["id"]]["phase"]
+        prepare = getattr(owner, "prepare_phase", None)
+        if not callable(prepare) or prepare(deepcopy(identity), mode, phase, prompt["id"]) is not True:
+            raise RuntimeError("qwen_speculation_phase_unconfirmed")
         endpoint = owner.endpoint(deepcopy(identity), mode)
         if type(endpoint) is not dict or set(endpoint) != {
                 "port", "model_alias", "seed", "max_tokens", "timeout_seconds", "sample_memory"}:
             raise ValueError("invalid owned Qwen endpoint")
-        return measure_owned_qwen_speculation(**endpoint, identity=identity, mode=mode,
-                                               prompt=prompt, current=current)
+        result = measure_owned_qwen_speculation(**endpoint, identity=identity, mode=mode,
+                                                prompt=prompt, current=current)
+        prepared.append({"case_id": prompt["id"], "mode": mode, "phase": phase})
+        return result
 
     try:
         manifest = verify_preprocessing_export(directory=export_directory, target="qwen35_4b_q4_dflash2",
@@ -76,10 +86,74 @@ def run_owned_reviewed_qwen_speculation(*, owner, export_directory, export_manif
             raise ValueError("verified export differs from candidate")
         if manifest["data_class"] == "synthetic-fixture" and kwargs.get("evidence_class") == "operator-reviewed-local":
             raise ValueError("synthetic export cannot be operator-reviewed")
-        return run_reviewed_qwen_speculation(**kwargs, admitted=admitted, execute=execute)
+        result = run_reviewed_qwen_speculation(**kwargs, admitted=admitted, execute=execute)
+        report = result["report"]
+        phases = {item["case_id"]: item["phase"] for item in prepared}
+        if len(prepared) != 2 * len(report["rows"]):
+            raise ValueError("incomplete Qwen phase evidence")
+        for row in report["rows"]:
+            row["phase"] = phases[row["case_id"]]
+        report["phase_preparation"] = {"source": "runtime-owner", "requests": prepared}
+        report["by_phase"] = _phase_measurements(report["rows"])
+        result["receipt"]["speculation_report_sha256"] = _digest(report)
+        result["receipt_sha256"] = _digest(result["receipt"])
+        return result
     finally:
         if owner.close() is not True:
             raise RuntimeError("qwen_speculation_cleanup_unconfirmed")
+
+
+def validate_phase_evidence(report):
+    """Require owner-prepared phase evidence for production qualification."""
+    evidence = report.get("phase_preparation")
+    if evidence is None and report.get("evidence_class") != "operator-reviewed-local":
+        return
+    rows = report.get("rows")
+    if (not isinstance(evidence, dict) or evidence.get("source") != "runtime-owner"
+            or not isinstance(evidence.get("requests"), list) or not isinstance(rows, list) or not rows):
+        raise ValueError("runtime phase evidence required")
+    expected = []
+    coverage = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get("phase") not in ("cold", "warm"):
+            raise ValueError("invalid measured phase")
+        coverage.add((row.get("language"), row["phase"]))
+        expected.extend({"case_id": row["case_id"], "mode": mode, "phase": row["phase"]}
+                        for mode in ("target_only", "with_draft"))
+    if evidence["requests"] != expected or report.get("by_phase") != _phase_measurements(rows):
+        raise ValueError("runtime phase evidence mismatch")
+    if report.get("evidence_class") == "operator-reviewed-local" and not {
+            (language, phase) for language in ("cs", "en") for phase in ("cold", "warm")} <= coverage:
+        raise ValueError("cold/warm Czech and English draft measurements required")
+
+
+def _phase_measurements(rows):
+    """Summarize measured request latency and throughput by prepared phase."""
+    def percentile(values, fraction):
+        ordered = sorted(values)
+        return ordered[max(0, math.ceil(len(ordered) * fraction) - 1)]
+
+    result = {}
+    for phase in sorted({row["phase"] for row in rows}):
+        selected = [row for row in rows if row["phase"] == phase]
+        arms = {}
+        for mode in ("target_only", "with_draft"):
+            values = [row[mode] for row in selected]
+            elapsed = [value["elapsed_ms"] for value in values]
+            ttft = [value["ttft_ms"] for value in values if value["ttft_ms"] is not None]
+            arms[mode] = {
+                "cases": len(values), "elapsed_p50_ms": percentile(elapsed, .5),
+                "elapsed_p95_ms": percentile(elapsed, .95),
+                "ttft_p95_ms": percentile(ttft, .95) if len(ttft) == len(values) else None,
+                "tokens_per_second": 1000 * sum(v["predicted_n"] for v in values)
+                                     / sum(v["predicted_ms"] for v in values),
+                "peak_ram_bytes": (max(v["peak_ram_bytes"] for v in values)
+                                   if all(v["peak_ram_bytes"] is not None for v in values) else None),
+                "peak_vram_bytes": (max(v["peak_vram_bytes"] for v in values)
+                                    if all(v["peak_vram_bytes"] is not None for v in values) else None),
+            }
+        result[phase] = arms
+    return result
 
 
 def derive_dflash_receipt(report, *, candidate_identity, metadata, case_ids):

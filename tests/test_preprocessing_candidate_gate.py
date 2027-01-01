@@ -13,10 +13,10 @@ def fixture(target="qwen35_4b_q4_dflash2", evidence_class="synthetic-fixture"):
     identities["candidate"]["hardware_sha256"] = identities["baseline"]["hardware_sha256"]
     reports = []
     for phase in ("cold", "warm"):
-        cases = [{"id": language, "language": language, "phase": phase, "source": "Alpha source",
+        cases = [{"id": f"{language}-{sample}", "language": language, "phase": phase, "source": "Alpha source",
                   "messages": [{"role": "user", "content": "Alpha source"}], "expected": {"name": "Alpha"},
                   "evidence": [{"field": "name", "start": 0, "end": 5, "quote": "Alpha"}]}
-                 for language in ("cs", "en")]
+                 for language in ("cs", "en") for sample in ("cold", "warm")]
 
         def execute(prompt, arm):
             return {"identity": identities[arm], "input_sha256": _digest(prompt), "text": '{"name":"Alpha"}',
@@ -27,10 +27,10 @@ def fixture(target="qwen35_4b_q4_dflash2", evidence_class="synthetic-fixture"):
         reports.append({**result, "holdout_identity_sha256": "f" * 64,
                         "speculation_dataset_sha256": "1" * 64,
                         "pipeline_manifest_sha256": "c" * 64, "contract_version": "card-v1",
-                        "split_counts": {"train": 2, "dev": 2, "test": 2}})
+                        "split_counts": {"train": 2, "dev": 2, "test": 4}})
     draft = {"schema": "dflash2-measurement-v1", "draft_family": "DFlash2",
              "candidate_identity": identities["candidate"], "pipeline_sha256": "c" * 64,
-             "case_ids_sha256": _digest(["cs", "en"]), "draft_sha256": "d" * 64,
+             "case_ids_sha256": _digest(["cs-cold", "cs-warm", "en-cold", "en-warm"]), "draft_sha256": "d" * 64,
              "proposed_tokens": 100, "accepted_tokens": 60, "no_draft_tokens_per_second": 10,
              "draft_tokens_per_second": 12, "peak_vram_bytes": 50, "evidence_class": evidence_class}
     limits = {"min_exact_rate": .8, "min_schema_rate": .9, "min_completion_rate": .9,
@@ -48,7 +48,7 @@ def fixture(target="qwen35_4b_q4_dflash2", evidence_class="synthetic-fixture"):
             "identities": identities, "pipeline_sha256": "c" * 64, "contract_version": "card-v1",
             "schema_sha256": _digest({"type": "object"}), "target": target, "limits": limits}
     if target == "qwen35_4b_q4_dflash2":
-        from tools.model_training.reviewed_qwen_speculation import derive_dflash_receipt
+        from tools.model_training.reviewed_qwen_speculation import derive_dflash_receipt, _phase_measurements
 
         candidate = identities["candidate"]
         native_identity = {"target_sha256": candidate["artifact_sha256"], "draft_sha256": "d" * 64,
@@ -56,22 +56,26 @@ def fixture(target="qwen35_4b_q4_dflash2", evidence_class="synthetic-fixture"):
         native_report = {"schema": "qwen_speculative_paired_measurement.v1", "identity": native_identity,
                          "dataset_sha256": "1" * 64, "output_schema_sha256": _digest({"type": "object"}),
                          "evidence_class": evidence_class, "qualified": False, "activated": False,
-                         "rows": [{"case_id": language,
+                         "rows": [{"case_id": f"{language}-{phase}", "language": language, "phase": phase,
                                    "target_only": {"draft_n": 0, "accepted_n": 0, "predicted_n": 10,
                                                    "predicted_ms": 1000, "peak_vram_bytes": 50},
                                    "with_draft": {"draft_n": 50, "accepted_n": 30, "predicted_n": 12,
                                                   "predicted_ms": 1000, "peak_vram_bytes": 50}}
-                                  for language in ("cs", "en")]}
+                                  for language in ("cs", "en") for phase in ("cold", "warm")]}
         for row in native_report["rows"]:
-            row["language"] = row["case_id"]
             for mode in ("target_only", "with_draft"):
+                row[mode].update(elapsed_ms=10, ttft_ms=None, peak_ram_bytes=100)
                 row[mode]["finish_reason"] = "stop"
                 row[mode]["score"] = {"schema_pass": True, "exact_match": True,
                                       "required_fact_total": 1, "required_fact_hits": 1}
+        native_report["phase_preparation"] = {"source": "runtime-owner", "requests": [
+            {"case_id": row["case_id"], "mode": mode, "phase": row["phase"]}
+            for row in native_report["rows"] for mode in ("target_only", "with_draft")]}
+        native_report["by_phase"] = _phase_measurements(native_report["rows"])
         draft = derive_dflash_receipt(native_report, candidate_identity=candidate,
             metadata={"pipeline_manifest_sha256": "c" * 64, "holdout_identity_sha256": "f" * 64,
                       "speculation_dataset_sha256": "1" * 64, "output_schema_sha256": _digest({"type": "object"})},
-            case_ids=["cs", "en"])
+            case_ids=["cs-cold", "cs-warm", "en-cold", "en-warm"])
         args.update(draft_receipt=draft, draft_receipt_sha256=_digest(draft), draft_report=native_report)
     return args
 
@@ -183,14 +187,16 @@ def test_draft_speed_and_memory_regression_blocks_shadow():
     args = fixture(evidence_class="operator-reviewed-local")
     from tools.model_training.reviewed_qwen_speculation import derive_dflash_receipt
 
+    from tools.model_training.reviewed_qwen_speculation import _phase_measurements
     for row in args["draft_report"]["rows"]:
         row["with_draft"]["predicted_n"] = 5
         row["with_draft"]["peak_vram_bytes"] = 101
+    args["draft_report"]["by_phase"] = _phase_measurements(args["draft_report"]["rows"])
     args["draft_receipt"] = derive_dflash_receipt(args["draft_report"],
         candidate_identity=args["identities"]["candidate"],
         metadata={"pipeline_manifest_sha256": args["pipeline_sha256"], "holdout_identity_sha256": "f" * 64,
                   "speculation_dataset_sha256": "1" * 64, "output_schema_sha256": args["schema_sha256"]},
-        case_ids=["cs", "en"])
+        case_ids=["cs-cold", "cs-warm", "en-cold", "en-warm"])
     args["draft_receipt_sha256"] = _digest(args["draft_receipt"])
     result = qualify_preprocessing_candidate(**args)
     assert not result["checks"]["draft_speedup"]

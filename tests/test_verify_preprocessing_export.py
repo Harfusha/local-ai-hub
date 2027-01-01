@@ -98,7 +98,7 @@ def test_qualification_requires_matching_verified_export(export):
             candidate_identity=request["identities"]["candidate"],
             metadata={"pipeline_manifest_sha256": request["pipeline_sha256"], "holdout_identity_sha256": "f" * 64,
                       "speculation_dataset_sha256": "1" * 64, "output_schema_sha256": request["schema_sha256"]},
-            case_ids=["cs", "en"])
+            case_ids=[row["case_id"] for row in request["draft_report"]["rows"]])
         request["draft_receipt_sha256"] = _digest(request["draft_receipt"])
     request.update(export_manifest=manifest, export_manifest_sha256=_digest(manifest))
     pins = {"export_directory": args["directory"], "export_file_sha256": args["manifest_sha256"],

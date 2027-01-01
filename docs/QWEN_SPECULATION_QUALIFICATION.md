@@ -19,3 +19,10 @@ throughput and draft acceptance, with language breakdowns. It remains
 unqualified and cannot activate a model. Review the runtime owner's actual
 launch, admission and resource receipts before using results for qualification.
 The trained target also needs comparison with the current production baseline.
+
+The owned reviewed runner requires `owner.prepare_phase(identity, mode, phase,
+case_id)` to confirm cold or warm state before each request. The runtime owner
+controls preparation under its admission rules. Reports bind the preparation
+sequence and latency/throughput summaries by phase. Production qualification
+requires Czech and English coverage in both phases. Missing TTFT remains unknown
+for non-streaming requests.
