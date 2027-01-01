@@ -8,7 +8,7 @@ import re
 import sqlite3
 import stat
 import subprocess
-from typing import Any, Protocol, TypeGuard, TypedDict
+from typing import Any, Callable, Protocol, TypeGuard, TypedDict
 
 from .preprocess_state import PreprocessState
 from .rag_outcomes import unconfirmed_embedding_result
@@ -96,7 +96,10 @@ class PreprocessRAGMixin(PreprocessState):
         from .preprocess_rag_routes import step_structural_rag_stage
         return step_structural_rag_stage(self,root,workspace,limit=limit)
 
-    def _audit_rag_sync_batch(self, root: str, workspace: str, limit: int = 128) -> bool:
+    def _audit_rag_sync_batch(
+        self, root: str, workspace: str, limit: int = 128,
+        current_registration: Callable[[sqlite3.Connection], bool] | None = None,
+    ) -> bool:
         """Audit one page and report whether another page may remain."""
         from . import preprocess as services_module
         with self._db_lock:
@@ -166,6 +169,10 @@ class PreprocessRAGMixin(PreprocessState):
         with self._db_lock, services_module.closing(self._connect()) as con:
             if getattr(self, "_rag_audit_scopes", {}).get(root) is not scope:
                 return False
+            if current_registration is not None:
+                con.execute("BEGIN IMMEDIATE")
+                if not current_registration(con):
+                    return False
             con.executemany(
                 """UPDATE file_refs SET rag_hash=NULL,updated_at=?
                    WHERE root=? AND path=? AND content_hash=? AND rag_hash=? AND needs_hash=0""",
@@ -286,12 +293,28 @@ class PreprocessRAGMixin(PreprocessState):
                  row["inventory_completed_generation"]),
             ).fetchone() is not None
 
+        def finish_audit() -> bool:
+            if row.get("registered_at") is None:
+                self._set_project(root, phase="files")
+                return True
+            # A separate registry connection may have replaced this project
+            # without touching the worker's in-memory audit scope.
+            with self._db_lock, closing(self._connect()) as con:
+                con.execute("BEGIN IMMEDIATE")
+                if not current_registration(con):
+                    return False
+                con.execute("UPDATE projects SET phase='files',updated_at=? WHERE root=?",
+                            (services_module.time.time(), root))
+                con.commit()
+            self._invalidate_status_cache()
+            return True
+
         # Audit even when every reference is marked complete. The RAG store
         # may have lost rows independently of the preprocessing database.
-        audit_more = self._audit_rag_sync_batch(root, workspace)
-        with self._db_lock:
-            if self._rag_audit_scopes.get(root) is not scope:
-                return False
+        if row.get("registered_at") is None:
+            audit_more = self._audit_rag_sync_batch(root, workspace)
+        else:
+            audit_more = self._audit_rag_sync_batch(root, workspace, current_registration=current_registration)
         configured_limit = max(1, int(self.cfg.get("rag_files_per_step", 128)))
         # A preempted RAG step publishes no partial vector batch. Shrink the
         # next step for this root so recurring foreground work cannot repeatedly
@@ -307,6 +330,8 @@ class PreprocessRAGMixin(PreprocessState):
             limit = min(configured_limit, batch_limits.get(root, configured_limit))
         priority_paths = self._learned_priority_paths(root) if limit > 1 else ()
         with self._db_lock, services_module.closing(self._connect()) as con:
+            if not current_registration(con):
+                return False
             selection = """SELECT path,content_hash FROM file_refs
                    WHERE root=? AND needs_hash=0 AND content_hash<>''
                      AND COALESCE(rag_hash,'')<>content_hash"""
@@ -420,7 +445,7 @@ class PreprocessRAGMixin(PreprocessState):
                     except (OSError, ValueError, TypeError, services_module.sqlite3.Error):
                         rag_snapshot = None
                         rag_coverage_unknown = True
-                if self._rag_audit_scopes.get(root) is not scope:
+                if not current_registration(con):
                     return False
                 inventory_digest = (curr_rev, curr_count, rag_snapshot)
                 cadence = float(self.cfg.get("rag_idle_audit_cadence_seconds", 300.0))
@@ -439,8 +464,7 @@ class PreprocessRAGMixin(PreprocessState):
                 with self._db_lock:
                     batch_limits.pop(root, None)
                     batch_successes.pop(root, None)
-                self._set_project(root, phase="files")
-                return True
+                return finish_audit()
             with self._db_lock, services_module.closing(self._connect()) as con:
                 semantic_rows = con.execute(
                     """SELECT f.path,f.content_hash
@@ -479,7 +503,8 @@ class PreprocessRAGMixin(PreprocessState):
                     }
                     now = services_module.time.time()
                     with self._db_lock, services_module.closing(self._connect()) as con:
-                        if self._rag_audit_scopes.get(root) is not scope:
+                        con.execute("BEGIN IMMEDIATE")
+                        if not current_registration(con):
                             return False
                         con.executemany(
                             """UPDATE file_refs SET rag_hash=NULL,updated_at=?
@@ -489,8 +514,8 @@ class PreprocessRAGMixin(PreprocessState):
                         con.commit()
                         getattr(self, "_rag_inventory_digests", {}).pop(root, None)
                     return True
-            with self._db_lock:
-                if self._rag_audit_scopes.get(root) is not scope:
+            with self._db_lock, closing(self._connect()) as con:
+                if not current_registration(con):
                     return False
                 batch_limits.pop(root, None)
                 batch_successes.pop(root, None)
@@ -501,8 +526,8 @@ class PreprocessRAGMixin(PreprocessState):
             if deleted:
                 with self._stats_lock:
                     self._stats["rag_deleted_files"] = self._stats.get("rag_deleted_files", 0) + deleted
-            with self._db_lock:
-                if self._rag_audit_scopes.get(root) is not scope:
+            with self._db_lock, closing(self._connect()) as con:
+                if not current_registration(con):
                     return False
                 if rag_coverage_unknown:
                     getattr(self, "_rag_inventory_digests", {}).pop(root, None)
@@ -513,8 +538,7 @@ class PreprocessRAGMixin(PreprocessState):
             staged=self._step_structural_rag_stage(root,workspace,limit=limit)
             if staged is not None:
                 return staged
-            self._set_project(root, phase="files")
-            return True
+            return finish_audit()
         pending_hashes = {str(item["path"]): str(item["content_hash"]) for item in pending}
         # Deterministically well-described declarative files do not need a
         # semantic vector index. Mark them synchronized and remove stale

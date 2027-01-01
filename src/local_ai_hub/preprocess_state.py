@@ -365,7 +365,10 @@ class PreprocessState:
         def _add_project_text_extensions(self, root: str, files: dict[str, dict[str, Any]], api: Any | None, context: Any | None) -> None: ...
 
         @abstractmethod
-        def _audit_rag_sync_batch(self, root: str, workspace: str, limit: int = 128) -> bool: ...
+        def _audit_rag_sync_batch(
+            self, root: str, workspace: str, limit: int = 128,
+            current_registration: Callable[[sqlite3.Connection], bool] | None = None,
+        ) -> bool: ...
 
         @staticmethod
         @abstractmethod

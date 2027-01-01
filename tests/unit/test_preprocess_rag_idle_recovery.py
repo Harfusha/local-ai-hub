@@ -101,6 +101,83 @@ def test_forgetting_registration_during_audit_discards_stale_result(tmp_path, mo
             assert con.execute("SELECT rag_hash FROM file_refs WHERE root=?", (key,)).fetchone()[0] == before
 
 
+@pytest.mark.parametrize("stage", ["page", "coverage", "full_missing", "full_present", "prune"])
+def test_rag_audit_does_not_publish_over_new_registration(tmp_path, monkeypatch, stage):
+    with _build(tmp_path, monkeypatch) as (root, prep, rag, _embed):
+        workspace = _finish_rag(prep, root)
+        key = str(root)
+        prep._set_project(key, phase="rag", status="queued")
+        row = _row(prep, root)
+        row["force_refresh"] = True
+        events = []
+
+        def replace():
+            # A different registry connection cannot clear this worker's
+            # in-memory audit scope. The persisted registration must suffice.
+            with closing(prep._connect()) as con, con:
+                con.execute("UPDATE projects SET registered_at=registered_at+10,phase='inventory' WHERE root=?",
+                            (key,))
+            events.append("replace")
+
+        def indexed(*, workspace, paths):
+            events.append("lookup")
+            if stage == "page" or (len(events) == 2 and stage.startswith("full_")):
+                replace()
+                if stage != "full_present":
+                    return set()
+            return set(paths)
+
+        def prune(*args, **kwargs):
+            events.append("prune")
+            if stage == "prune":
+                replace()
+            return 0
+
+        def coverage(*args):
+            replace()
+            return {}
+
+        if stage == "coverage":
+            monkeypatch.setattr(rag, "workspace_stats", coverage)
+        monkeypatch.setattr(rag, "indexed_paths", indexed)
+        monkeypatch.setattr(rag, "indexed_lexical_paths", lambda **kwargs: set())
+        monkeypatch.setattr(rag, "prune_missing", prune)
+        monkeypatch.setattr(rag, "index_paths_step", lambda *a, **k: pytest.fail("stale reindex"))
+        progress = prep._step_rag(row)
+        assert events.count("replace") == 1
+        assert ("prune" in events) == (stage == "prune")
+        assert _row(prep, root)["phase"] == "inventory"
+        with closing(prep._connect()) as con:
+            assert con.execute("SELECT rag_hash=content_hash FROM file_refs WHERE root=?", (key,)).fetchone()[0]
+        assert progress is False
+        assert workspace == row["workspace"]
+
+
+def test_inventory_requested_while_pruning_keeps_completed_audit(tmp_path, monkeypatch):
+    with _build(tmp_path, monkeypatch) as (root, prep, rag, _embed):
+        _finish_rag(prep, root)
+        key = str(root)
+        prep._set_project(key, phase="rag", status="queued")
+        row = _row(prep, root)
+        row["force_refresh"] = True
+        prune = rag.prune_missing
+
+        def request_scan(*args, **kwargs):
+            result = prune(*args, **kwargs)
+            assert prep.request_project_inventory(key, content_recheck=True)
+            return result
+
+        monkeypatch.setattr(rag, "prune_missing", request_scan)
+        assert prep._step_rag(row)
+        current = _row(prep, root)
+        assert current["phase"] == "files"
+        assert current["inventory_completed_generation"] == row["inventory_completed_generation"]
+        assert current["inventory_request_generation"] == row["inventory_request_generation"] + 1
+        assert current["inventory_content_recheck_generation"] == current["inventory_request_generation"]
+        assert prep._step(current)
+        assert _row(prep, root)["phase"] == "inventory"
+
+
 def test_reopened_rag_recovers_missing_chunks_after_idle(tmp_path, monkeypatch):
     with _build(tmp_path, monkeypatch) as (root, prep, rag, embed):
         workspace = _finish_rag(prep, root)
