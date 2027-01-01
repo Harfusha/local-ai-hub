@@ -254,10 +254,12 @@ def test_durable_teacher_queue_recovers_expired_worker_and_waits_for_human_revie
     with pytest.raises(ValueError, match="no approved examples"):
         restarted_store.build_manifest(task_type="routing")
 
-    restarted_store.transition(inserted["record_id"], "approved", {
-        "reviewer": "fixture-reviewer", "reason": "Reviewed teacher candidate", "label": "fast",
-    })
-    assert restarted_store.summary()["by_stage"]["approved"] == 1
+    with pytest.raises(ValueError, match="bound human adjudication"):
+        restarted_store.transition(inserted["record_id"], "approved", {
+            "reviewer": "fixture-reviewer", "reason": "Reviewed teacher candidate", "label": "fast",
+        })
+    assert restarted_store.summary()["by_stage"]["approved"] == 0
+    assert restarted_store.get_record(inserted["record_id"], retrieval_authorized=True)["stage"] == "candidate"
 
 
     second = restarted_store.record({**_sample(21), "role": "routing"}, capture_authorized=True)

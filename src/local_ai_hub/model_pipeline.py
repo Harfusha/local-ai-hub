@@ -303,9 +303,18 @@ class ModelPipelineStore:
                 raise KeyError(record_id)
             if stage not in _STAGE_EDGES[row["stage"]]:
                 raise ValueError(f"invalid stage transition: {row['stage']} -> {stage}")
-            if stage == "approved" and any(not isinstance(event.get(key), str) or not event[key].strip()
-                                            for key in ("reviewer", "reason", "label")):
-                raise ValueError("approved transition needs human reviewer, reason, and label")
+            if stage == "approved":
+                teacher_verified = any(
+                    json.loads(item["event_json"]).get("teacher_verified") is True
+                    for item in db.execute(
+                        "SELECT event_json FROM example_events WHERE record_id=?", (record_id,)
+                    ).fetchall()
+                )
+                if teacher_verified:
+                    raise ValueError("teacher-derived approval requires bound human adjudication")
+                if any(not isinstance(event.get(key), str) or not event[key].strip()
+                       for key in ("reviewer", "reason", "label")):
+                    raise ValueError("approved transition needs human reviewer, reason, and label")
             db.execute("UPDATE examples SET stage=?, updated_at=? WHERE record_id=?", (stage, now, record_id))
             db.execute("INSERT INTO example_events(record_id, stage, event_json, created_at) VALUES (?, ?, ?, ?)",
                        (record_id, stage, _json(event), now))

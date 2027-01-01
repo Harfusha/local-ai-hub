@@ -256,11 +256,13 @@ def test_readiness_does_not_count_blank_approved_group_as_independent(tmp_path):
     store.transition(record_id, "candidate", {
         "task": "embedding", "teacher_verified": True,
     })
-    store.transition(record_id, "approved", {
-        "reviewer": "fixture-reviewer", "reason": "synthetic check", "label": "positive",
-    })
     with closing(sqlite3.connect(database)) as db, db:
-        db.execute("UPDATE examples SET group_id='' WHERE record_id=?", (record_id,))
+        # Model a legacy unbound approved row to exercise readiness defenses.
+        db.execute("UPDATE examples SET stage='approved', group_id='' WHERE record_id=?", (record_id,))
+        db.execute(
+            "INSERT INTO example_events(record_id, stage, event_json, created_at) VALUES (?, 'approved', ?, ?)",
+            (record_id, json.dumps({"reviewer": "fixture-reviewer", "reason": "synthetic check", "label": "positive"}), 0.0),
+        )
 
     report = readiness(database, {"embedding": 3})
 
