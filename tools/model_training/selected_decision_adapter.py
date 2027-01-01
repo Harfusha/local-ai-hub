@@ -10,9 +10,9 @@ from .train_decision_classical import _canonical
 from .train_selected_decision import train_selected
 
 
-def _contract(manifest, *, role, output_dir, output_root, limits, seed=17, include_tfidf=False, include_stumps=False):
+def _contract(manifest, *, role, output_dir, output_root, limits, seed=17, include_tfidf=False, include_stumps=False, include_mlp=False):
     digest = _decision_manifest_identity(manifest, role=role)
-    if type(seed) is not int or seed < 0 or type(include_tfidf) is not bool or type(include_stumps) is not bool:
+    if type(seed) is not int or seed < 0 or type(include_tfidf) is not bool or type(include_stumps) is not bool or type(include_mlp) is not bool:
         raise ValueError("invalid selection settings")
     root, destination = Path(output_root).resolve(), Path(output_dir).resolve()
     if destination == root or not destination.is_relative_to(root):
@@ -20,6 +20,8 @@ def _contract(manifest, *, role, output_dir, output_root, limits, seed=17, inclu
     policy = {"role": role, "seed": seed, "limits": dict(limits), "include_tfidf": include_tfidf}
     if include_stumps:
         policy["include_stumps"] = True
+    if include_mlp:
+        policy["include_mlp"] = True
     binding = {"policy": policy, "output": str(destination)}
     policy_sha = hashlib.sha256(_canonical(binding)).hexdigest()
     recipe = {"trainer": f"decision_selected:{role}", "kind": "decision_selected",
@@ -42,7 +44,8 @@ def register_selected_decision(orchestrator, *, manifest, **settings):
             with tempfile.TemporaryDirectory(prefix="decision-job-", dir=destination.parent) as tmp:
                 staged = Path(tmp) / "candidate"
                 result = train_selected(snapshot, policy["role"], policy["limits"], staged,
-                    seed=policy["seed"], include_tfidf=policy["include_tfidf"], include_stumps=policy.get("include_stumps", False))
+                    seed=policy["seed"], include_tfidf=policy["include_tfidf"], include_stumps=policy.get("include_stumps", False),
+                    include_mlp=policy.get("include_mlp", False))
                 if not result["written"]:
                     raise ValueError("no Decision candidate passed development limits")
                 staged.rename(destination)

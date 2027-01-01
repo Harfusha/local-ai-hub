@@ -11,7 +11,9 @@ Supply the approved manifest, role, explicit development limits and a new output
 directory. `--include-tfidf` also trains the text candidate and requires
 authorized text bound into each reviewed example. `--include-stumps` adds a
 bounded, class-weighted gradient-boosted stump candidate over typed features.
-If no useful split exists, the candidate is reported unavailable. The command compares
+If no useful split exists, the candidate is reported unavailable.
+`--include-mlp` adds a compact one-hidden-layer CPU MLP trained on typed
+features. The command compares
 candidates on dev, evaluates only the selected candidate on test, and writes
 an inactive, unqualified artifact and report. If no candidate meets the dev
 limits, it writes no artifact. Independent qualification remains required.
@@ -27,7 +29,7 @@ the service owner's responsibility.
 The same job can be queued with `enqueue-decision` and run with
 `run-decision-cpu --allow-cpu-training` through the shared CLI. Both commands
 require the same absolute manifest, limits, output root and output directory,
-role, seed and optional `--include-tfidf` and `--include-stumps` settings. The output root must be
+role, seed and optional `--include-tfidf`, `--include-stumps` and `--include-mlp` settings. The output root must be
 inside `C:/AI/models`. The queued policy and output identity are checked again
 at execution. A successful CPU job remains unqualified and inactive. Nomic defaults to CPU.
 
