@@ -85,6 +85,47 @@ def test_preprocessing_uses_its_signed_smoke_owner(tmp_path, setup_preparation, 
     assert events == []
 
 
+def test_preprocessing_settings_write_is_revision_fenced(tmp_path, setup_preparation, monkeypatch):
+    from local_ai_hub import config, recipe_preprocessing_activation as activation
+    from local_ai_hub import recipe_preprocessing_smoke, selected_pack_installer
+
+    args, events = setup_preparation
+    args["local"]["plan"]["profile_id"] = "gemma-cpu-short-4k"
+    monkeypatch.setattr(selected_pack_installer, "selected_stock_recipe_candidates",
+                        lambda role: [{"id": "gemma-cpu-short-4k", "recipe": {"threads": 4}}])
+    monkeypatch.setattr(recipe_preprocessing_smoke, "run_staged_preprocessing_smoke",
+                        lambda *a, **k: {"status": "pending_runtime_verification", "install_receipt_sha256": "c" * 64})
+    path = tmp_path / "config.toml"
+    path.write_text("test", encoding="utf-8")
+    revision = ["e" * 64]
+    monkeypatch.setattr(config, "runtime_override_revision", lambda _: revision[0])
+    def preview(*a, **kw):
+        assert kw["install_receipt_sha256"] == "c" * 64
+        return {"config_revision": revision[0], "projection_sha256": "f" * 64}
+    def apply(*a, **kw):
+        assert kw["settings_write_authorized"] is True and kw["expected_projection_sha256"] == "f" * 64
+        events.append("apply")
+        return {"status": "pending_activation"}
+    monkeypatch.setattr(activation, "preview_preprocessing_activation", preview)
+    monkeypatch.setattr(activation, "apply_preprocessing_activation", apply)
+    options = dict(settings_write_authorized=True, config_path=path, expected_config_revision="e" * 64)
+    with pytest.raises(ValueError, match="config_changed"):
+        prep.prepare_qualified_stock_recipe(tmp_path, "preprocessing", **args,
+                                            **{**options, "expected_config_revision": "a" * 64})
+    assert events == []
+    result = prep.prepare_qualified_stock_recipe(tmp_path, "preprocessing", **args, **options)
+    assert events == ["stage", "apply"] and result["status"] == "settings_pending_activation"
+    assert result["runtime_active"] is False
+    events.clear()
+    def changed_preview(*a, **kw):
+        revision[0] = "d" * 64
+        return preview(*a, **kw)
+    monkeypatch.setattr(activation, "preview_preprocessing_activation", changed_preview)
+    result = prep.prepare_qualified_stock_recipe(tmp_path, "preprocessing", **args, **options)
+    assert events == ["stage"] and result["status"] == "settings_not_applied"
+    assert result["install_receipt_sha256"] == "c" * 64
+
+
 def test_failed_smoke_retains_stage_and_prevents_retry(tmp_path, setup_preparation, monkeypatch):
     from local_ai_hub import recipe_staged_stock_smoke
     args, events = setup_preparation

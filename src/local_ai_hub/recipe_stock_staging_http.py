@@ -31,7 +31,8 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
                 "artifact_store_root", "model_root", "runtime_root", "authorize_downloads"}
     if preparing:
         required |= {"authorize_smoke", "memory_limit_mib"}
-    optional = {"artifact_paths", "selection_policy"} | ({"vram_budget_mib"} if preparing else set())
+    optional = {"artifact_paths", "selection_policy"} | (
+        {"vram_budget_mib", "authorize_settings_write", "expected_config_revision"} if preparing else set())
     if (type(payload) is not dict or not required <= set(payload)
             or set(payload) - required - optional
             or payload.get("action") not in ("stage_qualified_stock_recipe", "prepare_qualified_stock_recipe")
@@ -47,6 +48,14 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
             or ("vram_budget_mib" in payload and (type(payload["vram_budget_mib"]) is not int
                 or not 512 <= payload["vram_budget_mib"] <= 131072))):
         return _hold("qualified_preparation_request_invalid", 400)
+    configure = preparing and payload.get("authorize_settings_write") is True
+    if preparing and (
+            ("authorize_settings_write" in payload and type(payload["authorize_settings_write"]) is not bool)
+            or (configure and (payload["role"] != "preprocessing"
+                or type(payload.get("expected_config_revision")) is not str
+                or not _SHA.fullmatch(payload["expected_config_revision"])))
+            or (not configure and "expected_config_revision" in payload)):
+        return _hold("qualified_preparation_settings_invalid", 400)
     run_id = payload["run_id"]
     if (type(run_id) is not str or not _RUN.fullmatch(run_id)
             or headers.get("X-LocalAI-Request-ID") != run_id
@@ -107,6 +116,9 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
                 **({"selection_policy": policy} if policy is not None else {}))
             if local["plan"]["plan_sha256"] != payload["expected_plan_sha256"]:
                 return _hold("qualified_install_plan_changed")
+            config_path = app.config.get("_config_path") if configure else None
+            if configure and type(config_path) is not str:
+                return _hold("qualified_preparation_config_unavailable")
             dispatched = True
             return prepare_qualified_stock_recipe(
                 state, payload["role"], local=local, expected_plan_sha256=payload["expected_plan_sha256"],
@@ -115,7 +127,9 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
                 downloads_authorized=payload["authorize_downloads"], memory_limit_mib=payload["memory_limit_mib"],
                 vram_budget_mib=payload.get("vram_budget_mib"), trusted_public_keys=keys,
                 selection_policy=policy, artifact_paths=payload.get("artifact_paths"), scheduler=app.scheduler, mode=mode, expiry=expiry,
-                connection=handler.connection,
+                connection=handler.connection, settings_write_authorized=configure,
+                config_path=Path(config_path) if configure else None,
+                expected_config_revision=payload.get("expected_config_revision"),
             )
         from .recipe_stock_staging import stage_local_qualified_stock_recipe
 

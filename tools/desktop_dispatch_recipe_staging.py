@@ -22,7 +22,8 @@ from tools.desktop_dispatch_recipe_preprocessing import send_recipe_request
 def prepare_request(args: dict, *, root: Path) -> dict:
     required_args = {"confirmed", "downloads_confirmed", "request_path", "request_sha256"}
     if (type(args) is not dict or not required_args <= set(args)
-            or set(args) - required_args - {"smoke_confirmed", "memory_limit_mib", "vram_budget_mib"}
+            or set(args) - required_args - {"smoke_confirmed", "memory_limit_mib", "vram_budget_mib",
+                                             "settings_confirmed", "expected_config_revision"}
             or args["confirmed"] is not True or type(args["downloads_confirmed"]) is not bool
             or type(args["request_path"]) is not str or type(args["request_sha256"]) is not str
             or re.fullmatch(r"[a-f0-9]{64}", args["request_sha256"]) is None):
@@ -34,6 +35,12 @@ def prepare_request(args: dict, *, root: Path) -> dict:
             or ("vram_budget_mib" in args and (type(args["vram_budget_mib"]) is not int
                 or not 512 <= args["vram_budget_mib"] <= 131072))):
         raise ValueError("Explicit smoke confirmation and valid resource limits are required.")
+    settings = args.get("settings_confirmed", False)
+    revision = args.get("expected_config_revision")
+    if (type(settings) is not bool or (settings and (not smoke or type(revision) is not str
+            or re.fullmatch(r"[a-f0-9]{64}", revision) is None))
+            or (not settings and "expected_config_revision" in args)):
+        raise ValueError("Explicit settings confirmation and the exact configuration revision are required.")
     path = Path(args["request_path"])
     try:
         resolved, base = path.resolve(strict=True), root.resolve(strict=True)
@@ -54,7 +61,10 @@ def prepare_request(args: dict, *, root: Path) -> dict:
             or type(data["expected_plan_sha256"]) is not str
             or re.fullmatch(r"[a-f0-9]{64}", data["expected_plan_sha256"]) is None):
         raise ValueError("Invalid qualified staging request.")
+    if settings and data["role"] != "preprocessing":
+        raise ValueError("Combined settings write supports qualified CPU preprocessing only.")
     return {**data, "action": "prepare_qualified_stock_recipe" if smoke else "stage_qualified_stock_recipe",
+            **({"authorize_settings_write": True, "expected_config_revision": revision} if settings else {}),
             "confirm": True, "authorize_downloads": args["downloads_confirmed"], "run_id": uuid.uuid4().hex,
             **({"authorize_smoke": True, "memory_limit_mib": args["memory_limit_mib"]} if smoke else {}),
             **({"vram_budget_mib": args["vram_budget_mib"]} if smoke and "vram_budget_mib" in args else {}),
@@ -79,17 +89,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--authorize-smoke", action="store_true", help="Run bounded native smoke after staging")
     parser.add_argument("--memory-limit-mib", type=int)
     parser.add_argument("--vram-budget-mib", type=int)
+    parser.add_argument("--authorize-settings-write", action="store_true", help="Write pending CPU preprocessing settings")
+    parser.add_argument("--expected-config-revision")
     args = parser.parse_args(argv)
     if not args.confirm:
         parser.error("--confirm is required")
     if (args.authorize_smoke != (args.memory_limit_mib is not None)
             or (args.vram_budget_mib is not None and not args.authorize_smoke)):
         parser.error("Smoke requires --authorize-smoke and --memory-limit-mib")
+    if (args.authorize_settings_write != (args.expected_config_revision is not None)
+            or (args.authorize_settings_write and not args.authorize_smoke)):
+        parser.error("Settings write requires smoke authorization and --expected-config-revision")
     from tools.desktop import HubControl
     result = dispatch_recipe_staging(HubControl(args.config), {
         "confirmed": True, "downloads_confirmed": args.authorize_downloads,
         "request_path": args.request, "request_sha256": args.sha256,
         **({"smoke_confirmed": True, "memory_limit_mib": args.memory_limit_mib} if args.authorize_smoke else {}),
+        **({"settings_confirmed": True, "expected_config_revision": args.expected_config_revision}
+           if args.authorize_settings_write else {}),
         **({"vram_budget_mib": args.vram_budget_mib} if args.vram_budget_mib is not None else {}),
     })
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))

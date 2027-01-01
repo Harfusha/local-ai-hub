@@ -47,6 +47,20 @@ def test_combined_preparation_requires_explicit_smoke_and_budget(tmp_path):
     assert preprocessing["action"] == "prepare_qualified_stock_recipe" and preprocessing["authorize_smoke"]
 
 
+def test_settings_write_requires_explicit_revision_and_preprocessing(tmp_path):
+    args = {**request_file(tmp_path, role="preprocessing"), "smoke_confirmed": True,
+            "memory_limit_mib": 1024, "settings_confirmed": True, "expected_config_revision": "b" * 64}
+    payload = staging.prepare_request(args, root=tmp_path)
+    assert payload["authorize_settings_write"] is True and payload["expected_config_revision"] == "b" * 64
+    for changes in ({"settings_confirmed": False}, {"expected_config_revision": "bad"},
+                    {"smoke_confirmed": False}):
+        with pytest.raises(ValueError):
+            staging.prepare_request({**args, **changes}, root=tmp_path)
+    args = {**args, **request_file(tmp_path, role="embedding")}
+    with pytest.raises(ValueError):
+        staging.prepare_request(args, root=tmp_path)
+
+
 def test_staging_rejects_embedded_authorization_and_unknown_role(tmp_path):
     for changes in ({"authorize_downloads": True}, {"role": "unknown"}, {"expected_plan_sha256": "bad"}):
         with pytest.raises(ValueError):

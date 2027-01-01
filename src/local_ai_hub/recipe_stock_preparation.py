@@ -15,6 +15,8 @@ def prepare_qualified_stock_recipe(
     artifact_paths: dict[str, str] | None = None,
     trusted_public_keys: tuple[str, ...], selection_policy: dict | None,
     scheduler: Any, mode: Any, expiry: datetime, connection: Any,
+    settings_write_authorized: bool = False, config_path: Path | None = None,
+    expected_config_revision: str | None = None,
 ) -> dict:
     """Caller owns the exclusive resource fence and explicit stage/smoke consent."""
     from . import http_server as services
@@ -28,6 +30,19 @@ def prepare_qualified_stock_recipe(
 
     if staging_authorized is not True or smoke_authorized is not True or type(downloads_authorized) is not bool:
         raise PortablePackError("qualified_preparation_authorization_required")
+    if type(settings_write_authorized) is not bool:
+        raise PortablePackError("qualified_preparation_settings_authorization_invalid")
+    if settings_write_authorized:
+        import re
+        from .config import runtime_override_revision
+        if (role != "preprocessing" or not isinstance(config_path, Path) or not config_path.is_absolute()
+                or config_path.resolve() != config_path or not config_path.is_file()
+                or type(expected_config_revision) is not str
+                or re.fullmatch(r"[a-f0-9]{64}", expected_config_revision) is None
+                or runtime_override_revision(config_path) != expected_config_revision):
+            raise PortablePackError("qualified_preparation_config_changed")
+    elif config_path is not None or expected_config_revision is not None:
+        raise PortablePackError("qualified_preparation_settings_authorization_invalid")
     plan = local["plan"]
     ram = local["hardware_evidence"]["static_capabilities"]["installed_physical_ram_bytes"]
     backend = plan["actual_capability"].get("backend")
@@ -114,5 +129,30 @@ def prepare_qualified_stock_recipe(
     except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError, OverflowError):
         return {"success": False, "status": "staged_smoke_unconfirmed", "stage_receipt_sha256": digest,
                 "plan_sha256": expected_plan_sha256, "do_not_retry": True, "activation_authorized": False}
-    return {"success": True, **staged, **smoke, "status": expected_status, "smoke_performed": True,
-            "activation_authorized": False, "runtime_active": False}
+    prepared = {**staged, **smoke, "status": expected_status, "smoke_performed": True,
+                "activation_authorized": False, "runtime_active": False}
+    if not settings_write_authorized:
+        return {"success": True, **prepared}
+    started = False
+    try:
+        from .config import runtime_override_revision
+        from .recipe_preprocessing_activation import preview_preprocessing_activation, apply_preprocessing_activation
+        inputs = {"expected_plan_sha256": expected_plan_sha256,
+                  "install_receipt_sha256": smoke["install_receipt_sha256"],
+                  "memory_limit_mib": memory_limit_mib, "trusted_public_keys": trusted_public_keys,
+                  **({"selection_policy": selection_policy} if selection_policy is not None else {})}
+        if not current() or runtime_override_revision(config_path) != expected_config_revision:
+            raise PortablePackError("qualified_preparation_config_changed")
+        projection = preview_preprocessing_activation(config_path, state, **inputs)
+        if (projection["config_revision"] != expected_config_revision or not current()
+                or runtime_override_revision(config_path) != expected_config_revision):
+            raise PortablePackError("qualified_preparation_config_changed")
+        started = True
+        receipt = apply_preprocessing_activation(
+            config_path, state, **inputs, expected_projection_sha256=projection["projection_sha256"],
+            settings_write_authorized=True,
+        )
+        return {"success": True, **prepared, "status": "settings_pending_activation", "settings_receipt": receipt}
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError, OverflowError):
+        return {"success": False, **prepared, "status": "settings_unconfirmed" if started else "settings_not_applied",
+                "do_not_retry": started, "activation_authorized": False, "runtime_active": False}

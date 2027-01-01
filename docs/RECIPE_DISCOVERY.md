@@ -327,6 +327,15 @@ activation remain separate. If smoke is unconfirmed, inspect the returned
 stage receipt and journal before any further operation. CPU preprocessing
 uses its dedicated smoke verifier and returns pending runtime verification.
 
+For the supported CPU preprocessing recipe, add
+`--authorize-settings-write --expected-config-revision <sha256>` to the
+explicit smoke command to write pending settings after verification. The
+revision is checked before staging and again before the existing revision-fenced
+settings writer runs. The result includes the settings receipt for rollback.
+This option never reloads a service or proves runtime activation. If the
+write is unconfirmed, inspect the configuration revision and journal before
+any further operation.
+
 ## Local CPU embedding comparison
 
 The same local operator route accepts `evaluate_cpu_embedding_recipes` for

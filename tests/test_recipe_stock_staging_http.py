@@ -46,6 +46,8 @@ def test_preparation_requires_separate_smoke_consent_and_idle_resources(tmp_path
     payload.update(action="prepare_qualified_stock_recipe", authorize_smoke=True, memory_limit_mib=1024,
                    model_root="C:/AI/models", runtime_root=str(tmp_path / "runtime"))
     assert handle_qualified_stock_staging(handler, {**payload, "authorize_smoke": False})["status_code"] == 400
+    assert handle_qualified_stock_staging(handler, {**payload, "authorize_settings_write": True,
+                                                    "expected_config_revision": "b" * 64})["status_code"] == 400
     assert handle_qualified_stock_staging(handler, {**payload, "memory_limit_mib": True})["status_code"] == 400
     releases = []
     jobs = SimpleNamespace(try_begin_exclusive_resource_release=lambda: "c" * 32,
