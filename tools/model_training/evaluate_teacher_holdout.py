@@ -250,19 +250,88 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
             "activation_eligible": False}
 
 
+def evaluate_teacher_training_admission(database: Path, manifest: dict, gold: list[dict], *,
+                                        teacher_model: str, teacher_revision: str, policy: dict) -> dict:
+    """Assess explicit local training-review policy; never authorize training or activation.
+
+    Evidence is recomputed from the sealed manifest and independently attested gold.
+    The policy must pin the exact evidence and teacher. Synthetic evidence can only
+    establish synthetic acceptance.
+    """
+    import math
+
+    required = {"schema", "task", "manifest_task_type", "teacher", "manifest_sha256",
+                "gold_sha256", "data_class", "min_groups", "min_accuracy",
+                "min_answer_coverage", "min_negative_groups", "max_false_acceptance"}
+    if type(policy) is not dict or set(policy) != required or policy["schema"] != "teacher-training-policy-v1":
+        raise ValueError("invalid teacher training policy")
+    if policy["data_class"] not in ("synthetic-fixture", "operator-reviewed-local"):
+        raise ValueError("explicit teacher data class required")
+    for key in ("min_groups", "min_negative_groups"):
+        if type(policy[key]) is not int or policy[key] < (1 if key == "min_groups" else 0):
+            raise ValueError("invalid teacher policy count")
+    for key in ("min_accuracy", "min_answer_coverage", "max_false_acceptance"):
+        value = policy[key]
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
+            raise ValueError("invalid teacher policy threshold")
+    for row in manifest.get("examples", []):
+        provenance = row.get("sample", {}).get("provenance")
+        if not isinstance(provenance, dict) or not isinstance(provenance.get("source"), str) or not provenance["source"].strip():
+            raise ValueError("teacher source provenance required")
+        synthetic = (provenance.get("synthetic") is True
+                     or provenance.get("evidence_class") == "synthetic-fixture"
+                     or provenance["source"].strip().casefold().startswith("synthetic"))
+        if synthetic != (policy["data_class"] == "synthetic-fixture"):
+            raise ValueError("teacher data class differs from source provenance")
+    if policy["data_class"] == "operator-reviewed-local":
+        from local_ai_hub.pipeline_manifest_validation import require_forward_available
+        require_forward_available(manifest)
+    result = evaluate_teacher_holdout(database, manifest, gold, teacher_model=teacher_model,
+                                      teacher_revision=teacher_revision)
+    for key in ("task", "manifest_task_type", "teacher", "manifest_sha256", "gold_sha256"):
+        if policy[key] != result[key]:
+            raise ValueError("teacher policy evidence identity mismatch: " + key)
+    reasons = []
+    groups = result["group_evaluation"]
+    if groups["total"] < policy["min_groups"]:
+        reasons.append("insufficient_groups")
+    if result["accuracy_all"] < policy["min_accuracy"]:
+        reasons.append("accuracy_below_policy")
+    if result["answer_coverage"] < policy["min_answer_coverage"]:
+        reasons.append("coverage_below_policy")
+    if result["task"] == "decision":
+        assessed = groups["fully_assessed_negative_groups"]
+        if assessed < max(1, policy["min_negative_groups"]):
+            reasons.append("insufficient_negative_groups")
+        if assessed and groups["fully_assessed_negative_groups_with_false_accept"] / assessed > policy["max_false_acceptance"]:
+            reasons.append("false_acceptance_above_policy")
+    elif policy["min_negative_groups"] != 0:
+        raise ValueError("negative group policy only applies to decision")
+    return {"schema": "teacher-training-assessment-v1", "data_class": policy["data_class"],
+            "status": "review_required" if not reasons else "rejected", "reasons": reasons,
+            "policy_sha256": _digest(policy), "evaluation": result, "training_authorized": False,
+            "activation_eligible": False}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("database", "manifest", "gold"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--teacher-model", required=True)
     parser.add_argument("--teacher-revision", required=True)
+    parser.add_argument("--qualification-policy", type=Path, help="Optional explicit training-review policy JSON")
     parser.add_argument("--confirm-local-evaluation", action="store_true", required=True)
     args = parser.parse_args(argv)
     try:
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
         gold = json.loads(args.gold.read_text(encoding="utf-8"))
-        result = evaluate_teacher_holdout(args.database, manifest, gold, teacher_model=args.teacher_model,
-                                          teacher_revision=args.teacher_revision)
+        if args.qualification_policy:
+            policy = json.loads(args.qualification_policy.read_text(encoding="utf-8"))
+            result = evaluate_teacher_training_admission(args.database, manifest, gold, teacher_model=args.teacher_model,
+                                                         teacher_revision=args.teacher_revision, policy=policy)
+        else:
+            result = evaluate_teacher_holdout(args.database, manifest, gold, teacher_model=args.teacher_model,
+                                             teacher_revision=args.teacher_revision)
         print(json.dumps(result, sort_keys=True, allow_nan=False))
         return 0
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:

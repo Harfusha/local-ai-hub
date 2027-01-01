@@ -64,6 +64,23 @@ Production quality targets require representative reviewed data and explicit
 acceptance criteria.
 
 
+## Teacher quality before reviewed preprocessing training
+
+The shared Qwen and Gemma preflight requires `training.teacher_quality` for
+`operator-reviewed-local` jobs. Supply absolute local `database_path`,
+`gold_path` and `policy_path`, file-byte `gold_sha256` and `policy_sha256`,
+`teacher_model`, `teacher_revision`, and `evaluation_sha256`. The latter
+is the SHA-256 of canonical UTF-8 JSON for the evaluation object, using sorted
+keys and compact separators. The policy pins the approved manifest, canonical
+gold and teacher identity and specifies minimum group, accuracy and coverage
+thresholds. Use `python -m tools.model_training.evaluate_teacher_holdout
+--help` for the local assessment command and `--qualification-policy`.
+
+Preflight recomputes the assessment against the exact approved manifest.
+A passing assessment still requires operator review and separate resource
+admission. It grants no training or activation authority. Synthetic fixtures
+remain separate. This preflight applies to shared preprocessing jobs.
+
 ## Teacher queue selection
 
 `POST /api/model-training/teacher/run` accepts

@@ -23,6 +23,44 @@ QWEN_TRAINER = "preprocessing_qwen_shared"
 GEMMA_TRAINER = "preprocessing_gemma_qat"
 
 
+def _require_teacher_quality(manifest: dict, approved: dict) -> None:
+    training = manifest["training"]
+    if training.get("data_class") != "operator-reviewed-local":
+        return
+    quality = training.get("teacher_quality")
+    keys = {"database_path", "gold_path", "gold_sha256", "policy_path", "policy_sha256",
+            "teacher_model", "teacher_revision", "evaluation_sha256"}
+    if not isinstance(quality, dict) or set(quality) != keys:
+        raise ValueError("reviewed training requires pinned teacher quality evidence")
+    for key in ("database_path", "gold_path", "policy_path"):
+        value = quality[key]
+        if not isinstance(value, str) or not Path(value).is_absolute() or Path(value).is_symlink() or not Path(value).is_file():
+            raise ValueError("teacher evidence requires absolute existing regular files")
+    for key in ("teacher_model", "teacher_revision"):
+        if not isinstance(quality[key], str) or not quality[key].strip():
+            raise ValueError("exact teacher identity required")
+    gold_hash = quality["gold_sha256"]
+    if not isinstance(gold_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", gold_hash):
+        raise ValueError("invalid pinned teacher gold SHA-256")
+    with Path(quality["gold_path"]).open("rb") as stream:
+        raw = stream.read(16 * 1024 * 1024 + 1)
+    if len(raw) > 16 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != gold_hash:
+        raise ValueError("teacher gold identity mismatch or size limit exceeded")
+    gold = json.loads(raw.decode("utf-8"))
+    policy = read_pinned_json(Path(quality["policy_path"]), quality["policy_sha256"])
+    if policy.get("data_class") != "operator-reviewed-local" or policy.get("task") != "preprocessing":
+        raise ValueError("reviewed preprocessing requires matching teacher policy")
+    from .evaluate_teacher_holdout import evaluate_teacher_training_admission
+
+    assessment = evaluate_teacher_training_admission(Path(quality["database_path"]), approved, gold,
+        teacher_model=quality["teacher_model"], teacher_revision=quality["teacher_revision"], policy=policy)
+    evaluation_bytes = json.dumps(assessment["evaluation"], ensure_ascii=False, sort_keys=True,
+                                  separators=(",", ":"), allow_nan=False).encode("utf-8")
+    if (assessment["status"] != "review_required" or assessment["data_class"] != "operator-reviewed-local"
+            or hashlib.sha256(evaluation_bytes).hexdigest() != quality["evaluation_sha256"]):
+        raise ValueError("teacher quality assessment rejected or identity changed")
+
+
 def _preprocessing_inputs(manifest_path: Path, approved_path: Path, target: str) -> tuple[dict, str]:
     manifest_path = manifest_path.resolve(strict=True)
     approved_path = approved_path.resolve(strict=True)
@@ -40,6 +78,7 @@ def _preprocessing_inputs(manifest_path: Path, approved_path: Path, target: str)
     if not isinstance(training, dict):
         raise ValueError("preprocessing training settings required")
     validate_preprocessing_data_class(approved, training.get("data_class"))
+    _require_teacher_quality(manifest, approved)
     rows = export_preprocessing_sft_rows(approved)
     seen = {key: {} for key in ("id", "group_id", "source_sha256")}
     for split, examples in rows.items():
@@ -295,6 +334,18 @@ class SharedTrainingService:
             raise ValueError("completed Decision report identity changed")
 
     def run(self, job_id: str) -> dict:
+        job = self.orchestrator.store.get_job(job_id)
+        if job is not None and job["recipe"].get("trainer") == GEMMA_TRAINER:
+            recipe = job["recipe"]
+            manifest = read_pinned_json(Path(recipe["run_manifest_path"]), job["manifest_sha256"])
+            if manifest.get("training", {}).get("data_class") == "operator-reviewed-local":
+                approved_path = recipe.get("approved_manifest_path")
+                if not isinstance(approved_path, str) or not approved_path:
+                    raise ValueError("reviewed Gemma job requires approved manifest")
+                pins = validate_gemma_shared_job(Path(recipe["run_manifest_path"]), Path(approved_path),
+                                                 model_store=self.model_store)
+                if pins["manifest"] != job["manifest_sha256"]:
+                    raise ValueError("queued Gemma manifest changed")
         result = self.orchestrator.run(
             job_id, admit=lambda recipe: self.admit({"phase": "dispatch", "recipe": dict(recipe)}) is True)
         if result.get("reused") is True:
