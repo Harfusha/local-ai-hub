@@ -37,17 +37,20 @@ def test_adaptive_output_reuses_prompt_estimate_for_dispatch_and_rejection(
     service, runtime = _configured(tmp_path)
     prompt = "Exact task."
     original_estimate = service_generation.estimate_tokens
-    adaptive_prompt_estimates = []
+    relevant_estimates = []
 
     def estimate_once(text):
-        caller = sys._getframe(1)
-        if text == prompt and caller.f_code.co_name == "_generate":
-            adaptive_prompt_estimates.append(text)
+        caller = sys._getframe(1).f_code.co_name
+        if text in {prompt, system}:
+            relevant_estimates.append((text, caller))
         return original_estimate(text)
 
     monkeypatch.setattr(service_generation, "estimate_tokens", estimate_once)
     result = _generate(service, prompt, system)
-    assert adaptive_prompt_estimates == [prompt]
+    assert relevant_estimates.count((prompt, "_generate")) == 1
+    assert relevant_estimates.count((prompt, "prepare_candidate")) == 0
+    assert relevant_estimates.count((system, "_generate")) == 1
+    assert relevant_estimates.count((system, "prepare_candidate")) == 0
     if expect_success:
         assert result["success"] is True, result
         assert len(runtime.calls) == 1
@@ -55,6 +58,50 @@ def test_adaptive_output_reuses_prompt_estimate_for_dispatch_and_rejection(
     else:
         assert result["success"] is False and result["error_code"] == "context_budget_exceeded", result
         assert not runtime.calls
+
+
+def test_adaptive_output_reestimates_changed_candidate_prompt_and_system(tmp_path, monkeypatch):
+    import local_ai_hub.caveman_instructions as caveman_instructions
+    import local_ai_hub.service_generation as service_generation
+
+    service, runtime = _configured(tmp_path)
+    original_prompt = "Exact task."
+    original_system = TASK_PREPARATION_SYSTEM
+    first_prompt, first_system = "Prepared prompt v1", "Prepared system v1"
+    changed_prompt, changed_system = "Prepared prompt v2", "Prepared system v2"
+    compact_calls = []
+
+    monkeypatch.setattr(caveman_instructions, "caveman_flags", lambda *_args: (True, False))
+
+    def compact_local_prompt(_prompt, _system, **_kwargs):
+        compact_calls.append(True)
+        return (first_prompt, first_system) if len(compact_calls) == 1 else (changed_prompt, changed_system)
+
+    monkeypatch.setattr(caveman_instructions, "compact_local_prompt", compact_local_prompt)
+    original_estimate = service_generation.estimate_tokens
+    estimate_counts = {}
+
+    def count_estimate(text):
+        caller = sys._getframe(1).f_code.co_name
+        if text in {first_prompt, first_system, changed_prompt, changed_system}:
+            key = (text, caller)
+            estimate_counts[key] = estimate_counts.get(key, 0) + 1
+        return original_estimate(text)
+
+    monkeypatch.setattr(service_generation, "estimate_tokens", count_estimate)
+    result = _generate(service, original_prompt, original_system)
+
+    assert result["success"] is True, result
+    assert len(compact_calls) >= 2
+    assert estimate_counts[(first_prompt, "_generate")] == 1
+    assert estimate_counts.get((first_prompt, "prepare_candidate"), 0) == 0
+    assert estimate_counts[(first_system, "_generate")] == 1
+    assert estimate_counts[(first_system, "prepare_candidate")] == 1
+    assert estimate_counts[(changed_prompt, "prepare_candidate")] >= 1
+    assert estimate_counts[(changed_system, "prepare_candidate")] >= 1
+    assert len(runtime.calls) == 1
+    assert runtime.calls[0]["payload"]["prompt"] == changed_prompt
+    assert runtime.calls[0]["payload"]["system"] == changed_system
 
 
 @pytest.mark.parametrize("prompt,format", [

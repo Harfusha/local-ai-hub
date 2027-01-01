@@ -601,10 +601,18 @@ class ServiceGenerationMixin:
             max_tokens = min(max_tokens, max(256, available - prompt_share))
         def prepare_candidate(candidate: str, resource_options: Mapping[str, Any] | None = None) -> tuple[Any, dict[str, Any], Any]:
             candidate_prompt, candidate_system = candidate_text(candidate)
-            candidate_fixed_tokens = fixed_input_tokens + estimate_tokens(candidate_system) - estimate_tokens(system)
+            candidate_fixed_tokens = (
+                fixed_input_tokens if candidate_system == system
+                else fixed_input_tokens + estimate_tokens(candidate_system) - estimate_tokens(system)
+            )
+            candidate_prompt_tokens = (
+                adaptive_prompt_tokens
+                if adaptive_output and candidate_prompt == prompt
+                else estimate_tokens(candidate_prompt)
+            )
             hint = self.model_policy.profile(
                 candidate, role=role, task_strategy=task_strategy,
-                input_tokens=estimate_tokens(candidate_prompt) + candidate_fixed_tokens,
+                input_tokens=candidate_prompt_tokens + candidate_fixed_tokens,
                 output_tokens=max_tokens, background=background_generation, vram_free_mb=vram_free,
                 context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
