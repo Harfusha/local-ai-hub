@@ -28,8 +28,8 @@ def test_retrieval_capture_gate_reports_configuration_without_exposing_roots(tmp
     assert scoped.get_stats()["retrieval_capture_gate"] == "stopped"
 
 
-def test_personal_capture_roots_require_registry_membership(tmp_path):
-    roots = [tmp_path / "approved", tmp_path / "unregistered"]
+def test_personal_capture_roots_require_registry_membership_and_approved_name(tmp_path):
+    roots = [tmp_path / ".local-ai-hub", tmp_path / "MutagenApp", tmp_path / "WoodTycoon"]
     for root in roots:
         (root / "src").mkdir(parents=True)
     collector = LayaTrainingCollector(
@@ -39,7 +39,7 @@ def test_personal_capture_roots_require_registry_membership(tmp_path):
         personal_code_roots=[str(root / "src") for root in roots],
     )
 
-    collector.restrict_personal_roots([str(roots[0])])
+    collector.restrict_personal_roots([str(roots[0]), str(roots[1])])
 
     approved_root = os.path.normcase(str(roots[0].resolve()))
     approved_code_root = os.path.normcase(str((roots[0] / "src").resolve()))
@@ -48,6 +48,49 @@ def test_personal_capture_roots_require_registry_membership(tmp_path):
     collector.restrict_personal_roots(())
     assert collector.personal_roots == frozenset()
     assert collector._personal_code_routes == {}
+
+
+def test_personal_capture_allowlist_matches_explicitly_approved_project_names(tmp_path):
+    names = (
+        ".local-ai-hub", "local-ai-hub", "Scan2Cad", "DRD-OS", "WoodTycoon",
+        "Shpotify", "Home", "Home Dashboard", "Home Crypto", "MutaUI", "Portfolio",
+        "Klinika", "Software Inc", "MutagenApp",
+    )
+    roots = [tmp_path / name for name in names]
+    for root in roots:
+        (root / "src").mkdir(parents=True)
+    collector = LayaTrainingCollector(
+        tmp_path / "laya.jsonl", tmp_path / "dpo.jsonl", tmp_path / "triplet.jsonl",
+        enabled=True, mode="personal",
+        personal_roots=[str(root) for root in roots],
+        personal_code_roots=[str(root / "src") for root in roots],
+    )
+
+    collector.restrict_personal_roots([str(root) for root in roots])
+
+    assert {Path(root).name.casefold() for root in collector.personal_roots} == {
+        ".local-ai-hub", "local-ai-hub", "scan2cad", "drd-os", "woodtycoon",
+        "shpotify", "home", "home dashboard", "home crypto",
+    }
+
+
+def test_manual_personal_root_requires_exact_opt_in_and_registry_membership(tmp_path):
+    root = tmp_path / "Software Inc"
+    (root / "src").mkdir(parents=True)
+    collector = LayaTrainingCollector(
+        tmp_path / "laya.jsonl", tmp_path / "dpo.jsonl", tmp_path / "triplet.jsonl",
+        enabled=True, mode="personal", personal_roots=[str(root)],
+        personal_code_roots=[str(root / "src")], manual_personal_roots=[str(root)],
+    )
+
+    collector.restrict_personal_roots([str(root)])
+
+    approved_root = os.path.normcase(str(root.resolve()))
+    approved_code_root = os.path.normcase(str((root / "src").resolve()))
+    assert collector.personal_roots == frozenset({approved_root})
+    assert collector._personal_code_routes == {approved_root: frozenset({approved_code_root})}
+    collector.restrict_personal_roots(())
+    assert collector.personal_roots == frozenset()
 
 
 def _source_row(root, relative):

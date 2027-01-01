@@ -115,6 +115,7 @@ class AppRuntimeMixin:
             mode=training_capture_cfg.get("mode", "metadata"),
             personal_roots=training_capture_cfg.get("personal_roots", []),
             personal_code_roots=training_capture_cfg.get("personal_code_roots", []),
+            manual_personal_roots=training_capture_cfg.get("manual_personal_roots", []),
         )
         import sqlite3
         from .model_pipeline import ModelPipelineStore
@@ -178,7 +179,17 @@ class AppRuntimeMixin:
             max_payload_bytes=int(agent_state_cfg.get("max_payload_bytes", 65536)),
         )
         from .retrieval_candidates import RetrievalCandidateStore
-        self.training_collector.bind_retrieval_store(RetrievalCandidateStore(self.agent_state))
+        capture_roots = (
+            [*training_capture_cfg.get("personal_roots", []),
+             *training_capture_cfg.get("manual_personal_roots", [])]
+            if training_capture_enabled and training_capture_cfg.get("mode") == "personal"
+            and self.model_pipeline is not None else []
+        )
+        self.training_collector.bind_retrieval_store(RetrievalCandidateStore(
+            self.agent_state,
+            model_pipeline=self.model_pipeline,
+            capture_personal_roots=capture_roots,
+        ))
         self.agent_tasks = TaskStore(self.agent_state)
         self.agent_tasks.code_index = self.code_index
         self.agent_tasks.repo_state = self.repo_state
@@ -302,7 +313,7 @@ class AppRuntimeMixin:
         from .rag_workspace_router import RAGWorkspaceRouter
         self.rag = RAGWorkspaceRouter(RAGStore(self.config, self.services))
         self.services.set_rag(self.rag)
-        self.preprocessor = ProjectPreprocessor(self.config, self.services, self.rag, self.scheduler, self.runtime, self.repo_tools, self.code_index, self.learner, self.deterministic, telemetry=self.telemetry, background_gpu=self.background_gpu, external_tools=self.external_tools, debug_traces=self.debug_traces)
+        self.preprocessor = ProjectPreprocessor(self.config, self.services, self.rag, self.scheduler, self.runtime, self.repo_tools, self.code_index, self.learner, self.deterministic, telemetry=self.telemetry, background_gpu=self.background_gpu, external_tools=self.external_tools, debug_traces=self.debug_traces, model_pipeline=self.model_pipeline)
         self.services.set_preprocessor(self.preprocessor)
         from .registered_project_snapshot import registered_project_roots
         capture_registry = registered_project_roots(
@@ -310,6 +321,7 @@ class AppRuntimeMixin:
         )
         self.training_collector.restrict_personal_roots(
             tuple(row.root for row in capture_registry.rows) if capture_registry.complete else ()
+        )
         self.code_index.set_reindex_callback(self.preprocessor.notify_path_changed)
         self.code_index.set_eviction_callback(self.preprocessor.note_code_index_evictions)
         self.code_index.set_evicted_root_request_callback(self.preprocessor.request_code_index_rebuild)

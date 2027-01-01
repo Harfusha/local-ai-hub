@@ -51,6 +51,10 @@ _CAPTURE_SCOPE: ContextVar[tuple[str, tuple[str, ...]] | None] = ContextVar("tra
 _CODE_EXTENSIONS = frozenset(".py .rs .ts .tsx .js .jsx .cs .c .cpp .h .hpp .java .kt .go .rb .php .sh .ps1 .swift .vue .lua .gd".split())
 _EXCLUDED_COMPONENTS = frozenset("docs doc documentation uploads upload imports import assets asset sourceassets source_assets media images image sounds audio video scenarios scenario campaigns campaign saves save logs log evidence reports report benchmarks benchmark snapshots fixtures fixture test-data test_data generated gen build dist bin obj target node_modules vendor third_party third-party data dataset datasets cache scratch temp tmp private secrets secret credentials credential config configs configuration settings env models".split())
 _SENSITIVE_FILENAME = re.compile(r"(?:^|[_-])(secrets?|credentials?|passwords?|api[_-]?keys?|private[_-]?keys?|auth[_-]?tokens?|access[_-]?tokens?|config(?:uration)?|settings)(?:$|[_-])", re.I)
+_APPROVED_PERSONAL_ROOT_NAMES = frozenset({
+    ".local-ai-hub", "local-ai-hub", "scan2cad", "drd-os", "woodtycoon",
+    "shpotify", "home", "home dashboard", "home crypto",
+})
 
 _CANDIDATE_SKIP_REASONS = frozenset({
     "scope_unavailable", "source_binding_unavailable", "source_identity_unavailable",
@@ -193,11 +197,17 @@ class LayaTrainingCollector:
         enabled: bool = False,
         *, mode: str = "metadata", personal_roots: list[str] | tuple[str, ...] = (),
         personal_code_roots: list[str] | tuple[str, ...] = (),
+        manual_personal_roots: list[str] | tuple[str, ...] = (),
     ) -> None:
         self.enabled = bool(enabled)
         self.mode = mode if mode in ("metadata", "personal") else "metadata"
+        manual_roots = frozenset(
+            resolved for root in manual_personal_roots
+            if (resolved := _canonical_personal_root(root)) is not None
+        ) if self.enabled and self.mode == "personal" else frozenset()
+        self._manual_personal_roots = manual_roots
         requested_roots = frozenset(
-            resolved for root in personal_roots
+            resolved for root in (*personal_roots, *manual_personal_roots)
             if (resolved := _canonical_personal_root(root)) is not None
         ) if self.enabled and self.mode == "personal" else frozenset()
         code_routes: dict[str, set[str]] = {}
@@ -237,10 +247,12 @@ class LayaTrainingCollector:
         self._candidate_omissions: Counter[str] = Counter()
 
     def restrict_personal_roots(self, registered_roots: Sequence[str | Path]) -> None:
-        """Keep configured personal roots only when present in complete project registry."""
+        """Keep only configured roots that are registered and explicitly approved."""
         registered = frozenset(
             canonical for root in registered_roots
             if (canonical := _canonical_personal_root(root)) is not None
+            and (Path(canonical).name.casefold() in _APPROVED_PERSONAL_ROOT_NAMES
+                 or canonical in self._manual_personal_roots)
         )
         self._personal_code_routes = {
             root: paths for root, paths in self._personal_code_routes.items() if root in registered
