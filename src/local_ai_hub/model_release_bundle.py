@@ -30,7 +30,7 @@ MAX_MANIFEST_BYTES = 256 * 1024
 _MAX_MEMBERS = 64
 _MAX_PRESETS = 64
 _ROLES = frozenset({
-    "preprocessing", "primary", "background_code", "draft_code", "fast_code",
+    "preprocessing", "embedding", "vision", "primary", "background_code", "draft_code", "fast_code",
     "heavy_code", "reasoning", "general", "opencode",
 })
 _WINDOWS_RESERVED = frozenset({"CON", "PRN", "AUX", "NUL",

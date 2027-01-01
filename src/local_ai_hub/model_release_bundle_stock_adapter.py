@@ -68,12 +68,11 @@ def bind_bundle_preset_to_stock_plan(
     stock_plan: Mapping[str, Any],
     stock_pack: PortableStockPack,
 ) -> BundleStockBinding:
-    """Return an inert handoff only when the exact preprocessing stock pack matches.
+    """Return an inert handoff for an exact, locally qualified stock role.
 
     `current_route` must come from the existing managed configuration owner.
-    This function intentionally supports only the role whose meaning is shared
-    by both current schemas (`preprocessing`). Other role mappings need an
-    explicit repository-owned contract before they can use stock staging.
+    Only roles with matching bundle, selected-stock, and qualified-plan
+    contracts may bind. Route discovery stays with the role-specific owner.
     """
     _fail(isinstance(bundle, ModelReleaseBundle), "bundle_type_invalid")
     _fail(isinstance(stock_plan, Mapping) and isinstance(stock_pack, PortableStockPack),
@@ -104,7 +103,8 @@ def bind_bundle_preset_to_stock_plan(
     except BundleError as exc:
         raise BundleStockBindingError(str(exc)) from None
 
-    _fail(preset.role == "preprocessing" and stock_plan.get("role") == "preprocessing",
+    role = preset.role
+    _fail(role in {"embedding", "preprocessing"} and stock_plan.get("role") == role,
           "bundle_stock_role_mismatch")
     _fail(stock_plan.get("profile_id") == stock_pack.profile_id
           and stock_plan.get("manifest_sha256") == stock_pack.manifest_sha256,
@@ -124,8 +124,7 @@ def bind_bundle_preset_to_stock_plan(
     except (TypeError, ValueError, UnicodeDecodeError):
         raise BundleStockBindingError("stock_manifest_invalid") from None
     _fail(type(manifest) is dict and manifest.get("profile_id") == stock_pack.profile_id
-          and manifest.get("role") == "preprocessing"
-          and manifest.get("model") == preset.model,
+          and manifest.get("role") == role and manifest.get("model") == preset.model,
           "bundle_stock_model_mismatch")
     pack_members = [
         {"kind": member.kind, "name": member.name, "size_bytes": member.size_bytes,

@@ -81,6 +81,96 @@ class BundleStockAdapterTests(unittest.TestCase):
             stock_plan=self.plan, stock_pack=self.pack,
         )
 
+    def test_exact_nomic_embedding_role_binds_when_plan_is_qualified(self) -> None:
+        from local_ai_hub.selected_stock_packs import RECIPE_MANIFESTS
+
+        self.assertEqual(
+            RECIPE_MANIFESTS["nomic-notebook-cpu-batch8-t4"].selection_state,
+            "preferred_native_reference",
+        )
+        preset = replace(self.preset, preset_id="nomic-preset", role="embedding",
+                         model="stock-embedding", purpose="embedding")
+        bundle = replace(self.bundle, presets=(preset,))
+        manifest = json.loads(self.pack.manifest_bytes)
+        manifest.update(profile_id="stock-embedding", role="embedding", model=preset.model)
+        raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+        pack = PortableStockPack(
+            hashlib.sha256(raw).hexdigest(), "stock-embedding", self.pack.capability_id,
+            self.pack.members, self.pack.route, raw,
+        )
+        payload = {
+            key: value for key, value in self.plan.items()
+            if key not in {"plan_sha256", "install_authorized", "activation_authorized"}
+        }
+        payload.update(role="embedding", profile_id=pack.profile_id, manifest_sha256=pack.manifest_sha256)
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        plan = {**payload, "plan_sha256": digest, "install_authorized": False, "activation_authorized": False}
+
+        result = bind_bundle_preset_to_stock_plan(
+            bundle, preset_id=preset.preset_id, hardware_fingerprint=self.hardware,
+            current_route=self.route, stock_plan=plan, stock_pack=pack,
+        )
+
+        self.assertEqual(result.role, "embedding")
+        self.assertEqual(result.profile_id, pack.profile_id)
+        self.assertEqual(result.members, (self.model,))
+        self.assertFalse(result.activation_allowed)
+        self.assertFalse(result.staging_authorized)
+
+    def test_partial_vision_candidate_cannot_bind(self) -> None:
+        from local_ai_hub.selected_stock_packs import RECIPE_MANIFESTS
+
+        self.assertEqual(
+            RECIPE_MANIFESTS["qwen-vision-nvfp4-b13584-cuda"].selection_state,
+            "candidate_partial_quality_gap",
+        )
+        preset = replace(self.preset, role="vision", model="qwen-vision")
+        bundle = replace(self.bundle, presets=(preset,))
+        plan_payload = {
+            key: value for key, value in self.plan.items()
+            if key not in {"plan_sha256", "install_authorized", "activation_authorized"}
+        }
+        plan_payload["role"] = "vision"
+        digest = hashlib.sha256(
+            json.dumps(plan_payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        plan = {**plan_payload, "plan_sha256": digest,
+                "install_authorized": False, "activation_authorized": False}
+
+        with self.assertRaisesRegex(BundleStockBindingError, "bundle_stock_role_mismatch"):
+            bind_bundle_preset_to_stock_plan(
+                bundle, preset_id=preset.preset_id, hardware_fingerprint=self.hardware,
+                current_route=self.route, stock_plan=plan, stock_pack=self.pack,
+            )
+
+    def test_candidate_hold_profiles_still_require_qualified_plan_evidence(self) -> None:
+        from local_ai_hub.selected_stock_packs import RECIPE_MANIFESTS
+
+        expected_states = {
+            "qwen-cuda-short-q4-dflash2-n7": "preferred_candidate_exclusive_owner_hold",
+            "qwen-cuda-long-q4-dflash2-n7": "preferred_candidate_exclusive_owner_hold",
+            "gemma-notebook-arc-ov-4096": "preferred_candidate_managed_owner_hold",
+            "gemma-notebook-arc-ov-16384": "preferred_candidate_managed_owner_hold",
+            "gemma-cpu-short-4k": "candidate_cpu_qualification_required",
+        }
+        self.assertEqual(
+            {profile: RECIPE_MANIFESTS[profile].selection_state for profile in expected_states},
+            expected_states,
+        )
+        payload = {
+            key: value for key, value in self.plan.items()
+            if key not in {"plan_sha256", "install_authorized", "activation_authorized"}
+        }
+        payload.pop("qualified_version")
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        plan = {**payload, "plan_sha256": digest, "install_authorized": False, "activation_authorized": False}
+
+        with self.assertRaisesRegex(BundleStockBindingError, "stock_plan_qualification_missing"):
+            bind_bundle_preset_to_stock_plan(
+                self.bundle, preset_id=self.preset.preset_id, hardware_fingerprint=self.hardware,
+                current_route=self.route, stock_plan=plan, stock_pack=self.pack,
+            )
+
     def test_exact_preprocessing_bundle_returns_inert_stock_handoff(self) -> None:
         result = self.bind()
         self.assertEqual(result.stock_manifest_sha256, self.pack.manifest_sha256)

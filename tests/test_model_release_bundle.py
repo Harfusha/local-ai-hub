@@ -166,6 +166,13 @@ class BundleTests(unittest.TestCase):
         data, digest = raw(self.doc if doc is None else doc)
         return bundle.load_model_release_bundle(data, expected_sha256=digest)
 
+    def test_release_manifest_accepts_selected_embedding_and_vision_roles(self):
+        for role in ("embedding", "vision"):
+            with self.subTest(role=role):
+                doc = deepcopy(self.doc)
+                doc["presets"][0]["role"] = role
+                self.assertEqual(self.load(doc).presets[0].role, role)
+
     def test_finetuned_bundle_requires_pinned_training_manifest_digest(self):
         doc = deepcopy(self.doc)
         doc["provenance"].update(training_kind="fine_tuned", training_manifest_sha256=None)
@@ -318,7 +325,7 @@ class BundleTests(unittest.TestCase):
             (("presets", 0, "max_context_tokens"), False),
             (("presets", 0, "max_output_tokens"), 8192),
             (("presets", 0, "draft_filename"), "missing.gguf"),
-            (("presets", 0, "role"), "embedding"),
+            (("presets", 0, "role"), "reranking"),
             (("presets", 0, "task_kind"), "embedding"),
             (("presets", 0, "modality"), "audio"),
             (("presets", 0, "receipt_id"), ""),
