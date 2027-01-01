@@ -1209,9 +1209,13 @@ class EmbeddingModel:
                     # OpenVINO's NPU plugin only accepts static shapes. Defer the
                     # initial compile so we can reshape the exported transformer.
                     ov_model_kwargs["compile"] = False
-                cache_dir = openvino_cache_dir(self.config)
-                if cache_dir is not None:
-                    ov_model_kwargs["ov_config"] = {"CACHE_DIR": str(cache_dir)}
+                cache_dir = None
+                cache_root = openvino_cache_dir(self.config)
+                if cache_root is not None:
+                    from .openvino_cache_identity import scoped_openvino_cache_dir
+                    cache_dir = scoped_openvino_cache_dir(cache_root, str(device))
+                    if cache_dir is not None:
+                        ov_model_kwargs["ov_config"] = {"CACHE_DIR": str(cache_dir)}
                 kwargs["model_kwargs"] = ov_model_kwargs
             elif backend.startswith("onnx-"):
                 # ONNX Runtime providers are optional and discovered before this
