@@ -5,6 +5,35 @@ from typing import Any
 from .cache import _completed_cache_result
 
 
+def shadow_refusal_not_sent(result: dict[str, Any]) -> bool:
+    """Recognize only typed refusals from the route gate, service or candidate owner."""
+    code = result.get("error_code")
+    if (type(code) is not str or result.get("success") is not False
+            or result.get("operation_not_started") is not True or result.get("request_not_sent") is not True):
+        return False
+
+    # Busy means that the incumbent kept the route. No callback ran and
+    # there is no outstanding cleanup, even though a later request can retry.
+    busy = code == "embedding_route_busy"
+    terminal = not busy
+    if result.get("retryable") is not busy or result.get("terminal") is not terminal:
+        return False
+    base = {"success", "error_code", "operation_not_started", "request_not_sent", "retryable", "terminal"}
+    if code in {"embedding_route_busy", "embedding_routes_closed", "embedding_route_unowned"}:
+        return result.keys() == base
+
+    if (not code.startswith("nomic_") or result.get("candidate_only") is not True
+            or result.get("production_authorized") is not False):
+        return False
+    # Do not let an artifact, dispatch evidence or a future unknown field
+    # turn a potentially started request into a safe-to-repeat refusal.
+    extra = result.keys() - base - {"candidate_only", "production_authorized"}
+    return (not extra
+            or (extra == {"cleanup_confirmed"} and result["cleanup_confirmed"] is True)
+            or (extra == {"qualified", "activation_allowed"}
+                and result["qualified"] is False and result["activation_allowed"] is False))
+
+
 def shadow_outcome_unconfirmed(result: Any) -> bool:
     """Check owner completion before cancellation or HTTP projection drops evidence."""
     return (type(result) is not dict or type(result.get("success")) is not bool

@@ -308,8 +308,15 @@ the workspace ID is identical. The service rechecks registration before
 queueing, before and after the owner waits for admission, and on both sides
 of post-cleanup inventory checks. Each read uses a read-only snapshot bounded
 by one second and the remaining request time. A changed or unreadable roster
-after confirmed cleanup leaves the
-stage unverified and retains its artifact reference for inspection.
+after confirmed cleanup leaves the stage unverified and retains its artifact
+reference for inspection.
+
+The HTTP reply preserves `operation_not_started: true` and
+`request_not_sent: true` for explicit refusals before dispatch. An occupied
+embedding route returns `embedding_route_busy` with `retryable: true`.
+Conflicting dispatch flags or a retained artifact alongside a claim that
+nothing was sent leave the outcome unknown. A post-dispatch failure can
+share the same error code as a refusal. Check the flags before retrying.
 
 The whole-index action accepts at most 300 seconds on
 CPU or CUDA. Earlier request, execution and parent deadlines still apply.

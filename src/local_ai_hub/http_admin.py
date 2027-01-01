@@ -1022,7 +1022,7 @@ class HTTPAdminMixin:
                 or headers.get("X-LocalAI-Cancel-On-Disconnect") != "1"):
             return held("nomic_shadow_local_operator_required", 403)
         from .nomic_retrieval_config import valid_nomic_shadow_workspace
-        from .rag_outcomes import shadow_outcome_unconfirmed
+        from .rag_outcomes import shadow_outcome_unconfirmed, shadow_refusal_not_sent
 
         required = {"action", "confirm", "workspace", "device", "run_id", "valid_until"}
         if (type(payload) is not dict or set(payload) != required
@@ -1085,8 +1085,12 @@ class HTTPAdminMixin:
                 return held("nomic_shadow_operation_unconfirmed", 503, unknown=True)
             if type(result) is not dict:
                 return held("nomic_shadow_result_unconfirmed", 503, unknown=True)
+            if shadow_refusal_not_sent(result) and re.fullmatch(r"[a-z0-9_]{1,96}", result["error_code"]):
+                return {**held(result["error_code"]), "terminal": result["terminal"], "retryable": result["retryable"]}
             if shadow_outcome_unconfirmed(result):
                 return held("nomic_shadow_cleanup_unconfirmed", 503, unknown=True)
+            if any(result.get(key, False) is not False for key in ("operation_not_started", "request_not_sent")):
+                return held("nomic_shadow_result_unconfirmed", 503, unknown=True)
             if result["success"] is False:
                 code = result.get("error_code")
                 code = code if type(code) is str and re.fullmatch(r"[a-z0-9_]{1,96}", code) else "nomic_shadow_candidate_held"
@@ -1112,7 +1116,7 @@ class HTTPAdminMixin:
                     or type(binding) is not dict
                     or any(result.get(key, False) is not False for key in (
                         "partial", "degraded", "fallback", "cancelled", "timed_out",
-                        "stale_candidate_retained", "operation_not_started", "request_not_sent"))):
+                        "stale_candidate_retained"))):
                 return held("nomic_shadow_result_unconfirmed", 503, unknown=True)
             receipts = {"candidate_identity_sha256": identity.get("identity_sha256"),
                         "owner_receipt_sha256": binding.get("terminal_receipt_sha256"),
