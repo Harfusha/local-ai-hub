@@ -7,7 +7,6 @@ import math
 from pathlib import Path
 import re
 from statistics import median
-from typing import Any
 
 from .recipe_candidate_store import RecipeCandidateStore
 from .recipe_discovery import _qualified_portable_failures
