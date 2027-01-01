@@ -60,7 +60,7 @@ def prepare_request(args: dict, *, root: Path) -> dict:
         fields |= {"gpu_identity", "gpu_limit_mib"}
     campaign = {"campaign_id", "repetitions"}
     allowed = (fields, fields | campaign) if selected_action in {
-        "evaluate_cpu_preprocessing_recipes", "evaluate_cuda_preprocessing_recipes"
+        "evaluate_cpu_preprocessing_recipes", "evaluate_cuda_preprocessing_recipes", "evaluate_cpu_embedding_recipes"
     } else (fields,)
     if type(data) is not dict or set(data) not in allowed:
         raise ValueError("Invalid preprocessing request fields.")

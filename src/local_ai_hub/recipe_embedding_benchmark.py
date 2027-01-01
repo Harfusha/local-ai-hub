@@ -82,9 +82,187 @@ def plan_recipe_embedding_comparison(request: dict) -> dict:
             "execution_authorized": False, "activation_authorized": False}
 
 
+def embedding_campaign_identity(arms: dict, dataset_raw: bytes, hardware_sha256: str,
+                                quality_floor: float, repetitions: int) -> str:
+    if type(repetitions) is not int or not 3 <= repetitions <= 5:
+        raise ValueError("recipe_embedding_repetitions_invalid")
+    comparison = embedding_comparison_identity(arms, dataset_raw, hardware_sha256, quality_floor)
+    return _digest({"schema": "hub-embedding-campaign/1", "comparison_id": comparison,
+                    "repetitions": repetitions})
+
+
+def _campaign_root(state, campaign_id: str, *, create: bool):
+    from pathlib import Path
+    if not isinstance(state, Path):
+        raise ValueError("recipe_embedding_campaign_path_invalid")
+    root = state / "recipe-embedding-campaigns" / campaign_id
+    if (not state.is_absolute() or state.resolve() != state
+            or not _SHA.fullmatch(campaign_id) or root.resolve() != root):
+        raise ValueError("recipe_embedding_campaign_path_invalid")
+    if create:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return root
+
+
+def run_cpu_embedding_campaign(state, owner, arms: dict, *, dataset_raw: bytes, hardware_sha256: str,
+                               quality_floor: float, repetitions: int, authorized_campaign_id: str) -> dict:
+    """Sign repeated observations only from the admitted native CPU owner."""
+    from .recipe_cpu_embedding_owner import CpuEmbeddingOwner
+    from .recipe_preprocessing_campaign import _observed_portable_requirements, _write_receipt
+    from .recipe_stock_command import resolve_stock_recipe_profile
+
+    if type(owner) is not CpuEmbeddingOwner:
+        raise ValueError("recipe_embedding_native_owner_required")
+    campaign = embedding_campaign_identity(arms, dataset_raw, hardware_sha256, quality_floor, repetitions)
+    if campaign != authorized_campaign_id or owner.authority_current() is not True:
+        raise ValueError("recipe_embedding_campaign_authorization_required")
+    arms = deepcopy(arms)
+    baseline, candidate = (arms[name] for name in ("baseline", "candidate"))
+    if (baseline["candidate"] != candidate["candidate"]
+            or baseline["spec"].get("config") != baseline["candidate"].get("recipe")):
+        raise ValueError("recipe_embedding_campaign_baseline_required")
+    comparison = embedding_comparison_identity(arms, dataset_raw, hardware_sha256, quality_floor)
+    ids = {name: canonical_experiment_identity(arm["candidate"], arm["spec"]) for name, arm in arms.items()}
+    for name, arm in arms.items():
+        resolve_stock_recipe_profile(arm["candidate"], arm["spec"], ids[name], authorized_experiment_id=ids[name])
+    portable = _observed_portable_requirements(hardware_sha256)
+    dataset, dataset_sha = parse_heldout_retrieval_dataset(dataset_raw)
+    store = RecipeCandidateStore(state)
+    root = _campaign_root(state, campaign, create=True)
+    for name in ("baseline", "candidate"):
+        if not store.claim_experiment(arms[name]["candidate"], arms[name]["spec"]):
+            raise ValueError("recipe_embedding_already_claimed_or_attempted")
+    receipts = []
+    try:
+        for index in range(repetitions):
+            if owner.authority_current() is not True:
+                raise ValueError("recipe_embedding_owner_lost")
+            result = run_recipe_embedding_comparison(owner, arms, store=store, dataset_raw=dataset_raw,
+                hardware_sha256=hardware_sha256, quality_floor=quality_floor,
+                authorized_comparison_id=comparison, _campaign_claimed=True)
+            if result.get("status") != "observed_unreviewed" or result.get("cleanup_confirmed") is not True:
+                raise ValueError("recipe_embedding_campaign_incomplete")
+            measurements = result["measurements"]
+            for name in ("baseline", "candidate"):
+                row = measurements[name]
+                if (row.get("experiment_id") != ids[name] or row.get("dataset_sha256") != dataset_sha
+                        or row.get("peak_vram_mib") != 0
+                        or row.get("retrieval_metrics", {}).get("ndcg_at_10") != row.get("quality_score")):
+                    raise ValueError("recipe_embedding_campaign_measurement_mismatch")
+            body = {"schema": "hub-embedding-campaign-receipt/1", "campaign_id": campaign,
+                    "comparison_id": comparison, "index": index, "experiment_ids": ids,
+                    "hardware_sha256": hardware_sha256, "portable_requirements": portable,
+                    "dataset_sha256": dataset_sha, "query_count": len(dataset["cases"]),
+                    "cleanup_confirmed": True, "measurements": measurements}
+            receipts.append(_write_receipt(state, root, index, body))
+    finally:
+        if owner.close() is not True:
+            raise ValueError("recipe_embedding_cleanup_unconfirmed")
+    return {"campaign_id": campaign, "receipt_sha256": receipts, "status": "observed_unreviewed",
+            "activation_authorized": False}
+
+
+def _embedding_campaign_evidence(state, arms: dict, *, dataset_raw: bytes, hardware_sha256: str,
+                                 quality_floor: float, repetitions: int):
+    import base64
+    from cryptography.exceptions import InvalidSignature
+    from .recipe_preprocessing_campaign import _key, _raw
+    from .recipe_qualification_gate import valid_portable_requirements
+
+    campaign = embedding_campaign_identity(arms, dataset_raw, hardware_sha256, quality_floor, repetitions)
+    comparison = embedding_comparison_identity(arms, dataset_raw, hardware_sha256, quality_floor)
+    dataset, dataset_sha = parse_heldout_retrieval_dataset(dataset_raw)
+    ids = {name: canonical_experiment_identity(arm["candidate"], arm["spec"]) for name, arm in arms.items()}
+    root = _campaign_root(state, campaign, create=False)
+    key = _key(state, create=False).public_key()
+    rows, digests, portable = {"baseline": [], "candidate": []}, [], None
+    for index in range(repetitions):
+        path = root / f"{index}.json"
+        if path.is_symlink() or path.resolve() != path or not path.is_file() or path.stat().st_size > 65536:
+            raise ValueError("recipe_embedding_receipt_invalid")
+        raw = path.read_bytes()
+        try:
+            envelope = json.loads(raw)
+            body = envelope["body"]
+            if (raw != _raw(envelope) or set(envelope) != {"body", "signature"}
+                    or body["schema"] != "hub-embedding-campaign-receipt/1" or body["campaign_id"] != campaign
+                    or body["comparison_id"] != comparison or body["index"] != index or body["experiment_ids"] != ids
+                    or body["hardware_sha256"] != hardware_sha256 or body["dataset_sha256"] != dataset_sha
+                    or body["query_count"] != len(dataset["cases"]) or body["cleanup_confirmed"] is not True):
+                raise ValueError("recipe_embedding_receipt_binding_mismatch")
+            key.verify(base64.b64decode(envelope["signature"], validate=True), _raw(body))
+        except (KeyError, TypeError, ValueError, InvalidSignature) as exc:
+            raise ValueError("recipe_embedding_receipt_invalid") from exc
+        requirements = body.get("portable_requirements")
+        if (not valid_portable_requirements(requirements) or "cuda_device" in requirements
+                or (portable is not None and portable != requirements)):
+            raise ValueError("recipe_embedding_portable_requirements_invalid")
+        portable = requirements
+        digest = hashlib.sha256(raw).hexdigest()
+        digests.append(digest)
+        for name in rows:
+            measurement = body["measurements"][name]
+            if (measurement.get("experiment_id") != ids[name] or measurement.get("dataset_sha256") != dataset_sha
+                    or measurement.get("peak_vram_mib") != 0
+                    or measurement.get("retrieval_metrics", {}).get("ndcg_at_10") != measurement.get("quality_score")):
+                raise ValueError("recipe_embedding_measurement_invalid")
+            candidate = arms[name]["candidate"]
+            model, runtime = candidate["model_identity"], candidate["runtime_identity"]
+            receipt = _digest([digest, name])
+            rows[name].append({
+                **{k: measurement.get(k) for k in ("quality_score", "duration_ms", "peak_memory_mib",
+                                                    "peak_vram_mib", "throughput_per_second")},
+                "measurement_id": receipt, "receipt_sha256": receipt, "experiment_id": ids[name],
+                "candidate_id": candidate["id"], "model_id": model["id"], "model_revision": model["revision"],
+                "model_sha256": model["sha256"], "runtime_id": runtime["id"], "runtime_version": runtime["version"],
+                "runtime_sha256": runtime["closure_sha256"], "completed": True, "truncated": False,
+                "fallback_used": False, "synthetic": False, "native_execution": True,
+                "physical_device_placement": True, "cleanup_confirmed": True,
+                "retrieval_quality": {"dataset_sha256": dataset_sha, "metric": "ndcg_at_k", "k": 10,
+                    "query_count": len(dataset["cases"]), "complete": True, "score": measurement["quality_score"]},
+            })
+    return campaign, rows, digests, portable
+
+
+def review_cpu_embedding_campaign(state, arms: dict, *, thresholds: dict, **inputs) -> dict:
+    from .recipe_qualification_gate import evaluate_recipe_qualification
+
+    if (not isinstance(thresholds, dict) or type(thresholds.get("minimum_quality_score")) not in (int, float)
+            or thresholds["minimum_quality_score"] < inputs["quality_floor"]):
+        raise ValueError("recipe_embedding_quality_floor_required")
+    campaign, rows, digests, portable = _embedding_campaign_evidence(state, arms, **inputs)
+    decision = evaluate_recipe_qualification(baseline_spec=arms["baseline"]["spec"],
+        candidate_spec=arms["candidate"]["spec"], baseline_measurements=rows["baseline"],
+        candidate_measurements=rows["candidate"], thresholds=thresholds, trusted_inputs=True)
+    report = {"schema": "hub-embedding-campaign-review/1", "campaign_id": campaign,
+              "receipt_sha256": digests, "portable_requirements": portable, "thresholds": thresholds,
+              "decision": decision, "activation_authorized": False}
+    return {**report, "review_sha256": _digest(report)}
+
+
+def publish_cpu_embedding_campaign(state, arms: dict, *, thresholds: dict, authorized_review_sha256: str, **inputs) -> dict:
+    from .recipe_candidate_store import TrustedRecipeEvidence
+    from .recipe_qualification_gate import qualify_and_publish_recipe_candidate
+    from .recipe_qualification_signatures import sign_recipe_record
+
+    report = review_cpu_embedding_campaign(state, arms, thresholds=thresholds, **inputs)
+    if report["review_sha256"] != authorized_review_sha256:
+        raise ValueError("recipe_embedding_review_authorization_required")
+    _, rows, _, portable = _embedding_campaign_evidence(state, arms, **inputs)
+    result = qualify_and_publish_recipe_candidate(RecipeCandidateStore(state), arms["candidate"]["candidate"],
+        baseline_spec=arms["baseline"]["spec"], candidate_spec=arms["candidate"]["spec"],
+        baseline_evidence=TrustedRecipeEvidence._from_trusted_caller(rows["baseline"]),
+        candidate_evidence=TrustedRecipeEvidence._from_trusted_caller(rows["candidate"]),
+        thresholds=thresholds, portable_requirements=portable)
+    if result["publication"]["performed"]:
+        sign_recipe_record(state, result["publication"]["candidate"])
+        result["publication"]["signed"] = True
+    return result
+
+
 def prepare_scheduled_embedding_comparison(
     discovery: dict, *, candidate_id: str, experiment_id: str, dataset_json: str,
-    hardware_sha256: str, quality_floor: float,
+    hardware_sha256: str, quality_floor: float, repetitions: int | None = None,
 ) -> dict:
     """Bind the exact discovery schedule to the existing CPU embedding owner. Never execute."""
     from .recipe_stock_command import resolve_stock_recipe_profile
@@ -136,9 +314,12 @@ def prepare_scheduled_embedding_comparison(
     if arms["baseline"]["spec"].get("config") != candidate["recipe"]:
         raise ValueError("recipe_embedding_baseline_required")
     comparison = embedding_comparison_identity(arms, dataset_json.encode(), hardware_sha256, quality_floor)
+    campaign_fields = ({"campaign_id": embedding_campaign_identity(arms, dataset_json.encode(),
+                         hardware_sha256, quality_floor, repetitions), "repetitions": repetitions}
+                       if repetitions is not None else {})
     return {
         "schema": "hub-scheduled-embedding-comparison/1",
-        "request": {"comparison_id": comparison, "hardware_sha256": hardware_sha256,
+        "request": {**campaign_fields, "comparison_id": comparison, "hardware_sha256": hardware_sha256,
                     "dataset_json": dataset_json, "quality_floor": quality_floor,
                     "arms": {name: {"candidate_id": candidate_id, "spec": arm["spec"]} for name, arm in arms.items()}},
         "execution_cli_template": ["python", "tools/recipe_preprocessing_execute.py", "--embedding",
@@ -150,14 +331,14 @@ def prepare_scheduled_embedding_comparison(
 
 def attach_scheduled_embedding_comparison(discovery: dict, request: dict) -> None:
     required = {"candidate_id", "experiment_id", "dataset_json", "hardware_sha256", "quality_floor"}
-    if not isinstance(request, dict) or set(request) != required:
+    if not isinstance(request, dict) or set(request) not in (required, required | {"repetitions"}):
         raise ValueError("recipe_embedding_request_invalid")
     discovery["embedding_comparison_plan"] = prepare_scheduled_embedding_comparison(discovery, **request)
 
 
 def run_recipe_embedding_comparison(owner: EmbeddingBenchmarkOwner, arms: dict, *, store: RecipeCandidateStore, dataset_raw: bytes,
                                     hardware_sha256: str, quality_floor: float,
-                                    authorized_comparison_id: str) -> dict:
+                                    authorized_comparison_id: str, _campaign_claimed: bool = False) -> dict:
     arms = deepcopy(arms)
     comparison = embedding_comparison_identity(arms, dataset_raw, hardware_sha256, quality_floor)
     if authorized_comparison_id != comparison:
@@ -190,7 +371,10 @@ def run_recipe_embedding_comparison(owner: EmbeddingBenchmarkOwner, arms: dict, 
                 raise ValueError("recipe_embedding_observation_invalid")
             return row
 
-        if not store.claim_experiment(candidate, spec):
+        if _campaign_claimed:
+            if not store.has_execution_claim(experiment_id):
+                raise RuntimeError("recipe_embedding_campaign_claim_missing")
+        elif not store.claim_experiment(candidate, spec):
             raise RuntimeError("recipe_embedding_already_claimed_or_attempted")
         try:
             if owner.admit(deepcopy(candidate), deepcopy(spec), experiment_id) is not True:
@@ -216,8 +400,9 @@ def run_recipe_embedding_comparison(owner: EmbeddingBenchmarkOwner, arms: dict, 
         finally:
             if owner.close() is not True:
                 raise RuntimeError("recipe_embedding_cleanup_unconfirmed")
-        store.record_experiment(candidate, spec, outcome={"status": "observed_unreviewed",
-                                "comparison_id": comparison, **results[arm], "cleanup_confirmed": True})
+        if not _campaign_claimed:
+            store.record_experiment(candidate, spec, outcome={"status": "observed_unreviewed",
+                                    "comparison_id": comparison, **results[arm], "cleanup_confirmed": True})
         if arm == "baseline" and results[arm]["quality_score"] < quality_floor:
             break
     return {"schema": "hub-recipe-embedding-comparison/1", "comparison_id": comparison,

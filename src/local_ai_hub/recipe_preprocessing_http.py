@@ -68,7 +68,7 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
         required |= {"gpu_identity", "gpu_limit_mib"}
     if embedding:
         required = (required - {"cases", "output_schema"}) | {"dataset_json", "quality_floor"}
-    allowed = (required,) if embedding else (required, required | campaign_fields)
+    allowed = (required, required | campaign_fields)
     if (type(payload) is not dict or set(payload) not in allowed
             or payload.get("action") not in ("evaluate_cpu_preprocessing_recipes", "evaluate_cpu_embedding_recipes",
                                              "evaluate_cuda_preprocessing_recipes")
@@ -141,8 +141,12 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
         if comparison != payload["comparison_id"]:
             return _hold("recipe_cpu_comparison_mismatch", 400)
         if "campaign_id" in payload:
-            from .recipe_preprocessing_campaign import preprocessing_campaign_identity
-            campaign = preprocessing_campaign_identity(arms, repetitions=payload["repetitions"], **inputs)
+            if embedding:
+                from .recipe_embedding_benchmark import embedding_campaign_identity
+                campaign = embedding_campaign_identity(arms, repetitions=payload["repetitions"], **inputs)
+            else:
+                from .recipe_preprocessing_campaign import preprocessing_campaign_identity
+                campaign = preprocessing_campaign_identity(arms, repetitions=payload["repetitions"], **inputs)
             if campaign != payload["campaign_id"]:
                 return _hold("recipe_cpu_campaign_mismatch", 400)
         app = services.APP
@@ -207,11 +211,20 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
                 if current() is not True:
                     return _hold("recipe_cpu_cancelled")
                 dispatched = True
-                result = run_cpu_embedding_comparison(
-                    scheduler=scheduler, stages={i: stage for i in ids}, authority_current=current,
-                    memory_limit_mib=payload["memory_limit_mib"], store=RecipeCandidateStore(state),
-                    arms=arms, **inputs, authorized_comparison_id=comparison,
-                )
+                if "campaign_id" in payload:
+                    from .recipe_cpu_embedding_owner import CpuEmbeddingOwner
+                    from .recipe_embedding_benchmark import run_cpu_embedding_campaign
+                    owner = CpuEmbeddingOwner(scheduler=scheduler, stages={i: stage for i in ids},
+                        authorized_ids=frozenset(ids), hardware_sha256=payload["hardware_sha256"],
+                        memory_limit_mib=payload["memory_limit_mib"], authority_current=current)
+                    result = run_cpu_embedding_campaign(state, owner, arms, **inputs,
+                        repetitions=payload["repetitions"], authorized_campaign_id=payload["campaign_id"])
+                else:
+                    result = run_cpu_embedding_comparison(
+                        scheduler=scheduler, stages={i: stage for i in ids}, authority_current=current,
+                        memory_limit_mib=payload["memory_limit_mib"], store=RecipeCandidateStore(state),
+                        arms=arms, **inputs, authorized_comparison_id=comparison,
+                    )
             elif cuda:
                 from .recipe_cuda_preprocessing_owner import CudaPreprocessingOwner
                 owner = CudaPreprocessingOwner(

@@ -50,6 +50,88 @@ def test_discovery_binds_exact_nomic_schedule_to_cli_and_api(tmp_path):
             **request, "dataset_json": raw.decode().replace("query 0", "changed 0")}}, config={})
 
 
+def test_native_embedding_campaign_signs_reviews_and_publishes_only_exact_evidence(tmp_path, monkeypatch, capsys):
+    from local_ai_hub import recipe_embedding_benchmark as benchmark, recipe_preprocessing_campaign as shared
+    from local_ai_hub.recipe_cpu_embedding_owner import CpuEmbeddingOwner
+    from local_ai_hub.recipe_candidate_store import canonical_experiment_identity
+    from local_ai_hub.http_routes_post import build_recipe_discovery_response
+    from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
+
+    _, raw = fixture()
+    candidate = next(c for c in selected_stock_recipe_candidates("embedding")
+                     if c["id"] == "nomic-notebook-cpu-batch8-t4")
+    payload = {"role": "embedding", "hardware": {"capabilities": {"cpu": True},
+               "static_capabilities": {"os": "windows", "architecture": "amd64"}},
+               "candidates": [candidate], "benchmark_data": {"kind": "nomic_cpu_embedding", "seed": 0,
+               "quality_floor": 0.9, "dataset_json": raw.decode()}}
+    rows = build_recipe_discovery_response(payload, config={})["benchmark"]["candidate_schedules"][0]["schedule"]
+    payload["embedding_comparison_plan"] = {"candidate_id": candidate["id"],
+        "experiment_id": next(r["experiment_id"] for r in rows if r["kind"] != "baseline"),
+        "dataset_json": raw.decode(), "hardware_sha256": "c" * 64, "quality_floor": 0.9, "repetitions": 3}
+    plan = build_recipe_discovery_response(payload, config={})["embedding_comparison_plan"]["request"]
+    arms = {name: {"candidate": candidate, "spec": arm["spec"]} for name, arm in plan["arms"].items()}
+    assert len({canonical_experiment_identity(a["candidate"], a["spec"]) for a in arms.values()}) == 2
+    portable = {"os": "windows", "architecture": "amd64", "isa_features": ["avx2"],
+                "minimum_logical_cores": 4, "minimum_physical_ram_bytes": 1024}
+    monkeypatch.setattr(shared, "_observed_portable_requirements", lambda _: portable)
+    owner = CpuEmbeddingOwner.__new__(CpuEmbeddingOwner)
+    owner.authority_current = lambda: True
+    owner.close = lambda: True
+    owner.current = lambda identity: identity == owner.active
+    def admit(c, spec, identity):
+        owner.active = identity
+        owner.config = {**c["recipe"], **spec["config"]}
+        owner.identity = {"artifact_sha256": c["model_identity"]["sha256"],
+                          "runtime_sha256": c["runtime_identity"]["closure_sha256"],
+                          "hardware_sha256": "c" * 64, "generation_sha256": _digest(owner.config)}
+        return True
+    def embed(texts, purpose, identity):
+        vectors = [[int(j == int(text.split()[-1])) for j in range(40)] for text in texts]
+        return {"identity": owner.identity, "complete": True, "fallback_used": False, "truncated": False,
+                "vectors": vectors, "elapsed_ms": 10 if owner.config["threads"] == 4 else 5,
+                "ram_bytes": 1024**2, "vram_bytes": 0}
+    owner.admit, owner.embed = admit, embed
+    inputs = dict(dataset_raw=raw, hardware_sha256="c" * 64, quality_floor=0.9, repetitions=3)
+    with pytest.raises(ValueError, match="native_owner_required"):
+        benchmark.run_cpu_embedding_campaign(tmp_path, object(), arms, **inputs, authorized_campaign_id=plan["campaign_id"])
+    result = benchmark.run_cpu_embedding_campaign(tmp_path, owner, arms, **inputs, authorized_campaign_id=plan["campaign_id"])
+    assert len(result["receipt_sha256"]) == 3 and result["activation_authorized"] is False
+    thresholds = {"minimum_quality_score": 0.9, "maximum_quality_regression": 0,
+                  "minimum_repeats": 3, "maximum_completion_time_ms": 100,
+                  "maximum_duration_cv": 0.05, "minimum_speedup_ratio": 1.1}
+    review = benchmark.review_cpu_embedding_campaign(tmp_path, arms, thresholds=thresholds, **inputs)
+    assert review["decision"]["promotion_ready"] is True
+    with pytest.raises(ValueError, match="quality_floor_required"):
+        benchmark.review_cpu_embedding_campaign(tmp_path, arms, thresholds={**thresholds, "minimum_quality_score": 0.1},
+                                                **inputs)
+    from tools.recipe_preprocessing_campaign import main as campaign_cli
+    request = {key: plan[key] for key in ("arms", "dataset_json", "hardware_sha256", "quality_floor", "repetitions")}
+    request["thresholds"] = thresholds
+    request_path = tmp_path / "campaign.json"
+    request_path.write_text(json.dumps(request), encoding="utf-8")
+    assert campaign_cli(["review", "--embedding", "--request", str(request_path), "--state-dir", str(tmp_path)]) == 0
+    assert json.loads(capsys.readouterr().out)["review_sha256"] == review["review_sha256"]
+    from tools.desktop_dispatch_recipe_preprocessing import prepare_request
+    dispatch = {key: plan[key] for key in ("comparison_id", "campaign_id", "arms", "dataset_json",
+                                          "hardware_sha256", "quality_floor", "repetitions")}
+    dispatch.update(memory_limit_mib=1024, stage_receipt_b64="test", stage_receipt_sha256="a" * 64)
+    encoded = json.dumps(dispatch).encode()
+    request_path.write_bytes(encoded)
+    prepared = prepare_request({"action": "evaluate_cpu_embedding_recipes", "confirmed": True,
+        "request_path": str(request_path), "request_sha256": hashlib.sha256(encoded).hexdigest()}, root=tmp_path)
+    assert prepared["campaign_id"] == plan["campaign_id"] and prepared["repetitions"] == 3
+    with pytest.raises(ValueError, match="authorization_required"):
+        benchmark.publish_cpu_embedding_campaign(tmp_path, arms, thresholds=thresholds,
+                                                 authorized_review_sha256="0" * 64, **inputs)
+    published = benchmark.publish_cpu_embedding_campaign(tmp_path, arms, thresholds=thresholds,
+                                                        authorized_review_sha256=review["review_sha256"], **inputs)
+    assert published["publication"]["signed"] is True
+    receipt = tmp_path / "recipe-embedding-campaigns" / plan["campaign_id"] / "0.json"
+    receipt.write_bytes(receipt.read_bytes().replace(b"ndcg_at_10", b"ndcg_at_11"))
+    with pytest.raises(ValueError, match="receipt_invalid"):
+        benchmark.review_cpu_embedding_campaign(tmp_path, arms, thresholds=thresholds, **inputs)
+
+
 def fixture():
     docs = [{"document_id": f"d{i}", "text": f"document {i}", "language": "cs" if i < 20 else "en"}
             for i in range(40)]
