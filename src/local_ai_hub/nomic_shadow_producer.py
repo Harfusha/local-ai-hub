@@ -91,7 +91,47 @@ class _CandidateServices:
                 "candidate_only": True, "production_authorized": False}
 
 
+def _reserve_shadow_stage(directory: Path, filename: str) -> Path:
+    """Acquire a new private SQLite name before any cleanup can target it."""
+    if directory.resolve(strict=True) != directory:
+        raise RuntimeError("Nomic staging directory is redirected")
+    path = directory / filename
+    _require_nomic_index_leaves_ordinary(path)
+    if any(path.with_name(filename + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+        raise FileExistsError("Nomic staging sidecar already exists")
+    path.touch(exist_ok=False)
+    return path
+
+
 class _CandidateRAGStore(RAGStore):
+    def __init__(self, config: dict[str, Any], services: Any):
+        shadow = config["nomic_candidate_shadow"]
+        identity = shadow["identity"]
+        stage = Path(shadow["staging_db_path"])
+        device = identity["device"]
+        root = Path(config["server"]["state_dir"]).absolute()
+        parent = root / "rag-nomic-shadow" / ("cpu" if device == "cpu" else "cuda0") / ".staging"
+        if (shadow.get("candidate_only") is not True or shadow.get("production_authorized") is not False
+                or device not in ("cpu", "cuda:0") or stage.parent != parent
+                or re.fullmatch(r"(?:final-)?[0-9a-f]{32}\.sqlite3", stage.name) is None
+                or stage.resolve(strict=True) != stage or stage.stat().st_size != 0):
+            raise RuntimeError("Nomic staging path is not a fresh private candidate")
+        _require_nomic_index_leaves_ordinary(stage)
+        self._reserved_stage = stage
+        super().__init__(config, services=services)
+
+    @property
+    def db_path(self) -> Path:
+        return self._reserved_stage
+
+    @db_path.setter
+    def db_path(self, selected: Path) -> None:
+        # The base constructor opens the selected DB before returning. Refuse
+        # storage implementations that resolve to the retained index *before*
+        # their first schema check, cache setup or SQLite write.
+        if selected != self._reserved_stage:
+            raise RuntimeError("Nomic storage did not select the reserved staging path")
+
     def _embedding_retrieval_route(self, operation: str, *, language: str | None = None):
         if operation != "document" or not isinstance(language, str) or not language:
             return None
@@ -510,9 +550,10 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
             device_dir = state_dir / "rag-nomic-shadow" / ("cpu" if device == "cpu" else "cuda0")
             staging_dir = device_dir / ".staging"
             staging_dir.mkdir(parents=True, exist_ok=True)
-            stage = staging_dir / f"{secrets.token_hex(16)}.sqlite3"
-            materialized_root = staging_dir / f"source-{secrets.token_hex(16)}"
-            materialized_root.mkdir()
+            stage = _reserve_shadow_stage(staging_dir, f"{secrets.token_hex(16)}.sqlite3")
+            source_dir = staging_dir / f"source-{secrets.token_hex(16)}"
+            source_dir.mkdir()
+            materialized_root = source_dir
             for index, row in enumerate(source_rows):
                 source_path = materialized_root / f"source-{index:05d}.txt"
                 source_path.write_text(row["indexed_input"], encoding="utf-8", newline="")

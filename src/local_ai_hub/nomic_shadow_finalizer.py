@@ -18,7 +18,7 @@ from .cache import stable_hash
 from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
 from .nomic_managed_preset import NOMIC_Q5_SHA256
 from .nomic_retrieval_config import nomic_shadow_candidate_space_id
-from .nomic_shadow_producer import _IDENTITY_META_KEY, _assert_db_identity
+from .nomic_shadow_producer import _IDENTITY_META_KEY, _assert_db_identity, _reserve_shadow_stage
 from .rag_workspaces import _original_document_source_id
 
 _RECEIPT_KEYS = {
@@ -442,7 +442,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
         state_dir = Path(config["server"]["state_dir"]).absolute()
         parent = state_dir / "rag-nomic-shadow" / ("cpu" if identity["device"] == "cpu" else "cuda0") / ".staging"
         parent.mkdir(parents=True, exist_ok=True)
-        stage = parent / f"final-{secrets.token_hex(16)}.sqlite3"
+        stage = _reserve_shadow_stage(parent, f"final-{secrets.token_hex(16)}.sqlite3")
         projected = json.loads(json.dumps(_candidate_model_projection(config, identity),
                                           sort_keys=True, separators=(",", ":"), ensure_ascii=False))
         build_fingerprint = candidate_build_fingerprint(config, identity)
