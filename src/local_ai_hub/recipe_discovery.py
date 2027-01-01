@@ -947,7 +947,8 @@ def _unmatched_guidance(hardware, candidates, rejected, benchmark):
         cid = candidate.get("id")
         if not _text(cid):
             continue
-        required = _requirements(candidate.get("requires"))
+        inferred, _ = _recipe_hardware_contract(candidate)
+        required = sorted(set(_requirements(candidate.get("requires"))) | inferred)
         forbidden = _requirements(candidate.get("forbids"))
         minimum = candidate.get("min_resources")
         resource_gaps = _resource_failures(minimum, resources) if _valid_resources(minimum) else []
