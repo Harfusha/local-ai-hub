@@ -40,6 +40,23 @@ def _worker(store, generator, *, admit=lambda _task: True):
     )
 
 
+def test_invalid_capture_pauses_claim_without_running_teacher(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    record = store.record({"task_types": ["embedding"], "input": {"query": "fixture"},
+        "contract_version": "v1", "group_id": "fixture",
+        "provenance": {"source": "synthetic-fixture"}}, capture_authorized=True)
+    queued = store.enqueue_teacher(record["record_id"], "embedding", capture_authorized=True)
+    calls = []
+    worker = _worker(store, lambda *args: calls.append(args))
+    with pytest.raises(ValueError, match="aligned candidate"):
+        worker.run_one(queued["queue_id"])
+    saved = store.get_teacher_job(queued["queue_id"], retrieval_authorized=True)
+    assert saved["status"] == "paused"
+    assert saved["worker_id"] is None and saved["lease_expires"] is None
+    assert not calls
+    assert store.get_record(record["record_id"], retrieval_authorized=True)["stage"] == "raw"
+
+
 def test_worker_receives_feedback_as_untrusted_evidence(tmp_path):
     store, _, original_id, source = _queued_store(tmp_path)
     corrected = store.record_feedback(

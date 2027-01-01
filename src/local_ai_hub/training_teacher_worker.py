@@ -212,8 +212,18 @@ class TeacherQueueWorker:
         if not isinstance(sample, Mapping):
             self.store.pause_teacher_job(queue_id, self.worker_id, expected_revision=claim["revision"])
             raise ValueError("captured teacher sample is malformed")
-        input_value = self._captured_input(task, sample)
-        raw_output = self._raw_output(sample)
+        try:
+            input_value = self._captured_input(task, sample)
+            raw_output = self._raw_output(sample)
+            proposal_schema = self._proposal_schema(task, input_value)
+        except Exception:
+            # Preparation can reject a malformed capture after the durable claim.
+            # Release the claim for operator review without invoking a teacher.
+            try:
+                self.store.pause_teacher_job(queue_id, self.worker_id, expected_revision=claim["revision"])
+            except (KeyError, ValueError):
+                pass
+            raise
         prompt = {
             "example_id": claim["record_id"],
             "input": input_value,
@@ -222,7 +232,7 @@ class TeacherQueueWorker:
             "required_fields": [
                 "ideal_output", "label", "reason", "confidence", "evidence",
             ],
-            "proposal_schema": self._proposal_schema(task, input_value),
+            "proposal_schema": proposal_schema,
             "constraints": [
                 "preserve captured input exactly",
                 "evidence offsets and quotes must match supplied source exactly",
