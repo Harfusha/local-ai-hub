@@ -14,12 +14,13 @@ def decision_promotion_ready(report):
                   thresholds["coverage"], thresholds["macro_f1_delta_min"], thresholds["false_accepts"],
                   baseline["abstention_recall"], baseline["false_acceptance_rate"],
                   candidate["abstention_recall"], candidate["false_acceptance_rate"],
-                  thresholds["abstention_recall"], thresholds["false_acceptance_rate"])
+                  thresholds["abstention_recall"], thresholds["false_acceptance_rate"],
+                  baseline["ece_10"], candidate["ece_10"], thresholds["ece_10"])
         if any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
             return False
         rates = (baseline["macro_f1"], candidate["macro_f1"], baseline["abstention_recall"],
                  baseline["false_acceptance_rate"], candidate["abstention_recall"],
-                 candidate["false_acceptance_rate"])
+                 candidate["false_acceptance_rate"], baseline["ece_10"], candidate["ece_10"])
         if any(not 0 <= value <= 1 for value in rates):
             return False
         if not all(math.isclose(metrics["abstention_recall"] + metrics["false_acceptance_rate"], 1.0)
@@ -31,7 +32,8 @@ def decision_promotion_ready(report):
                 and candidate["false_accepts"] <= baseline["false_accepts"]
                 and 0 < thresholds["abstention_recall"] <= candidate["abstention_recall"]
                 and 0 <= candidate["false_acceptance_rate"] <= thresholds["false_acceptance_rate"] < 1
-                and candidate["false_acceptance_rate"] <= baseline["false_acceptance_rate"])
+                and candidate["false_acceptance_rate"] <= baseline["false_acceptance_rate"]
+                and 0 <= candidate["ece_10"] <= thresholds["ece_10"] < 1)
     except (KeyError, TypeError):
         return False
 
