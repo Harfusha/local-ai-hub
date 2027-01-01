@@ -723,13 +723,16 @@ class ServiceGenerationMixin:
             "generation_origin_contract": 1,
             **({"json_output_contract": 1} if output_role == "json" and not raw_mode else {}),
             **({"raw_prompt_identity": stable_hash({"prompt": prompt, "system": system, "stop": stop}),
-                "raw_transport_contract": 2} if raw_mode else {}),
+                "raw_transport_contract": 2} if raw_mode and use_cache else {}),
             "model_substitution_contract": MODEL_SUBSTITUTION_CONTRACT_VERSION,
-            **({"caveman_by_model": stable_hash(saving["caveman_by_model"])} if isinstance(saving.get("caveman_by_model"), dict) and saving["caveman_by_model"] else {}),
+            **({"caveman_by_model": stable_hash(saving["caveman_by_model"])} if use_cache and isinstance(saving.get("caveman_by_model"), dict) and saving["caveman_by_model"] else {}),
             "independent_assessment": source.replace("-", "_").split(":", 1)[0] == "second_opinion" or source.endswith(":critic"),
         }
-        norm_context_fp = stable_hash(normalize_context_for_hash(semantic_context_fingerprint)) if semantic_context_fingerprint else "no-context"
-        cache_key = "" if preflight_fallback_candidate is not None else generation_cache_key(
+        # Explicitly uncached requests (notably conversation turns) never consume
+        # exact, semantic, or stale cache identities. Do not serialize their full
+        # prompt/context just to discard the resulting keys.
+        norm_context_fp = stable_hash(normalize_context_for_hash(semantic_context_fingerprint)) if use_cache and semantic_context_fingerprint else "no-context"
+        cache_key = "" if not use_cache or preflight_fallback_candidate is not None else generation_cache_key(
             model=model,
             prompt=prepared.text,
             system=system,
@@ -744,7 +747,7 @@ class ServiceGenerationMixin:
         # Bind every part of the prompt outside the query to the cache scope.
         # Ambiguous occurrences cannot safely be replaced by a semantic query.
         prompt_context = None
-        if (preflight_fallback_candidate is None and isinstance(raw_semantic_query, str)
+        if (use_cache and preflight_fallback_candidate is None and isinstance(raw_semantic_query, str)
                 and raw_semantic_query and prompt.count(raw_semantic_query) == 1):
             before, after = prompt.split(raw_semantic_query, 1)
             prompt_context = stable_hash({"before": before, "after": after})
@@ -759,7 +762,7 @@ class ServiceGenerationMixin:
                 "project_config_digest": project_config_digest,
                 "project_namespace": project_namespace,
             })
-        semantic_scope = "" if preflight_fallback_candidate is not None else stable_hash(semantic_scope_data)
+        semantic_scope = "" if not use_cache or preflight_fallback_candidate is not None else stable_hash(semantic_scope_data)
         is_code_bound = (
             admission_action in {
                 "review", "review_diff", "solve", "complete_code", "generate_tests", "scaffold",
