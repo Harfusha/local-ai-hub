@@ -25,6 +25,7 @@ def fixture_store(tmp_path):
         store.transition(rid, "normalized", {"normalizer": "fixture"})
         store.transition(rid, "candidate", {"task": "decision", "source": "synthetic-fixture"})
         store.transition(rid, "approved", {"reviewer": "fixture", "reason": "synthetic",
+                                           "human_approved": True, "decision": "human_approved",
                                            "label": "a" if index % 2 == 0 else "b"})
     with closing(sqlite3.connect(store.path)) as db:
         db.executemany("UPDATE examples SET created_at=? WHERE record_id=?",
