@@ -470,6 +470,13 @@ def local_ai_task(
     if include_task_context and (job_action if action == "submit" else action) not in contextual_actions:
         return {"success": False, "terminal": True, "retryable": False,
                 "error": "This action does not accept compiled task context"}
+    # Direct review carries compiled facts through the existing static_facts
+    # field. Do not lose that field if delivery can queue an asynchronous job.
+    if include_task_context and action == "review" and not profile:
+        mode = delivery.strip().lower()
+        if mode != "sync" and not (mode == "auto" and type(latency_budget_ms) in (int, float) and latency_budget_ms == 0):
+            return {"success": False, "terminal": True, "retryable": False,
+                    "error": "Direct review with compiled task context requires synchronous delivery (sync or auto with zero latency budget)"}
     if action == "submit" or not include_task_context:
         task_context_meta: dict[str, Any] = {}
     else:
@@ -632,6 +639,7 @@ def local_ai_task(
             "operation": "review", "changed_paths": changed_paths or [], "repository_revision": repository_revision,
             "root": root or None, "workspace": workspace or None,
             "evidence_ids": context_evidence_ids,
+            **({"static_facts": context} if include_task_context else {}),
         }
         if format is not None or json_schema is not None:
             payload["format"] = json_schema if json_schema is not None else format
