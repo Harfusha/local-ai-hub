@@ -123,7 +123,7 @@ def test_stage_hardlinks_exact_files_and_owner_guard_controls_rollback(monkeypat
         receipt, model_root=str(models), runtime_root=str(runtime), owner_idle=owner_idle,
     )
     assert len(removed) == 3
-    assert not list(models.glob("*")) and not list(runtime.glob("*"))
+    assert not list(models.glob("*")) and not any(path.is_file() for path in runtime.rglob("*"))
 
 
 def test_stage_reuses_exact_destination_and_never_overwrites_collision(monkeypatch, tmp_path):
@@ -529,7 +529,7 @@ def test_posix_stage_uses_pinned_executable_and_rolls_back(tmp_path, monkeypatch
                   source_locations={"runtime:llama-server": str(source)},
                   model_root=str(tmp_path / "models"), runtime_root=str(tmp_path / "runtime"))
     receipt = install.stage_portable_stock_pack(raw, **kwargs)
-    destination = tmp_path / "runtime" / source.name
+    destination = Path(receipt.members[0].destination)
     assert destination.read_bytes() == source.read_bytes()
     assert not destination.samefile(source)
     ops.executable = False
@@ -539,3 +539,53 @@ def test_posix_stage_uses_pinned_executable_and_rolls_back(tmp_path, monkeypatch
                                     runtime_root=kwargs["runtime_root"], owner_idle=lambda: True)
     assert not destination.exists()
     assert source.read_bytes() == b"runtime"
+
+
+def test_runtime_updates_stage_side_by_side_and_rollback_independently(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    profile, data = _fake_profile(monkeypatch)
+    monkeypatch.setattr(install.stock, "_profile", lambda _id: profile)
+    models, runtime = tmp_path / "models", tmp_path / "runtime"
+
+    def stage(version, blobs):
+        pack = install.compose_portable_stock_pack("qwen-cuda-short-q4-dflash2-n7", capability=_capability())
+        sources = {}
+        for name, blob in blobs.items():
+            source = tmp_path / version / name
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(blob)
+            kind = "runtime" if name == "llama-server.exe" else "model"
+            sources[f"{kind}:{name}"] = str(source)
+        return install.stage_portable_stock_pack(
+            pack.manifest_bytes, expected_sha256=pack.manifest_sha256, profile_id=pack.profile_id,
+            actual_capability=_actual(), source_locations=sources,
+            model_root=str(models), runtime_root=str(runtime),
+        )
+
+    first = stage("first", data)
+    updated_bytes = b"new runtime closure"
+    digest = hashlib.sha256(updated_bytes).hexdigest()
+    rows = [("llama-server.exe", len(updated_bytes), digest)]
+    profile["runtime_files"] = rows
+    profile["runtime"]["executable_sha256"] = digest
+    profile["runtime"]["runtime_artifact_sha256"] = install.stock._digest(rows)
+    second = stage("second", {**data, "llama-server.exe": updated_bytes})
+    first_exe = Path(next(row.destination for row in first.members if row.kind == "runtime"))
+    second_exe = Path(next(row.destination for row in second.members if row.kind == "runtime"))
+    assert first_exe != second_exe
+    assert first_exe.read_bytes() == data["llama-server.exe"]
+    assert second_exe.read_bytes() == updated_bytes
+    install.rollback_portable_stage(second, model_root=str(models), runtime_root=str(runtime), owner_idle=lambda: True)
+    assert first_exe.exists() and not second_exe.exists()
+
+    # Receipts written before closure directories remain rollback-compatible.
+    legacy_exe = runtime / "llama-server.exe"
+    legacy_exe.write_bytes(first_exe.read_bytes())
+    legacy_members = tuple(replace(row, destination=str(legacy_exe)) if row.kind == "runtime" else row
+                           for row in first.members)
+    legacy = replace(first, members=legacy_members)
+    body = {key: value for key, value in install._stage_receipt_body(legacy).items() if key != "schema"}
+    legacy = replace(legacy, stage_id=hashlib.sha256(install._canonical(body)).hexdigest())
+    install.rollback_portable_stage(legacy, model_root=str(models), runtime_root=str(runtime), owner_idle=lambda: True)
+    assert first_exe.exists() and not legacy_exe.exists()
