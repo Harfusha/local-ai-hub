@@ -1893,7 +1893,7 @@ class HTTPPostRoutesMixin:
                     self._send(status, body); return
                 if type(payload.get("action")) is str and payload["action"] in {
                     "stage_qualified_stock_recipe", "prepare_qualified_stock_recipe",
-                    "stage_bundle_qualified_stock_recipe",
+                    "stage_bundle_qualified_stock_recipe", "prepare_bundle_qualified_stock_recipe",
                 }:
                     from .recipe_stock_staging_http import handle_qualified_stock_staging
 

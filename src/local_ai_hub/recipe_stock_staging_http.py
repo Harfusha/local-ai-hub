@@ -27,8 +27,13 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
     from .selected_stock_packs import RECIPE_MANIFESTS
 
     supported_roles = {manifest.role for manifest in RECIPE_MANIFESTS.values()}
-    preparing = type(payload) is dict and payload.get("action") == "prepare_qualified_stock_recipe"
-    bundle_staging = type(payload) is dict and payload.get("action") == "stage_bundle_qualified_stock_recipe"
+    bundle_preparing = type(payload) is dict and payload.get("action") == "prepare_bundle_qualified_stock_recipe"
+    preparing = type(payload) is dict and payload.get("action") in {
+        "prepare_qualified_stock_recipe", "prepare_bundle_qualified_stock_recipe",
+    }
+    bundle_staging = type(payload) is dict and payload.get("action") in {
+        "stage_bundle_qualified_stock_recipe", "prepare_bundle_qualified_stock_recipe",
+    }
     required = {"action", "confirm", "run_id", "valid_until", "role", "expected_plan_sha256",
                 "artifact_store_root", "model_root", "runtime_root", "authorize_downloads"}
     if preparing:
@@ -40,7 +45,8 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
     if (type(payload) is not dict or not required <= set(payload)
             or set(payload) - required - optional
             or payload.get("action") not in ("stage_qualified_stock_recipe", "prepare_qualified_stock_recipe",
-                                               "stage_bundle_qualified_stock_recipe")
+                                               "stage_bundle_qualified_stock_recipe",
+                                               "prepare_bundle_qualified_stock_recipe")
             or (preparing and payload.get("authorize_smoke") is not True)
             or payload.get("confirm") is not True
             or type(payload.get("authorize_downloads")) is not bool
@@ -138,11 +144,34 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
                 **({"selection_policy": policy} if policy is not None else {}))
             if local["plan"]["plan_sha256"] != payload["expected_plan_sha256"]:
                 return _hold("qualified_install_plan_changed")
+            bundle_binding = None
+            if bundle_preparing:
+                from dataclasses import asdict
+                from .model_release_bundle import current_hardware_fingerprint
+                from .model_release_bundle_staging import load_local_model_release_bundle
+                from .model_release_bundle_stock_adapter import (
+                    bind_bundle_preset_to_stock_plan, current_preprocessing_bundle_route,
+                )
+                from .selected_pack_installer import compose_portable_stock_pack
+
+                release_bundle = load_local_model_release_bundle(
+                    manifest_path=payload["bundle_manifest_path"],
+                    manifest_sha256=payload["bundle_manifest_sha256"],
+                )
+                preset, current_route = current_preprocessing_bundle_route(
+                    app.config, release_bundle, payload["bundle_preset_id"],
+                )
+                stock_pack = compose_portable_stock_pack(local["plan"].get("profile_id"))
+                bundle_binding = bind_bundle_preset_to_stock_plan(
+                    release_bundle, preset_id=preset.preset_id,
+                    hardware_fingerprint=current_hardware_fingerprint(app.config),
+                    current_route=current_route, stock_plan=local["plan"], stock_pack=stock_pack,
+                )
             config_path = app.config.get("_config_path") if configure else None
             if configure and type(config_path) is not str:
                 return _hold("qualified_preparation_config_unavailable")
             dispatched = True
-            return prepare_qualified_stock_recipe(
+            prepared = prepare_qualified_stock_recipe(
                 state, payload["role"], local=local, expected_plan_sha256=payload["expected_plan_sha256"],
                 artifact_store_root=paths[0], model_root=paths[1], runtime_root=paths[2],
                 staging_authorized=payload["confirm"], smoke_authorized=payload["authorize_smoke"],
@@ -153,6 +182,9 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
                 config_path=Path(config_path) if configure else None,
                 expected_config_revision=payload.get("expected_config_revision"),
             )
+            if bundle_binding is not None:
+                return {**prepared, "bundle_binding": asdict(bundle_binding)}
+            return prepared
         if bundle_staging:
             from .model_release_bundle import current_hardware_fingerprint
             from .model_release_bundle_staging import load_local_model_release_bundle

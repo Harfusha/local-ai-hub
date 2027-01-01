@@ -99,6 +99,87 @@ def test_bundle_stage_route_uses_current_config_and_existing_stage_owner(tmp_pat
     assert called["expected_plan_sha256"] == payload["expected_plan_sha256"]
 
 
+def test_bundle_preparation_revalidates_binding_then_uses_existing_prepare_owner(tmp_path, monkeypatch):
+    from dataclasses import asdict
+    from local_ai_hub import (
+        http_server, model_release_bundle, model_release_bundle_staging,
+        model_release_bundle_stock_adapter, operational_mode, recipe_stock_installation,
+        recipe_stock_preparation, selected_pack_installer, state_paths,
+    )
+
+    handler, payload = request(tmp_path)
+    handler.connection = object()
+    payload.update(
+        action="prepare_bundle_qualified_stock_recipe", role="preprocessing",
+        authorize_smoke=True, memory_limit_mib=1024, model_root="C:/AI/models",
+        runtime_root=str(tmp_path / "state" / "runtime"),
+        bundle_manifest_path=str(tmp_path / "bundle.json"),
+        bundle_manifest_sha256="c" * 64, bundle_preset_id="preprocess-preset",
+    )
+    route = {"model_filename": "preprocess.gguf", "model_sha256": "a" * 64, "context_length": 2048}
+    app_config = {
+        "_config_path": "C:/AI/models/config.toml",
+        "recipe_discovery": {"trusted_public_keys": []},
+        "preprocessing": {"model": "model-1"},
+        "llama_cpp": {"mode": "on", "models": {"model-1": route}},
+    }
+    mode = SimpleNamespace(degraded=False, mode="active")
+    jobs = SimpleNamespace(
+        try_begin_exclusive_resource_release=lambda: "d" * 32,
+        register_resource_release_worker=lambda token, worker: token == "d" * 32,
+        inference_actions_active=lambda: False,
+        end_resource_release=lambda token: None,
+        stats=lambda: {"counts": {"queued": 0, "running": 0}, "counts_truncated": False},
+    )
+    scheduler = SimpleNamespace(status=lambda: {
+        "inflight": 0, "queued": 0, "pending_jobs_total": 0, "switching": False,
+        "background_gpu_lease": False, "gpu_admission_state": "available",
+        "background_cpu": {"active_leases": 0},
+    })
+    app = SimpleNamespace(config=app_config, async_jobs=jobs, scheduler=scheduler)
+    preset = SimpleNamespace(preset_id="preprocess-preset", model="model-1", role="preprocessing")
+    release = model_release_bundle.ModelReleaseBundle("c" * 64, "test-release", (), (), (preset,))
+    local = {
+        "plan": {"profile_id": "gemma-cpu-short-4k", "plan_sha256": payload["expected_plan_sha256"]},
+        "hardware_evidence": {"static_capabilities": {"installed_physical_ram_bytes": 8 * 1024**3}},
+    }
+    binding = model_release_bundle_stock_adapter.BundleStockBinding(
+        bundle_manifest_sha256="c" * 64, preset_id="preprocess-preset", role="preprocessing",
+        profile_id="gemma-cpu-short-4k", stock_plan_sha256=payload["expected_plan_sha256"],
+        stock_manifest_sha256="e" * 64, qualification_version="qualified-v1",
+        members=(), route_settings_sha256="f" * 64,
+    )
+    calls = {}
+    monkeypatch.setattr(http_server, "APP", app)
+    monkeypatch.setattr(http_server._ACTIVE_DELEGATES, "active_count", lambda: 0)
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda config, create=False: tmp_path / "state")
+    monkeypatch.setattr(operational_mode, "load_operational_mode", lambda state: mode)
+    monkeypatch.setattr(model_release_bundle_staging, "load_local_model_release_bundle", lambda **kwargs: release)
+    monkeypatch.setattr(model_release_bundle, "current_hardware_fingerprint", lambda config: "e" * 64)
+    monkeypatch.setattr(model_release_bundle_stock_adapter, "current_preprocessing_bundle_route",
+                        lambda config, bundle, preset_id: (preset, route))
+    monkeypatch.setattr(selected_pack_installer, "compose_portable_stock_pack",
+                        lambda profile_id: SimpleNamespace(profile_id=profile_id))
+    monkeypatch.setattr(model_release_bundle_stock_adapter, "bind_bundle_preset_to_stock_plan",
+                        lambda *args, **kwargs: binding)
+    monkeypatch.setattr(recipe_stock_installation, "plan_local_qualified_stock_installation",
+                        lambda *args, **kwargs: local)
+
+    def prepare(*args, **kwargs):
+        calls.update(kwargs)
+        return {"success": True, "smoke_performed": True, "activation_allowed": False}
+
+    monkeypatch.setattr(recipe_stock_preparation, "prepare_qualified_stock_recipe", prepare)
+    result = handle_qualified_stock_staging(handler, payload)
+
+    assert result["success"] is True
+    assert result["smoke_performed"] is True
+    assert result["activation_allowed"] is False
+    assert result["bundle_binding"] == asdict(binding)
+    assert calls["local"] is local
+    assert calls["artifact_paths"] is None
+
+
 def test_preparation_requires_separate_smoke_consent_and_idle_resources(tmp_path, monkeypatch):
     from pathlib import Path
     from local_ai_hub import http_server, operational_mode, state_paths
