@@ -28,9 +28,13 @@ _ROLE_FIELDS = {"artifact_path", "artifact_sha256", "contract_version", "qualifi
 
 @lru_cache(maxsize=8)
 def _cached_model(path: str, artifact_sha256: str) -> LinearDecisionModel:
-    # Digest participates in the key, so replacing bytes never reuses an older
-    # parsed model. Runtime still verifies the file before reaching this cache.
-    return LinearDecisionModel.load(path)
+    # Verify the exact bytes parsed on a cache miss. The caller's earlier
+    # digest check alone cannot protect against replacement before this read.
+    with Path(path).open("rb") as stream:
+        raw = stream.read(4 * 1024 * 1024 + 1)
+    if len(raw) > 4 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != artifact_sha256:
+        raise ValueError("active decision artifact digest changed")
+    return LinearDecisionModel.from_dict(json.loads(raw.decode("utf-8")))
 
 
 @lru_cache(maxsize=32)

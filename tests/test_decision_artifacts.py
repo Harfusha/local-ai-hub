@@ -41,6 +41,18 @@ def _write_candidate(root, name: str, *, weight: float) -> tuple[str, str]:
     return artifact.relative_to(root).as_posix(), qualification.relative_to(root).as_posix()
 
 
+def test_cached_model_verifies_the_bytes_it_parses(tmp_path):
+    from local_ai_hub.decision_artifacts import _cached_model
+
+    artifact, _ = _write_candidate(tmp_path, "fixture", weight=2.0)
+    path = tmp_path / artifact
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="artifact digest changed"):
+        _cached_model(str(path), "0" * 64)
+    model = _cached_model(str(path), digest)
+    assert model.role == "context_budget"
+
+
 def _activate(root, artifact, qualification, expected_revision):
     return activate_candidate(
         root, role="context_budget", artifact_path=artifact, qualification_path=qualification,
