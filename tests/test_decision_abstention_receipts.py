@@ -23,17 +23,45 @@ def test_runtime_recomputes_abstention_metrics_and_rejects_mutation():
 
 
 def test_promotion_requires_meaningful_paired_safety_and_quality():
+    metrics = {"abstention_recall": .8, "false_acceptance_rate": .2}
     report = {
-        "baseline": {"metrics": {"macro_f1": .7, "false_accepts": 2}},
-        "candidate": {"metrics": {"macro_f1": .8, "false_accepts": 1, "coverage": .6}},
-        "thresholds": {"coverage": .5, "macro_f1_delta_min": 0, "false_accepts": 2},
+        "baseline": {"metrics": {**metrics, "macro_f1": .7, "false_accepts": 2}},
+        "candidate": {"metrics": {**metrics, "macro_f1": .8, "false_accepts": 1, "coverage": .6}},
+        "thresholds": {"coverage": .5, "macro_f1_delta_min": 0, "false_accepts": 2,
+                       "abstention_recall": .7, "false_acceptance_rate": .3},
     }
     assert decision_promotion_ready(report)
-    for thresholds in ({"coverage": 0}, {**report["thresholds"], "coverage": 0}):
-        assert not decision_promotion_ready({**report, "thresholds": thresholds})
-    worse = deepcopy(report)
-    worse["candidate"]["metrics"]["false_accepts"] = 3
-    assert not decision_promotion_ready(worse)
-    worse = deepcopy(report)
-    worse["candidate"]["metrics"]["macro_f1"] = .6
-    assert not decision_promotion_ready(worse)
+    for section, key, value in (
+        ("thresholds", "coverage", 0), ("thresholds", "abstention_recall", 0),
+        ("thresholds", "false_acceptance_rate", 1),
+    ):
+        changed = deepcopy(report)
+        changed[section][key] = value
+        assert not decision_promotion_ready(changed)
+    for key, value in (("false_accepts", 3), ("macro_f1", .6),
+                       ("abstention_recall", .5), ("false_acceptance_rate", float("nan"))):
+        changed = deepcopy(report)
+        changed["candidate"]["metrics"][key] = value
+        assert not decision_promotion_ready(changed)
+    for key in ("abstention_recall", "false_acceptance_rate"):
+        for section in ("baseline", "candidate", "thresholds"):
+            changed = deepcopy(report)
+            target = changed[section] if section == "thresholds" else changed[section]["metrics"]
+            del target[key]
+            assert not decision_promotion_ready(changed)
+
+
+def test_promotion_uses_measured_abstention_cases():
+    baseline = {
+        "a": {"expected": "a", "prediction": "a", "abstained": False},
+        "b": {"expected": "ABSTAIN", "prediction": "a", "abstained": False},
+    }
+    candidate = deepcopy(baseline)
+    candidate["b"].update(prediction=None, abstained=True)
+    thresholds = {"coverage": .5, "macro_f1_delta_min": 0, "false_accepts": 0,
+                  "abstention_recall": 1, "false_acceptance_rate": 0}
+    report = {"baseline": {"metrics": _metrics(baseline)},
+              "candidate": {"metrics": _metrics(candidate)}, "thresholds": thresholds}
+    assert decision_promotion_ready(report)
+    report["candidate"]["metrics"] = _metrics(baseline)
+    assert not decision_promotion_ready(report)

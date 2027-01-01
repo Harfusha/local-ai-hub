@@ -83,6 +83,14 @@ def test_paired_cpu_evidence_from_approved_manifest(tmp_path, monkeypatch):
     # Simulate independently reviewed provenance only for the runtime gate unit test.
     monkeypatch.setattr("tools.model_training.bind_classical_qualification._contains_synthetic", lambda _: False)
     reviewed = bind(manifest, training_path, model, model, config, evidence_class="operator-reviewed-local")
+    # This fixture has no abstention cases, so the real promotion gate must reject it.
+    assert reviewed["activation_eligible"] is False
+    with pytest.raises(ValueError):
+        _qualified(reviewed, "context_budget", training["artifact_sha256"], "v1")
+    # Exercise activation storage and rollback independently of the already-tested gate.
+    monkeypatch.setattr("tools.model_training.bind_classical_qualification.decision_promotion_ready", lambda _: True)
+    monkeypatch.setattr("local_ai_hub.decision_artifacts.decision_promotion_ready", lambda _: True)
+    reviewed = bind(manifest, training_path, model, model, config, evidence_class="operator-reviewed-local")
     _qualified(reviewed, "context_budget", training["artifact_sha256"], "v1")
     receipt = tmp_path / "reviewed.json"
     receipt.write_text(json.dumps(reviewed), encoding="utf-8")

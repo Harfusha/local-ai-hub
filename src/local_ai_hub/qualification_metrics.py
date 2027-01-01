@@ -4,20 +4,34 @@ import statistics
 
 
 def decision_promotion_ready(report):
-    """Require paired quality, coverage and safety evidence for activation."""
+    """Require paired quality, coverage and abstention evidence for activation."""
     try:
         baseline = report["baseline"]["metrics"]
         candidate = report["candidate"]["metrics"]
         thresholds = report["thresholds"]
         values = (baseline["macro_f1"], candidate["macro_f1"], candidate["coverage"],
                   baseline["false_accepts"], candidate["false_accepts"],
-                  thresholds["coverage"], thresholds["macro_f1_delta_min"], thresholds["false_accepts"])
+                  thresholds["coverage"], thresholds["macro_f1_delta_min"], thresholds["false_accepts"],
+                  baseline["abstention_recall"], baseline["false_acceptance_rate"],
+                  candidate["abstention_recall"], candidate["false_acceptance_rate"],
+                  thresholds["abstention_recall"], thresholds["false_acceptance_rate"])
         if any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
+            return False
+        rates = (baseline["macro_f1"], candidate["macro_f1"], baseline["abstention_recall"],
+                 baseline["false_acceptance_rate"], candidate["abstention_recall"],
+                 candidate["false_acceptance_rate"])
+        if any(not 0 <= value <= 1 for value in rates):
+            return False
+        if not all(math.isclose(metrics["abstention_recall"] + metrics["false_acceptance_rate"], 1.0)
+                   for metrics in (baseline, candidate)):
             return False
         return (0 < thresholds["coverage"] <= candidate["coverage"] <= 1
                 and 0 <= thresholds["macro_f1_delta_min"] <= candidate["macro_f1"] - baseline["macro_f1"]
                 and 0 <= candidate["false_accepts"] <= thresholds["false_accepts"]
-                and candidate["false_accepts"] <= baseline["false_accepts"])
+                and candidate["false_accepts"] <= baseline["false_accepts"]
+                and 0 < thresholds["abstention_recall"] <= candidate["abstention_recall"]
+                and 0 <= candidate["false_acceptance_rate"] <= thresholds["false_acceptance_rate"] < 1
+                and candidate["false_acceptance_rate"] <= baseline["false_acceptance_rate"])
     except (KeyError, TypeError):
         return False
 
