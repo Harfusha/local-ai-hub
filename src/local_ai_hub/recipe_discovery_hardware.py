@@ -166,6 +166,7 @@ def detect_recipe_discovery_hardware(
     installed_ram_sampler: Callable[[], Any] | None = None,
     disk_path: str | Path | None = None,
     disk_sampler: Callable[[Path], Any] | None = None,
+    disk_media_detector: Callable[[Path], Any] | None = None,
 ) -> dict[str, Any]:
     """Return planner capabilities/resources, inventory, provenance, unknowns.
 
@@ -185,6 +186,9 @@ def detect_recipe_discovery_hardware(
         cpu_isa_detector = _detect_cpu_isa
     if disk_sampler is None:
         disk_sampler = shutil.disk_usage
+    if disk_media_detector is None:
+        from .recipe_discovery_storage import recipe_storage_media
+        disk_media_detector = recipe_storage_media
 
     unknowns = [
         "device.supported_operations: not established by hardware inventory",
@@ -352,6 +356,21 @@ def detect_recipe_discovery_hardware(
         resources["vram_mib"] = int(free_mb)
     else:
         unknowns.append("available_resources.vram_mib: no valid live dedicated-memory sample for selected GPU")
+
+    media_scope = "requested_path" if disk_path is not None else "working_directory"
+    media = {"media_type": None, "status": "unknown", "source": "unavailable"}
+    try:
+        media_path = Path(disk_path) if disk_path is not None else Path.cwd()
+        if media_path.is_absolute() and not str(media_path).startswith(("\\\\", "//")):
+            sample = disk_media_detector(media_path)
+            if (isinstance(sample, Mapping) and sample.get("status") == "os_reported"
+                    and sample.get("media_type") in ("rotational", "non_rotational")):
+                media = dict(sample)
+    except (OSError, TypeError, ValueError):
+        pass
+    public_inventory["storage"] = {**media, "scope": media_scope}
+    if media["media_type"] is None:
+        unknowns.append("static_inventory.storage.media_type: OS media hint unavailable")
 
     if detection_error:
         unknowns.append(f"static_inventory: detector failed ({detection_error})")
