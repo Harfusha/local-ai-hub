@@ -49,7 +49,12 @@ def lifecycle(tmp_path: Path, monkeypatch):
         (root / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
         (root / "requirements-core.txt").write_text(f"# dependencies {version}\n", encoding="utf-8")
         (root / "tools/service.py").write_text(f"# service {version}\n", encoding="utf-8")
-        shutil.copyfile(ROOT / "defaults.toml", root / "defaults.toml")
+        # Setup binds the canonical and packaged defaults before any transaction.
+        # Keep the miniature distribution internally consistent on both sides.
+        packaged_defaults = root / "src" / "local_ai_hub" / "defaults.toml"
+        packaged_defaults.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / "src" / "local_ai_hub" / "defaults.toml", packaged_defaults)
+        shutil.copyfile(packaged_defaults, root / "defaults.toml")
     # A source update validates the complete distribution even when optional
     # dependency installation is skipped. Keep the specific inputs above.
     for name in setup._update_transaction_module.PAYLOAD_FILES:
