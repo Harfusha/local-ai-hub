@@ -105,6 +105,107 @@ def find_file_neighbors(
     return neighbors[:limit * 2]
 
 
+_HINT_OMITTED = "\n[Some hint fields/items omitted; CURRENT SOURCE is authoritative.]"
+_HINT_FIELD_PRIORITY = ("dependencies", "exceptions", "errors", "business_rules", "purpose",
+                        "symbols", "side_effects", "risks", "tests", "keywords")
+
+
+def bounded_file_card_hint(serialized: str, max_chars: int) -> str:
+    """Keep complete JSON fields/items within the hint budget, never cut a claim."""
+    import json
+
+    if max_chars < 4:
+        return ""
+    try:
+        data = json.loads(serialized)
+    except (TypeError, ValueError):
+        return "none"
+    if not isinstance(data, dict):
+        return "none"
+    if len(serialized) <= max_chars:
+        return serialized
+    budget = max_chars - len(_HINT_OMITTED)
+    if budget < 2:
+        return "none"
+
+    def render(value: dict) -> str:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+    selected: dict = {}
+    retained: dict[str, set[int]] = {}
+    priority = (*_HINT_FIELD_PRIORITY, *(key for key in data if key not in _HINT_FIELD_PRIORITY))
+
+    def try_field(key: str, value: object) -> bool:
+        candidate = {**selected, key: value}
+        if len(render(candidate)) > budget:
+            return False
+        selected[key] = value
+        return True
+
+    def try_item(key: str, index: int) -> bool:
+        indices = retained.get(key, set()) | {index}
+        if not try_field(key, [data[key][i] for i in sorted(indices)]):
+            return False
+        retained[key] = indices
+        return True
+
+    try:
+        # Reserve one complete item per high-value category before a large
+        # dependency list can consume the whole optional hint budget.
+        for key in _HINT_FIELD_PRIORITY[:5]:
+            if key in data:
+                value = data[key]
+                if isinstance(value, list):
+                    for index in range(len(value)):
+                        if try_item(key, index):
+                            break
+                else:
+                    try_field(key, value)
+
+        for key in priority:
+            if key not in data:
+                continue
+            value = data[key]
+            if isinstance(value, list):
+                # Each list entry is atomic, including nested evidence objects.
+                for index in range(len(value)):
+                    if index not in retained.get(key, ()):
+                        try_item(key, index)
+                if not value:
+                    try_field(key, value)
+            else:
+                try_field(key, value)
+        return render(selected) + _HINT_OMITTED if selected else "none"
+    except (TypeError, ValueError):
+        return "none"
+
+
+def complete_minor_source_diff(old_lines: Sequence[str], new_lines: Sequence[str],
+                               max_chars: int = 1200, max_lines: int = 40) -> str | None:
+    """Offer an entire bounded change list or no historical hint."""
+    from difflib import SequenceMatcher
+
+    if not old_lines or not new_lines:
+        return None
+    matcher = SequenceMatcher(None, old_lines, new_lines)
+    if matcher.ratio() < 0.85:
+        return None
+    changed: list[str] = []
+    chars = 0
+    for op, old_start, old_end, new_start, new_end in matcher.get_opcodes():
+        if op == "equal":
+            continue
+        for sign, lines, start, end in (("-", old_lines, old_start, old_end),
+                                        ("+", new_lines, new_start, new_end)):
+            for index in range(start, end):
+                line = sign + lines[index]
+                chars += len(line) + bool(changed)
+                if len(changed) >= max_lines or chars > max_chars:
+                    return None
+                changed.append(line)
+    return "\n".join(changed) if changed else None
+
+
 def format_neighborhood_prompt_section(neighbors: Sequence[NeighborSummary]) -> str:
     """Format neighbors into a concise architectural prompt block."""
     if not neighbors:

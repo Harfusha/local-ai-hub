@@ -2493,13 +2493,14 @@ class PreprocessCardsMixin(PreprocessState):
                 # spend model tokens reproducing it. Preserve numbered source.
                 prompt_text = f"FILE: {item['path']}\n\nCURRENT SOURCE (authority):\n{file_text}"
             else:
-                # Diff-based update: if old card exists and fewer than 15% lines changed, use diff prompt
+                from .preprocess_context import bounded_file_card_hint, complete_minor_source_diff
+                # Offer historical hints only when both source snapshots and the entire small diff fit.
                 old_card_text: str | None = None
-                is_minor_diff = False
-                diff_section = ""
+                diff_section: str | None = None
                 with self._db_lock, services_module.closing(self._connect()) as con:
                     old_src_row = con.execute(
-                        "SELECT content_hash, text FROM source_index WHERE root=? AND path=? AND content_hash<>? ORDER BY updated_at DESC LIMIT 1",
+                        "SELECT content_hash, text FROM source_index WHERE root=? AND path=? AND content_hash<>? "
+                        "AND text_origin='source' ORDER BY updated_at DESC LIMIT 1",
                         (root, str(item["path"]), content_hash),
                     ).fetchone()
                     if old_src_row:
@@ -2513,20 +2514,14 @@ class PreprocessCardsMixin(PreprocessState):
                             candidate, accepted_models, allow_deterministic=True, root=root, path=str(item["path"]),
                         )), None)
                         if prev:
-                            old_card_text = str(prev["card_json"])
-                            import difflib
-                            import re
-                            old_lines = [re.sub(r"^\d+:\s*", "", l) for l in old_src_text.splitlines()]
-                            new_lines = [re.sub(r"^\d+:\s*", "", l) for l in file_text.splitlines()]
-                            if old_lines and new_lines:
-                                matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
-                                if matcher.ratio() >= 0.85:
-                                    is_minor_diff = True
-                                    diff_lines = [
-                                        line for line in difflib.unified_diff(old_lines, new_lines, lineterm="")
-                                        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
-                                    ]
-                                    diff_section = "\n".join(diff_lines[:40])
+                            new_lines = _compact_source_lines(file_text)
+                            line_cap = int(self.cfg.get("file_card_max_lines", 900))
+                            if _compact_slice_is_complete(slice_result, new_lines, line_cap):
+                                diff_section = complete_minor_source_diff(
+                                    old_src_text.splitlines(), list(new_lines.values()),
+                                )
+                                if diff_section is not None:
+                                    old_card_text = bounded_file_card_hint(str(prev["card_json"]), 800)
 
                 neighborhood_section = ""
                 try:
@@ -2538,15 +2533,18 @@ class PreprocessCardsMixin(PreprocessState):
                 except Exception as exc:
                     services_module.logger.debug("Neighborhood resolution failed for %s: %s", item["path"], exc)
 
-                if old_card_text and is_minor_diff:
-                    prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}PREVIOUS SUMMARY:\n{old_card_text[:800]}\n\nDIFF (<15% lines changed):\n{diff_section[:1200]}\n\nCURRENT SOURCE (authority):\n{file_text}"
+                if old_card_text and old_card_text != "none" and diff_section is not None:
+                    prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}PREVIOUS SUMMARY:\n{old_card_text}\n\nDIFF (<15% lines changed):\n{diff_section}\n\nCURRENT SOURCE (authority):\n{file_text}"
                 else:
                     card_properties = services_module.FILE_CARD_GENERATION_SCHEMA["properties"]
                     if not isinstance(card_properties, dict):
                         raise TypeError("Invalid file card schema properties")
                     prompt_baseline = {key: value for key, value in (provisional_data or {}).items()
                                        if key in card_properties}
-                    prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}DETERMINISTIC BASELINE (preserve valid parsed facts and complement with semantic details):\n{services_module.json_dumps(prompt_baseline, ensure_ascii=False)[:1800] if prompt_baseline else 'none'}\n\nCURRENT SOURCE (authority):\n{file_text}"
+                    baseline_hint = bounded_file_card_hint(
+                        services_module.json_dumps(prompt_baseline, ensure_ascii=False), 1800,
+                    ) if prompt_baseline else "none"
+                    prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}DETERMINISTIC BASELINE (preserve valid parsed facts and complement with semantic details):\n{baseline_hint}\n\nCURRENT SOURCE (authority):\n{file_text}"
             pending_tasks.append({
                 "prompt": prompt_text,
                 "_compact_semantic": compact,

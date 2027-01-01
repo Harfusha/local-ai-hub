@@ -148,6 +148,7 @@ def test_completed_card_reports_actual_input_reduction(monkeypatch, source, exce
         policy=SimpleNamespace(profile=lambda *a, **kw: profile,
                                apply_payload=lambda model, payload, **kw: (payload, profile)),
         supports_preprocessing_model=lambda model: model == "test",
+        _paired_qwen_owner_prefill=lambda response, model: None,
         _foreground_requested=lambda: False,
     )
     result = background_gpu.IdleGPUWorker._generate_one_admitted(worker, task, preprocessing=True)
