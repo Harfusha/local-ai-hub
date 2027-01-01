@@ -119,7 +119,67 @@ def validate_source_snapshot(docs, snapshot_raw, expected_sha256, blobs):
         require(digest(b"".join(source[start - 1:end])) == row.get("excerpt_sha256"), "excerpt mismatch")
 
 
-def screen_v3_archive(raw, screen, *args, **kwargs):
+def screen_historical_triplets(corpus, train, raw):
+    """Check the text of one historical export, without claiming run custody."""
+    from tools.model_training.nomic_holdout_provenance_v2 import _normalize, _shingles
+
+    require(type(raw) is bytes and 0 < len(raw) <= 10_000_000, "triplets size")
+    pin = digest(raw)
+    require(type(train) is dict and any(train.get(key) == pin for key in (
+        "retrieval_triplets_sha256", "retrieval-explicit-audit-20261225_triplets_sha256",
+    )), "historical triplets pin mismatch")
+
+    def normalized(text):
+        require(type(text) is str and 0 < len(text) <= 32768 and "\x00" not in text, "invalid text")
+        value = _normalize(text)
+        require(value, "empty normalized text")
+        return value
+
+    prior = set()
+    prior_normalized = set()
+    count = 0
+    for line in io.BytesIO(raw):
+        count += 1
+        require(count <= 10_000 and len(line) <= 131072, "triplet budget")
+        row = strict_json(line)
+        require(type(row) is dict, "invalid triplet")
+        for field in ("positive", "negative", "query"):
+            text = row.get(field)
+            prior_normalized.add(normalized(text))
+            prior.add(text)
+
+    candidates = {}
+    for section, key in (("documents", "document_id"), ("cases", "case_id")):
+        for item in corpus[section]:
+            name = item[key]
+            require(name not in candidates, "ambiguous candidate ID")
+            candidates[name] = item["text"]
+    current = {name: normalized(text) for name, text in candidates.items()}
+    require(sum(map(len, prior_normalized)) + sum(map(len, current.values())) <= 2_000_000
+            and len(current) * len(prior_normalized) <= 250_000, "comparison budget")
+
+    # Retain only candidate shingles and one historical text at a time.
+    shingles = {key: _shingles(text) for key, text in current.items()}
+    matches = set()
+    for text in prior_normalized:
+        other = _shingles(text)
+        for key, first in shingles.items():
+            if not first or not other or key in matches:
+                continue
+            if 5 * min(len(first), len(other)) < 4 * max(len(first), len(other)):
+                continue
+            common = len(first & other)
+            if 5 * common >= 4 * (len(first) + len(other) - common):
+                matches.add(key)
+    return {
+        "triplets_sha256": pin, "row_count": count, "distinct_normalized_texts": len(prior_normalized),
+        "raw_exact_ids": sorted(name for name, text in candidates.items() if text in prior),
+        "normalized_exact_ids": sorted(name for name, text in current.items() if text in prior_normalized),
+        "char4_jaccard_ids": sorted(matches),
+    }
+
+
+def screen_v3_archive(raw, screen, history, *args, historical_triplets=None, **kwargs):
     """Use only the pinned archive, never its scripts or external source paths."""
     require(digest(raw) == ZIP_SHA, "V3 archive identity mismatch")
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
@@ -138,7 +198,13 @@ def screen_v3_archive(raw, screen, *args, **kwargs):
     docs, queries = validate_projection_anchors(corpus, index, metadata, _ANCHORS_SHA)
     validate_source_snapshot(docs, snapshot, strict_json(metadata)["source_snapshot_sha256"], blobs)
 
-    report = screen(dataset, projection, *args, **kwargs)
+    report = screen(dataset, projection, history, *args, **kwargs)
+    if historical_triplets is not None:
+        observation = screen_historical_triplets(corpus, strict_json(history)["splits"]["train"],
+                                                 historical_triplets)
+        report["historical_triplets"] = observation
+        if observation["normalized_exact_ids"] or observation["char4_jaccard_ids"]:
+            report["status"] = "overlap"
     hits = report["projection_historical_overlap_digests"]
     affected = {key for key, row in docs.items() if row["source_blob_sha256"] in hits["source_sha256"]}
     shared = set(report["revision_screen"]["matching_revisions"])

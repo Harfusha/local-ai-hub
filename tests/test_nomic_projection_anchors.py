@@ -176,3 +176,29 @@ def test_archive_cli_links_source_and_group_hits_without_exporting_text(tmp_path
     assert info["group_overlap_query_ids"] == ["query-a"]
     assert info["missing_query_group_ids"] == ["query-b"]
     assert info["held_out"] is info["provenance_authenticated"] is False
+
+    # Remove the independent hash and revision hits. Only a near-duplicate
+    # historical query should now flag the candidate document.
+    prior = json.loads(history.read_bytes())
+    del prior["challenge512"]
+    for split in prior["splits"].values():
+        split["projects"]["p"]["query_groups"] = ["b" * 64]
+    data = _raw({"query": "First source excerpt.!", "positive": "other", "negative": "different"})
+    triplets = tmp_path / "historical.jsonl"
+    triplets.write_bytes(data)
+    prior["splits"]["train"]["retrieval_triplets_sha256"] = hashlib.sha256(data).hexdigest()
+    history.write_bytes(_raw(prior))
+    args[-1] = hashlib.sha256(history.read_bytes()).hexdigest()
+    assert main(args) == 3
+    assert "historical_triplets" not in json.loads(capsys.readouterr().out)
+    args.extend(["--historical-triplets", str(triplets)])
+    assert main(args) == 1
+    output = capsys.readouterr().out
+    assert "First source" not in output
+    report = json.loads(output)
+    assert report["historical_triplets"]["char4_jaccard_ids"] == ["doc-a"]
+    assert report["historical_triplets"]["normalized_exact_ids"] == []
+    assert report["activation_allowed"] is report["independence_verified"] is False
+    triplets.write_bytes(data + b"\n")
+    assert main(args) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "invalid_input"

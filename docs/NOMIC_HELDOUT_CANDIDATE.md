@@ -533,6 +533,17 @@ supplement, `normalized_text_checked` stays false. If the requested text
 check cannot import the Hub package, the command returns `hub_unavailable`
 with exit code 2. Run it in the installed Hub environment.
 
+For the frozen V3 archive, add `--historical-triplets <train.jsonl>` to
+compare against one of the two training exports pinned in the historical
+inventory. Repeat for the other export. The checker reports matching V3 IDs
+for exact input text, normalized text and a Jaccard similarity of at least
+0.8 between sets of four-character substrings. It compares all roles after
+NFKC normalization, case folding, whitespace consolidation and role prefix
+removal. Short inputs without four-character substrings still participate
+in exact matching. The input limit is 10 MB per export. Exit 3 remains
+inconclusive. These historical files cannot establish which training runs
+consumed the data or whether the inventory covers every run.
+
 ### Screen a sealed pipeline export
 
 From the checkout, run the same check as `python -m tools.check_nomic_exclusions`

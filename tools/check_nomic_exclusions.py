@@ -352,10 +352,10 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
     }
 
 
-def _read(path):
+def _read(path, *, limit=3_000_000):
     with path.open("rb") as stream:
-        raw = stream.read(3_000_001)
-    if len(raw) > 3_000_000:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
         raise ValueError("input too large")
     return raw
 
@@ -369,6 +369,8 @@ def main(argv=None):
     parser.add_argument("--history-sha256", required=True)
     parser.add_argument("--text-history", type=Path)
     parser.add_argument("--text-history-sha256")
+    parser.add_argument("--historical-triplets", type=Path,
+                        help="Check V3 against a train export pinned by the historical inventory")
     parser.add_argument("--training-manifest", type=Path)
     parser.add_argument("--training-manifest-sha256")
     parser.add_argument("--training-triplets", type=Path)
@@ -376,11 +378,16 @@ def main(argv=None):
     if args.v3_archive is not None:
         if args.dataset is not None or args.identities is not None:
             parser.error("--v3-archive supplies both dataset and identities")
+    elif args.historical_triplets is not None:
+        parser.error("--historical-triplets requires --v3-archive")
     elif args.dataset is None or args.identities is None:
         parser.error("provide both --dataset and --identities, or --v3-archive")
     try:
+        extra = {}
         if args.v3_archive is not None:
             from tools.nomic_projection_anchors import screen_v3_archive
+            if args.historical_triplets is not None:
+                extra["historical_triplets"] = _read(args.historical_triplets, limit=10_000_000)
             check, inputs = screen_v3_archive, (_read(args.v3_archive), screen)
         else:
             check, inputs = screen, (_read(args.dataset), _read(args.identities))
@@ -391,6 +398,7 @@ def main(argv=None):
             training_manifest=_read(args.training_manifest) if args.training_manifest is not None else None,
             expected_training_manifest_sha256=args.training_manifest_sha256,
             training_triplets=_read(args.training_triplets) if args.training_triplets is not None else None,
+            **extra,
         )
     except ImportError:
         print(json.dumps({"status": "hub_unavailable", "independence_verified": False, "activation_allowed": False}))
