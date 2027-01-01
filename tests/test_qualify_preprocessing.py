@@ -105,6 +105,21 @@ def test_holdout_binds_split_files_and_rejects_leakage(tmp_path):
         run_preprocessing_holdout(splits=splits, **args, execute=execute)
 
 
+def test_holdout_rejects_near_duplicate_sources_before_runtime(tmp_path):
+    splits = {}
+    base = "The parser reads configuration and resolves dependency paths before constructing the module graph."
+    for split, source in (("train", base), ("dev", "Independent database transaction lifecycle."),
+                          ("test", base + " Done.")):
+        path = tmp_path / (split + ".jsonl")
+        row = {"id": split, "group_id": split, "source": source,
+               "source_sha256": hashlib.sha256(source.encode()).hexdigest()}
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        splits[split] = path
+
+    with pytest.raises(ValueError, match="near-duplicate source"):
+        run_preprocessing_holdout(splits=splits, execute=lambda *_: pytest.fail("runtime must not run"))
+
+
 def test_missing_native_timings_remain_unknown():
     args = fixture()
 
