@@ -4,6 +4,7 @@ Ownership and group must already match. SACLs are never read or changed.
 Callers must retain the original tree until verification succeeds.
 """
 
+from collections import Counter
 import ctypes as c
 from ctypes import wintypes as w
 import os
@@ -98,6 +99,26 @@ def describe(buf):
     return bool(ctl.value & 0x1000), tuple(owners), aces
 
 
+def _verification_failure(expected, actual, *, directory):
+    """Describe a failed exact comparison without exposing ACL or path contents."""
+    expected_protected, expected_owners, expected_aces = expected
+    actual_protected, actual_owners, actual_aces = actual
+    # The byte multiset is diagnostic only. ACE order remains part of the
+    # required exact comparison; matching multisets cannot admit a mismatch.
+    return (
+        "State DACL verification failed "
+        f"(object={'directory' if directory else 'file'}, "
+        f"protection_changed={expected_protected != actual_protected}, "
+        f"owner_changed={expected_owners[0] != actual_owners[0]}, "
+        f"group_changed={expected_owners[1] != actual_owners[1]}, "
+        f"ace_sequence_changed={expected_aces != actual_aces}, "
+        f"same_ace_byte_multiset={Counter(expected_aces) == Counter(actual_aces)}, "
+        f"expected_ace_count={len(expected_aces)}, actual_ace_count={len(actual_aces)}, "
+        f"expected_inherited_count={sum(bool(ace[1] & 0x10) for ace in expected_aces)}, "
+        f"actual_inherited_count={sum(bool(ace[1] & 0x10) for ace in actual_aces)})"
+    )
+
+
 def apply(path, source):
     protected, owners, aces = describe(source)
     target_protected, target_owners, target_aces = describe(read(path))
@@ -136,7 +157,11 @@ def apply(path, source):
         kernel.CloseHandle(handle)
     actual = describe(read(path))
     if actual != (protected, owners, aces):
-        raise OSError("State DACL verification failed")
+        raise OSError(
+            _verification_failure(
+                (protected, owners, aces), actual, directory=bool(attrs & 0x10)
+            )
+        )
     return True
 
 
