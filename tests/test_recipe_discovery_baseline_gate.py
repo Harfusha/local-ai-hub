@@ -28,6 +28,7 @@ def test_optimization_requires_its_own_trusted_baseline_above_floor():
         "id": "candidate", "model_id": "approved", "backend_id": "cpu",
         "qualification_status": "candidate", "roles": ["fast_code"], "requires": [],
         "recipe": {"threads": 2},
+        "runtime_supported_parameters": ["threads"],
         "experiment_options": [{"id": "threads-4", "parameters": {"threads": 4}}],
     }
     args = dict(hardware={"capabilities": {}, "available_resources": {}}, candidates=[candidate],
@@ -46,8 +47,18 @@ def test_optimization_requires_its_own_trusted_baseline_above_floor():
     }
     for trusted, quality, expected in ((False, 0.95, "baseline_required"),
                                        (True, 0.8, "baseline_required"), (True, 0.95, "planned")):
+        repeated = [
+            {
+                **measurement,
+                "measurement_id": f"receipt-{index}",
+                "receipt_sha256": f"{index + 1:064x}",
+                "quality_score": quality,
+                "stable_repeated_runs": True,
+            }
+            for index in range(3)
+        ]
         schedule = build_recipe_discovery_plan(
-            **args, measurements=[{**measurement, "quality_score": quality}], trusted_measurements=trusted,
+            **args, measurements=repeated, trusted_measurements=trusted,
         )["benchmark"]["schedule"]
         assert schedule[1]["status"] == expected
         assert schedule[1]["execution_authorized"] is False
