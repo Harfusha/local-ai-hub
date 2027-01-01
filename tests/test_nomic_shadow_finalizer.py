@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager
 import hashlib
-import json
 import sqlite3
 from pathlib import Path
 
@@ -141,7 +140,8 @@ class _CandidateStore:
                 CREATE TABLE files(workspace TEXT,path TEXT,source_hash TEXT,language TEXT,chunk_count INTEGER);
                 CREATE TABLE chunks(workspace TEXT,path TEXT,chunk_no INTEGER);
                 CREATE TABLE rag_original_sources(workspace TEXT,path TEXT,root_path_sha256 TEXT,source_id TEXT,
-                    raw_content_sha256 TEXT,indexed_input_sha256 TEXT,content_bytes INTEGER,generation INTEGER,updated_at_ns INTEGER);
+                    raw_content_sha256 TEXT,indexed_input_sha256 TEXT,content_bytes INTEGER,generation INTEGER,
+                    updated_at_ns INTEGER,raw_content TEXT,title TEXT,metadata_json TEXT,PRIMARY KEY(workspace,path));
             """)
 
     def _embedding_retrieval_route(self, operation, *, language=None):
@@ -162,8 +162,7 @@ class _CandidateStore:
             for table, columns in (("rag_documents", "workspace,path,content_hash,language,route_id"),
                                    ("project_file_owners", "workspace,root,path"),
                                    ("files", "workspace,path,source_hash,language,chunk_count"),
-                                   ("chunks", "workspace,path,chunk_no"),
-                                   ("rag_original_sources", "workspace,path,root_path_sha256,source_id,raw_content_sha256,indexed_input_sha256,content_bytes,generation,updated_at_ns")):
+                                   ("chunks", "workspace,path,chunk_no")):
                 rows = source.execute(f"SELECT {columns} FROM {table} WHERE workspace=?", (workspace,)).fetchall()
                 if table == "rag_documents" and self.extra_document:
                     rows.append((workspace, "doc:extra", "extra-hash", "en", "candidate"))
@@ -171,8 +170,19 @@ class _CandidateStore:
             con.commit()
         return {"success": True}
 
-    def ingest_document(self, **_kwargs):
-        return {"success": True}
+    def ingest_document(self, *, workspace, **kwargs):
+        from local_ai_hub.rag_workspaces import _write_original_document_source
+
+        source = self.source_store[workspace] if isinstance(self.source_store, dict) else self.source_store
+        row = source.snapshot
+        with closing(self._connect()) as con:
+            receipt = _write_original_document_source(
+                con, workspace=workspace, path=row["path"], root_path_sha256=row["receipt"]["root_path_sha256"],
+                raw_content=kwargs["content"], title=kwargs["title"], indexed_input=row["indexed_input"],
+                metadata_json=row["metadata_json"])
+            con.commit()
+        return {"success": True, "source_receipt": receipt.to_dict(), "embedded": True,
+                "degraded": False, "chunks_ingested": 1, "embedded_chunks": 1}
 
     def _connect(self):
         return sqlite3.connect(self.db_path)
@@ -355,6 +365,60 @@ def test_final_candidate_builder_preserves_original_roster_and_is_not_activation
     with closing(sqlite3.connect(result["index_path"])) as con:
         row = con.execute("SELECT candidate_path,original_workspace,generation FROM nomic_shadow_final_source_map").fetchone()
         assert row == ("doc:notes", WORKSPACE, 3)
+        assert con.execute("SELECT generation,updated_at_ns,raw_content FROM rag_original_sources").fetchone() == (
+            3, snapshot["receipt"]["updated_at_ns"], snapshot["raw_content"])
+
+
+@pytest.mark.parametrize("fault", [
+    "degraded", "partial", "wrong_hash", "generation", "missing_receipt",
+    "raw_content", "title", "metadata_json", "updated_at_ns", "chunk_count",
+])
+def test_final_replay_never_restamps_unverified_candidate_rows(tmp_path, fault):
+    root = tmp_path / "repo"
+    root.mkdir()
+    snapshot = _snapshot(root)
+    source = _SourceStore(tmp_path / "source.sqlite3", snapshot)
+    before = source.path.read_bytes()
+    staged = []
+
+    class BrokenReplay(_CandidateStore):
+        def ingest_document(self, **kwargs):
+            result = super().ingest_document(**kwargs)
+            if fault == "degraded":
+                result["degraded"] = True
+            elif fault == "partial":
+                result["embedded_chunks"] = 0
+            elif fault == "wrong_hash":
+                result["source_receipt"]["raw_content_sha256"] = "0" * 64
+            elif fault == "generation":
+                result["source_receipt"]["generation"] = True
+            elif fault == "missing_receipt":
+                result.pop("source_receipt")
+            elif fault == "chunk_count":
+                result.update(embedded_chunks=2, chunks_ingested=2)
+            else:
+                assert fault in ("raw_content", "title", "metadata_json", "updated_at_ns")
+                with closing(self._connect()) as con:
+                    value = 1 if fault == "updated_at_ns" else "changed"
+                    con.execute(f"UPDATE rag_original_sources SET {fault}=?", (value,))
+                    con.commit()
+            return result
+
+    def factory(config, *, services):
+        store = BrokenReplay(config, services, source)
+        staged.append(store.db_path)
+        return store
+
+    result = build_final_nomic_candidate_index(
+        config={"server": {"state_dir": str(tmp_path / "state")}, "models": {}},
+        root=str(root), workspace=WORKSPACE, source_store=source,
+        source_snapshots=[snapshot], owner_identity=_owner_identity(),
+        services=object(), store_factory=factory,
+    )
+    assert result["success"] is False and result["activation_allowed"] is False
+    assert "standalone" in result["error"]
+    assert not staged[0].exists()
+    assert source.path.read_bytes() == before
 
 
 def test_final_candidate_rejects_extra_unmapped_document_and_removes_stage(tmp_path):

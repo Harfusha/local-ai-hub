@@ -311,6 +311,44 @@ def bind_verified_nomic_terminal_receipt(index_path: str | Path, terminal_receip
             "activation_allowed": False}
 
 
+def _checked_replay(result: Any, original: dict[str, Any]) -> tuple[int, int]:
+    """A fresh staging store stamps its own first generation and write time."""
+    if (type(result) is not dict or result.get("success") is not True
+            or result.get("embedded") is not True or result.get("degraded") is not False
+            or type(result.get("chunks_ingested")) is not int or result["chunks_ingested"] < 1
+            or type(result.get("embedded_chunks")) is not int
+            or result["embedded_chunks"] != result["chunks_ingested"]):
+        raise ValueError("Nomic standalone source replay incomplete")
+    receipt = result.get("source_receipt")
+    if (type(receipt) is not dict or type(receipt.get("generation")) is not int
+            or receipt["generation"] != 1 or type(receipt.get("updated_at_ns")) is not int
+            or receipt["updated_at_ns"] < 1 or type(receipt.get("content_bytes")) is not int
+            or receipt != {**original, "generation": 1, "updated_at_ns": receipt["updated_at_ns"]}):
+        raise ValueError("Nomic standalone replay receipt differs")
+    return receipt["updated_at_ns"], result["chunks_ingested"]
+
+
+def _preserve_source_version(con: sqlite3.Connection, row: dict[str, Any],
+                             replay: tuple[int, int]) -> None:
+    # Only the private staging copy can inherit the original version. Compare
+    # every stored payload field and the fresh write receipt in this transaction.
+    r = row["receipt"]
+    timestamp, chunks = replay
+    updated = con.execute("""
+        UPDATE rag_original_sources SET generation=?,updated_at_ns=?
+         WHERE workspace=? AND path=? AND root_path_sha256=? AND source_id=?
+           AND generation=1 AND updated_at_ns=? AND raw_content_sha256=?
+           AND indexed_input_sha256=? AND content_bytes=? AND raw_content=?
+           AND title=? AND metadata_json=?
+           AND (SELECT COUNT(*) FROM chunks WHERE workspace=? AND path=?)=?
+    """, (r["generation"], r["updated_at_ns"], r["workspace"], row["path"],
+          r["root_path_sha256"], r["source_id"], timestamp, r["raw_content_sha256"],
+          r["indexed_input_sha256"], r["content_bytes"], row["raw_content"],
+          row["title"], row["metadata_json"], r["workspace"], row["path"], chunks))
+    if updated.rowcount != 1:
+        raise ValueError("Nomic staged standalone payload or write receipt changed")
+
+
 def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                                           workspace_entries: list[dict[str, Any]],
                                           owner_identity: dict[str, Any], services: Any,
@@ -382,6 +420,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                 or route.get("production_authorized") is not False):
             raise ValueError("Nomic final index document route is not identity-bound")
         results = []
+        replays = {}
         for entry in entries:
             workspace, canonical, rows = entry["workspace"], entry["root"], entry["rows"]
             result = store.index(str(canonical), workspace=workspace)
@@ -392,8 +431,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
             for row in rows:
                 ingested = store.ingest_document(root=str(canonical), workspace=workspace,
                                                   content=row["raw_content"], title=row["title"], metadata=row["metadata"])
-                if type(ingested) is not dict or ingested.get("success") is not True:
-                    raise ValueError("Nomic standalone source replay incomplete")
+                replays[workspace, row["path"]] = _checked_replay(ingested, row["receipt"])
         with ExitStack() as locks:
             for entry in entries:
                 source_store = entry["source_store"]
@@ -423,6 +461,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                   source_store = entry["source_store"]
                   for row in rows:
                     r = row["receipt"]
+                    _preserve_source_version(con, row, replays[workspace, row["path"]])
                     current = con.execute("SELECT root_path_sha256,source_id,generation,raw_content_sha256,indexed_input_sha256,content_bytes,updated_at_ns FROM rag_original_sources WHERE workspace=? AND path=?",
                                           (workspace, row["path"])).fetchall()
                     expected_receipt = (r["root_path_sha256"], r["source_id"], r["generation"],

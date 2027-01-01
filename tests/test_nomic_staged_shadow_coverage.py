@@ -98,8 +98,21 @@ class _CandidateSQLiteFixture:
     def index(self, *args, **kwargs):
         return {"success": True}
 
-    def ingest_document(self, **kwargs):
-        return {"success": True}
+    def ingest_document(self, *, workspace, title, content, **kwargs):
+        from local_ai_hub.rag_workspaces import _write_original_document_source
+
+        path = "doc:" + title
+        with closing(self._connect()) as con:
+            root_sha, metadata = con.execute(
+                "SELECT root_path_sha256,metadata_json FROM rag_original_sources WHERE workspace=? AND path=?",
+                (workspace, path)).fetchone()
+            con.execute("DELETE FROM rag_original_sources WHERE workspace=? AND path=?", (workspace, path))
+            receipt = _write_original_document_source(
+                con, workspace=workspace, path=path, root_path_sha256=root_sha, raw_content=content,
+                indexed_input=f"Title: {title}\nContent:\n{content.strip()}", title=title, metadata_json=metadata)
+            con.commit()
+        return {"success": True, "source_receipt": receipt.to_dict(), "embedded": True,
+                "degraded": False, "chunks_ingested": 1, "embedded_chunks": 1}
 
 
 @pytest.fixture
