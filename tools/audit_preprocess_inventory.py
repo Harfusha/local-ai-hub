@@ -200,6 +200,7 @@ def rag_coverage(database: Path, rag_database: Path, *, seconds: float = 15,
                    "synced_without_owned_chunks": None, "semantic_expected_without_chunks": None,
                    "declarative_without_chunks": None, "vector_metadata_complete_references": None,
                    "semantic_expected_without_vector_metadata": None, "vector_metadata_scope": None,
+                   "vector_metadata_mixed_spaces": None,
                    "paused": bool(paused), "has_error_detail": bool(error),
                    "retry_scheduled": (retry or 0) > observed_at,
                    "inventory_pending": (requested or 0) > (completed or 0)}
@@ -208,6 +209,11 @@ def rag_coverage(database: Path, rag_database: Path, *, seconds: float = 15,
                 continue
             rag.set_progress_handler(lambda: int(time.perf_counter() >= deadline), 1000)
             try:
+                # All pages for this root must observe the same RAG snapshot.
+                # Registry and RAG observations remain independent.
+                rag.execute("BEGIN")
+                first_space: str | None = None
+                mixed_spaces = False
                 row["rag_chunks_present"] = rag.execute(
                     "SELECT 1 FROM chunks WHERE workspace=? LIMIT 1", (workspace,)
                 ).fetchone() is not None
@@ -239,14 +245,35 @@ def rag_coverage(database: Path, rag_database: Path, *, seconds: float = 15,
                         vector_paths = []
                     if vector_paths:
                         slots = ",".join("?" for _ in vector_paths)
-                        vectors = {item[0] for item in rag.execute(
-                            f"""SELECT path FROM chunks WHERE workspace=? AND path IN ({slots})
-                                GROUP BY path HAVING
-                                SUM(CASE WHEN embedding IS NULL OR trim(embedding) IN ('','[]')
-                                    OR COALESCE(embedding_space,'')='' THEN 1 ELSE 0 END)=0
-                                AND COUNT(DISTINCT embedding_space)=1""",
+                        # Group by exact label, including invalid values, so
+                        # a second space on the same path cannot be hidden by
+                        # the per-path completeness filter. Never return vector
+                        # bytes or label values in the report.
+                        groups = rag.execute(
+                            f"""SELECT path, embedding_space, MIN(CASE
+                                    WHEN typeof(embedding)='blob' THEN
+                                        length(embedding)>0 AND length(embedding)%4=0
+                                    WHEN typeof(embedding)<>'text' THEN 0
+                                    WHEN NOT json_valid(embedding) THEN 0
+                                    ELSE json_array_length(embedding)>0 END)
+                                FROM chunks WHERE workspace=? AND path IN ({slots})
+                                GROUP BY path, embedding_space COLLATE BINARY""",
                             (workspace, *vector_paths),
-                        )}
+                        )
+                        seen: set[str] = set()
+                        for vector_path, label, present_vector in groups:
+                            valid = (type(label) is str and bool(label)
+                                     and label.strip() == label and "\x00" not in label)
+                            if valid:
+                                if first_space is None:
+                                    first_space = label
+                                elif first_space != label:
+                                    mixed_spaces = True
+                            if vector_path in seen:
+                                vectors.discard(vector_path)
+                            elif valid and present_vector:
+                                vectors.add(vector_path)
+                            seen.add(vector_path)
                     for path, content_hash, needs_hash, rag_hash in batch:
                         is_synced = not needs_hash and bool(content_hash) and rag_hash == content_hash
                         total += 1
@@ -266,6 +293,8 @@ def rag_coverage(database: Path, rag_database: Path, *, seconds: float = 15,
                                declarative_without_chunks=synced_missing - semantic_missing)
                 if vector_metadata:
                     row["vector_metadata_complete_references"] = vector_complete
+                    if first_space is not None:
+                        row["vector_metadata_mixed_spaces"] = mixed_spaces
                     row["vector_metadata_scope"] = "semantic_synced" if classify_declarative else "owned_references"
                     if classify_declarative:
                         row["semantic_expected_without_vector_metadata"] = semantic_vector_missing
@@ -274,6 +303,7 @@ def rag_coverage(database: Path, rag_database: Path, *, seconds: float = 15,
             finally:
                 rag.set_progress_handler(None, 0)
                 projects.set_progress_handler(None, 0)
+                rag.rollback()
         return result
 
 
@@ -469,7 +499,11 @@ def main() -> None:
         return
     if not args.database:
         parser.error("database is required unless using --reconcile-pages")
+    if not args.rag_database and (args.root is not None or args.vector_metadata or args.classify_declarative):
+        parser.error("--root, --vector-metadata and --classify-declarative require --rag-database")
     if args.stored_vector_witness:
+        if args.vector_metadata or args.classify_declarative:
+            parser.error("--stored-vector-witness cannot be combined with coverage options")
         if not args.rag_database or not args.root:
             parser.error("--stored-vector-witness requires --rag-database and --root")
         print(json.dumps(stored_vector_witness(args.database, args.rag_database, args.root),

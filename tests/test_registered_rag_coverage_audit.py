@@ -61,3 +61,22 @@ def test_reference_coverage_respects_root_and_distinguishes_sync(tmp_path):
     assert classified["semantic_expected_without_vector_metadata"] == 1
     assert "private" not in str(row)
     assert rag_coverage(projects, rag, seconds=0)[0]["reference_coverage_complete"] is False
+
+    # A SQLite value is not necessarily a usable space label. A binary
+    # vector can start with NUL and must not be interpreted as text.
+    for vector, label, expected in (
+        (b"\x00\x00\x80?", "space-a", 1),
+        (b"", "space-a", 0),
+        (b"\x01", "space-a", 0),
+        (42, "space-a", 0),
+        ("[1,2]", b"space-a", 0),
+        ("[1,2]", " \t", 0),
+        ("[1,2]", "space-a\x00other", 0),
+        ("[1,2]", " space-a ", 0),
+        ("[ ]", "space-a", 0),
+    ):
+        with closing(sqlite3.connect(rag)) as con, con:
+            con.execute("UPDATE chunks SET embedding=?,embedding_space=? WHERE path='one'", (vector, label))
+        checked = rag_coverage(projects, rag, vector_metadata=True)[0]
+        assert checked["vector_metadata_complete_references"] == expected, (vector, label)
+        assert "space-a" not in str(checked)

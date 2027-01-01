@@ -181,6 +181,16 @@ The revision covers registrations only. Live status and RAG
 counts can change between pages. Use this comparison for triage only. It
 cannot verify source coverage, authorize cleanup or activate a new index.
 
+For an offline check of project-owned vector metadata, run
+`python -m tools.audit_preprocess_inventory <preprocess.sqlite3> --rag-database <rag.sqlite3> --vector-metadata`.
+`vector_metadata_mixed_spaces` is true if two distinct space labels occur
+within or across files for one root. It is false for one observed label and
+null without usable labels or a complete observation. Each file counts as
+complete only if its chunks have one valid label and nonempty vector
+storage (float32-aligned bytes or a JSON array). These counts cannot prove
+vector values, dimensions, model identity or eligibility for cutover.
+Use a quiescent copy for comparisons between databases.
+
 For a local operator count of standalone submissions, run
 `python -m tools.audit_preprocess_inventory <preprocess.sqlite3> --rag-database <rag.sqlite3> --standalone-inventory`.
 Use the selected retained database and its matching registry. Prefer quiescent
