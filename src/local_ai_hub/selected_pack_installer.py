@@ -656,9 +656,17 @@ def _stock_recipe_experiment_options(
         value = route.get(key)
         if type(value) is not int or value <= 2 or (key == "context_length" and value <= 2048):
             continue
+        proposed = max(1, value // 2)
+        # A logical batch cannot be smaller than its physical microbatch.
+        # Clamp a sweep to the valid boundary, or omit it if no reduction exists.
+        microbatch = route.get("ubatch_size")
+        if key == "batch_size" and type(microbatch) is int and microbatch > 0:
+            proposed = max(proposed, microbatch)
+            if proposed >= value:
+                continue
         options.append({
-            "id": f"{key}-half",
-            "parameters": {key: max(1, value // 2)},
+            "id": f"{key}-half" if proposed == value // 2 else f"{key}-bounded",
+            "parameters": {key: proposed},
             "expected_gain": 0,
             "expected_benefit": (
                 "Measure complete-task quality, latency, and peak memory against the same held-out suite; "
