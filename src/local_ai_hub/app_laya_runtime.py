@@ -114,6 +114,23 @@ def _classical_decision_result(
     }), revision
 
 
+def _decision_capture_outcome(decision: Any) -> dict[str, Any]:
+    """Describe observed model failure even when a legal baseline was returned."""
+    codes = decision.reason_codes
+    for code, outcome in (
+        ("INVALID_OUTPUT", "invalid_output"),
+        ("LOW_SIGNAL", "low_signal"),
+        ("MODEL_UNAVAILABLE", "unavailable"),
+        ("EVIDENCE_SUFFICIENT", "selected"),
+    ):
+        if code in codes:
+            return {
+                "model_outcome": outcome,
+                "fallback_used": code != "EVIDENCE_SUFFICIENT" and decision.suggestion is not None,
+            }
+    return {"model_outcome": "unknown", "fallback_used": False}
+
+
 def _capture_typed_decision_example(
     app: Any,
     *,
@@ -176,6 +193,7 @@ def _capture_typed_decision_example(
             "status": decision.status.value,
             "suggestion": decision.suggestion,
             "reason_codes": list(decision.reason_codes),
+            **_decision_capture_outcome(decision),
         },
         "quality": {"status": "unreviewed"},
     }

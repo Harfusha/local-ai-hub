@@ -96,6 +96,8 @@ def test_authorized_personal_capture_stores_only_typed_features_and_provenance(t
         "evidence_ids": ["E" + "a" * 20],
     }
     assert sample["quality"] == {"status": "unreviewed"}
+    assert sample["result"]["model_outcome"] == "unavailable"
+    assert sample["result"]["fallback_used"] is True
     serialized = repr(sample)
     assert "private text must never persist" not in serialized
     assert "training_content" not in serialized
@@ -115,6 +117,26 @@ def test_capture_persists_unreviewed_example_in_shared_store(tmp_path, monkeypat
     _evaluate(app, root)
     assert len(store.list_teacher_queue()) == 1
     assert "private text must never persist" not in repr(record["sample"])
+
+
+@pytest.mark.parametrize(
+    ("code", "suggestion", "outcome", "fallback"),
+    [
+        ("INVALID_OUTPUT", "standard", "invalid_output", True),
+        ("LOW_SIGNAL", "standard", "low_signal", True),
+        ("MODEL_UNAVAILABLE", "standard", "unavailable", True),
+        ("LOW_SIGNAL", None, "low_signal", False),
+        ("EVIDENCE_SUFFICIENT", "compact", "selected", False),
+        ("OTHER", None, "unknown", False),
+    ],
+)
+def test_capture_distinguishes_model_outcome_from_returned_fallback(code, suggestion, outcome, fallback):
+    from local_ai_hub.app_laya_runtime import _decision_capture_outcome
+
+    decision = SimpleNamespace(reason_codes=(code,), suggestion=suggestion)
+    assert _decision_capture_outcome(decision) == {
+        "model_outcome": outcome, "fallback_used": fallback,
+    }
 
 
 @pytest.mark.parametrize(
