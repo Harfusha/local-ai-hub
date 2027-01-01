@@ -86,3 +86,61 @@ def test_brace_language_chunking_with_context(tmp_path: Path) -> None:
     chunks = engine._chunks(ts_code, path="order.ts")
     assert len(chunks) >= 1
     assert any("OrderController" in c for c in chunks)
+
+
+@pytest.mark.parametrize("cap", [200, 220])
+def test_markdown_keeps_fitting_fenced_exception_and_return_together(cap: int) -> None:
+    from local_ai_hub.rag_chunking import _markdown_heading_chunks
+
+    fence = (
+        "```python\nif count > 7:\n    raise ValueError('bad')\n\n"
+        "else:\n    return count\n```\n"
+    )
+    source = "# Limits\n" + "Context detail " * 8 + "\n\n" + fence + "\n" + "Other context " * 8 + "\n"
+    chunks = _markdown_heading_chunks(source, cap, 0)
+    assert sum(fence in chunk for chunk in chunks) == 1
+    assert all(len(chunk) <= cap for chunk in chunks)
+    assert "Context detail " * 8 in "".join(chunks)
+    assert "Other context " * 8 in "".join(chunks)
+
+
+@pytest.mark.parametrize("marker", ["```", "~~~"])
+def test_markdown_fence_info_string_does_not_create_false_heading(marker: str) -> None:
+    from local_ai_hub.rag_chunking import _markdown_heading_chunks
+
+    fence = f"{marker}text\nfirst\n{marker}not-closing\n# Inside fence\nsecond\n{marker}  \n"
+    source = "# Actual\nIntro " + "a " * 60 + "\n\n" + fence + "\n" + "tail " * 40 + "\n# End\nlast\n"
+    chunks = _markdown_heading_chunks(source, 120, 0)
+    assert sum(fence in chunk for chunk in chunks) == 1
+    assert not any("[Section: Inside fence]" in chunk for chunk in chunks)
+    assert all(len(chunk) <= 120 for chunk in chunks)
+    assert "# End\nlast" in "".join(chunks)
+
+
+def test_markdown_oversize_fence_keeps_all_content_under_existing_bounds() -> None:
+    from local_ai_hub.rag_chunking import _markdown_heading_chunks
+
+    code_lines = [f"    value_{i:02} = {i}\n" for i in range(24)]
+    source = "# Example\n\n```python\n" + "".join(code_lines) + "```\n"
+    for overlap in (0, 20):
+        chunks = _markdown_heading_chunks(source, 120, overlap)
+        assert len(chunks) > 1
+        assert all(len(chunk) <= 120 for chunk in chunks)
+        assert all(line.rstrip() in "".join(chunks) for line in code_lines)
+        assert "```python\n" in "".join(chunks)
+        assert "```\n" in "".join(chunks)
+
+
+def test_markdown_paragraph_units_preserve_exact_source_text() -> None:
+    from local_ai_hub.rag_chunking import _markdown_paragraph_units
+
+    samples = [
+        "ordinary\n\nprose\n",
+        "before\n\n````text\nfirst\n\n```\n# inside\n````\nafter\n",
+        "~~~text\nfirst\n~~~not-closing\n\nsecond\n~~~  \n",
+        "before\n```text\nunclosed\n\nlast",
+        "before\r\n\r\n~~~text\r\nline\r\n~~~\r\nafter",
+    ]
+    for source in samples:
+        assert "".join(_markdown_paragraph_units(source)) == source
+    assert list(_markdown_paragraph_units(samples[0])) == ["ordinary", "\n\n", "prose\n"]

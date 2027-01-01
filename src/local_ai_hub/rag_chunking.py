@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import stat
 import time
-from typing import Any
+from typing import Any, Iterator
 
 from .json_utils import dumps as json_dumps
 from .rag_constants import (
@@ -120,6 +120,42 @@ _MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _MD_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
+def _markdown_fence_transition(line: str, marker: re.Match[str], active: str | None) -> str | None:
+    """A closing fence may contain trailing whitespace, not an info string."""
+    token = marker.group(1)
+    if active is None:
+        return token
+    if token[0] == active[0] and len(token) >= len(active) and not line[marker.end():].strip():
+        return None
+    return active
+
+
+def _markdown_paragraph_units(body: str) -> Iterator[str]:
+    """Keep fences atomic; ordinary prose retains its paragraph delimiters."""
+    active: str | None = None
+    prose: list[str] = []
+    fenced: list[str] = []
+    for line in body.splitlines(keepends=True):
+        stripped = line.rstrip("\n")
+        marker = _MD_FENCE_RE.match(stripped)
+        if active is None and marker is None:
+            prose.append(line)
+            continue
+        if active is None and prose:
+            yield from re.split(r"(\n{2,})", "".join(prose))
+            prose.clear()
+        fenced.append(line)
+        if marker is not None:
+            active = _markdown_fence_transition(stripped, marker, active)
+            if active is None:
+                yield "".join(fenced)
+                fenced.clear()
+    if fenced:
+        yield "".join(fenced)
+    if prose:
+        yield from re.split(r"(\n{2,})", "".join(prose))
+
+
 def _markdown_heading_chunks(text: str, size: int = 4500, overlap: int = 450) -> list[str]:
     """Split Markdown/RST-like documents by headings and semantic paragraphs.
 
@@ -152,11 +188,7 @@ def _markdown_heading_chunks(text: str, size: int = 4500, overlap: int = 450) ->
         stripped = line.rstrip("\n")
         fence_match = _MD_FENCE_RE.match(stripped)
         if fence_match:
-            marker = fence_match.group(1)
-            if active_fence is None:
-                active_fence = marker[0] * len(marker)
-            elif marker[0] == active_fence[0] and len(marker) >= len(active_fence):
-                active_fence = None
+            active_fence = _markdown_fence_transition(stripped, fence_match, active_fence)
             buffer.append(line)
             continue
 
@@ -180,7 +212,7 @@ def _markdown_heading_chunks(text: str, size: int = 4500, overlap: int = 450) ->
 
     def split_paragraphs(header: str, body: str) -> list[str]:
         body_cap = max(32, cap - len(header)) if header and len(header) + 32 < cap else cap
-        paragraphs = re.split(r"(\n{2,})", body)
+        paragraphs = _markdown_paragraph_units(body)
         units: list[str] = []
         current = ""
         for part in paragraphs:
