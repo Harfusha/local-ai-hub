@@ -160,12 +160,23 @@ def test_bundle_preparation_revalidates_binding_then_uses_existing_prepare_owner
                         lambda config, bundle, preset_id: (preset, route))
     monkeypatch.setattr(selected_pack_installer, "compose_portable_stock_pack",
                         lambda profile_id: SimpleNamespace(profile_id=profile_id))
-    monkeypatch.setattr(model_release_bundle_stock_adapter, "bind_bundle_preset_to_stock_plan",
-                        lambda *args, **kwargs: binding)
+    binding_call = {}
+    binding_failed = False
+
+    def bind(*args, **kwargs):
+        binding_call.update(kwargs)
+        if binding_failed:
+            raise model_release_bundle_stock_adapter.BundleStockBindingError("bundle_hardware_mismatch")
+        return binding
+
+    monkeypatch.setattr(model_release_bundle_stock_adapter, "bind_bundle_preset_to_stock_plan", bind)
     monkeypatch.setattr(recipe_stock_installation, "plan_local_qualified_stock_installation",
                         lambda *args, **kwargs: local)
 
+    prepare_calls = []
+
     def prepare(*args, **kwargs):
+        prepare_calls.append(kwargs)
         calls.update(kwargs)
         return {"success": True, "smoke_performed": True, "activation_allowed": False}
 
@@ -176,8 +187,16 @@ def test_bundle_preparation_revalidates_binding_then_uses_existing_prepare_owner
     assert result["smoke_performed"] is True
     assert result["activation_allowed"] is False
     assert result["bundle_binding"] == asdict(binding)
+    assert binding_call["stock_plan"] is local["plan"]
+    assert binding_call["current_route"] is route
+    assert binding_call["hardware_fingerprint"] == "e" * 64
     assert calls["local"] is local
     assert calls["artifact_paths"] is None
+
+    binding_failed = True
+    rejected = handle_qualified_stock_staging(handler, payload)
+    assert rejected.get("success") is not True
+    assert len(prepare_calls) == 1
 
 
 def test_preparation_requires_separate_smoke_consent_and_idle_resources(tmp_path, monkeypatch):
