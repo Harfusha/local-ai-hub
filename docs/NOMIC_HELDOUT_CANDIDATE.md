@@ -425,9 +425,14 @@ Run `python tools/check_nomic_exclusions.py --dataset draft.json --identities in
 offline. A draft needs only the document and case IDs in the usual arrays.
 Keep the separate identity file outside Git and outside the operator request.
 
-For `nomic_disjoint_identity_projection.v1`, pass its `identity_sets` JSON as
-the identity file. The report compares available source and query-group hashes
-and reports the projection's missing metadata counts. With `--text-history`
+For `nomic_disjoint_identity_projection.v1`, pass the entire projection JSON
+as the identity file, including its dataset digest, counts and `identity_sets`.
+The report compares source hashes against the union of the three historical
+splits and `challenge512`, counting each source once. It checks query-group
+hashes against the three splits and reports missing metadata counts.
+An older projection history without `challenge512` reports
+`challenge512_checked: false`. An empty or malformed challenge entry is
+invalid. With `--text-history`
 and `--text-history-sha256`, it also screens normalized document and query
 text. This projection-only report never verifies independence or permits
 activation. It cannot check training rows because the projection has no

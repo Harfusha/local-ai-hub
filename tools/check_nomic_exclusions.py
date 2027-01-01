@@ -26,6 +26,25 @@ def _hashes(values):
     return {_digest(value) for value in values}
 
 
+def _historical_identities(roster, *, allow_partial=False):
+    sources, groups = set(), set()
+    if "challenge512" in roster or not allow_partial:
+        challenge = roster.get("challenge512")
+        if type(challenge) is not dict:
+            raise ValueError("missing challenge identities")
+        sources.update(_hashes(challenge.get("sources")))
+    for split in roster["splits"].values():
+        projects = split.get("projects") if type(split) is dict else None
+        if type(projects) is not dict or not projects:
+            raise ValueError("missing historical projects")
+        for project in projects.values():
+            if type(project) is not dict:
+                raise ValueError("invalid historical project")
+            sources.update(_hashes(project.get("sources")))
+            groups.update(_hashes(project.get("query_groups")))
+    return sources, groups
+
+
 def _identities(rows, key, mapping):
     if not isinstance(rows, list) or not 1 <= len(rows) <= 80 or not isinstance(mapping, dict):
         raise ValueError("invalid identity collection")
@@ -203,6 +222,7 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
         counts = index.get("counts")
         if (not isinstance(documents, list) or not 1 <= len(documents) <= 80
                 or not isinstance(cases, list) or not 1 <= len(cases) <= 80
+                or type(counts) is not dict or any(type(n) is not int for n in counts.values())
                 or counts != {"document": len(documents), "query": len(cases)}):
             raise ValueError("invalid projection corpus counts")
         for key in ("source_sha256", "query_group_id_sha256", "group_id_sha256",
@@ -212,23 +232,14 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
                 raise ValueError("invalid projection identity list")
             for value in values:
                 _digest(value)
-        sources = set()
-        groups = set()
-        for split in roster["splits"].values():
-            for project in split.get("projects", {}).values():
-                sources.update(_hashes(project["sources"]))
-                groups.update(_hashes(project["query_groups"]))
-        overlaps = {
-            "source_sha256": len(set(sets["source_sha256"]) & sources),
-            "query_group_id_sha256": len(set(sets["query_group_id_sha256"]) & groups),
-            "group_id_sha256": len(set(sets["group_id_sha256"]) & groups),
-        }
+        sources, groups = _historical_identities(roster, allow_partial=True)
         overlap_values = {
             "source_sha256": sorted(set(sets["source_sha256"]) & sources),
             "query_group_id_sha256": sorted(set(sets["query_group_id_sha256"]) & groups),
             "group_id_sha256": sorted(set(sets["group_id_sha256"]) & groups),
         }
-        text_checks = {}
+        overlaps = {key: len(hits) for key, hits in overlap_values.items()}
+        text_checks = {"normalized_text_checked": False}
         if text_history is not None:
             text_checks = _text_screen(corpus, roster, history_sha, text_history,
                                        expected_text_history_sha256)
@@ -242,6 +253,9 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
             "dataset_sha256": dataset_sha,
             "history_sha256": history_sha,
             "projection_sha256": hashlib.sha256(identities).hexdigest(),
+            "challenge512_checked": "challenge512" in roster,
+            "historical_sources": len(sources),
+            "historical_query_groups": len(groups),
             "projection_identity_counts": {key: len(value) for key, value in sets.items()
                                             if isinstance(value, list)},
             "projection_historical_overlaps": overlaps,
@@ -267,15 +281,7 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
         if ("source_sha256" in doc
                 and _digest(doc["source_sha256"]) != index["source_sha256_by_document"][doc["document_id"]]):
             raise ValueError("inconsistent source identity")
-    sources = _hashes(roster["challenge512"]["sources"])
-    groups = set()
-    for split in roster["splits"].values():
-        projects = split["projects"]
-        if not isinstance(projects, dict) or not projects:
-            raise ValueError("missing historical projects")
-        for project in projects.values():
-            sources.update(_hashes(project["sources"]))
-            groups.update(_hashes(project["query_groups"]))
+    sources, groups = _historical_identities(roster)
     doc_hits = sum(value in sources for value in documents)
     query_hits = sum(value in groups for value in queries)
     if (text_history is None) != (expected_text_history_sha256 is None):
