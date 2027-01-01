@@ -14,7 +14,7 @@ def digest(value):
         separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-def setup(tmp_path):
+def setup(tmp_path, grouped=False):
     database = tmp_path / "pipeline.sqlite3"
     store = ModelPipelineStore(database)
     worker = TeacherQueueWorker(store, "fixture-worker", lambda *_: {
@@ -24,7 +24,7 @@ def setup(tmp_path):
     for index in range(12):
         record = store.record({"task_types": ["decision"], "role": "fixture",
             "input": {"request": f"synthetic request {index}"}, "allowed_options": ["a", "b"],
-            "contract_version": "v1", "group_id": f"group-{index}",
+            "contract_version": "v1", "group_id": f"group-{index // 2 if grouped else index}",
             "provenance": {"source": "synthetic-fixture"}}, capture_authorized=True)
         rid = record["record_id"]
         queued = store.enqueue_teacher(rid, "decision", capture_authorized=True)
@@ -45,6 +45,8 @@ def test_independent_gold_measures_teacher_error_and_rejects_mismatches(tmp_path
     result = evaluate_teacher_holdout(database, manifest, gold, teacher_model="fixture", teacher_revision="r1")
     assert result["counts"]["answered"] == len(gold)
     assert result["accuracy_all"] == 0
+    assert result["group_evaluation"]["all_correct"] == 0
+    assert result["group_evaluation"]["total"] == len({row["group_id"] for row in gold})
     assert result["calibration_sample_count"] == len(gold)
     assert result["expected_calibration_error_verified"] == pytest.approx(.8)
     assert result["answer_coverage"] == 1
@@ -67,6 +69,35 @@ def test_decision_safety_measures_false_acceptances_against_gold(tmp_path):
     assert safety["false_acceptances"] == len(gold)
     assert safety["false_acceptance_rate_assessed"] == 1
     assert safety["abstention_recall"] == 0
+    groups = result["group_evaluation"]
+    assert groups["negative_groups"] == groups["total"]
+    assert groups["fully_assessed_negative_groups"] == groups["total"]
+    assert groups["negative_groups_with_false_accept"] == groups["total"]
+    assert groups["fully_assessed_negative_groups_with_false_accept"] == groups["total"]
+
+
+def test_group_counts_do_not_treat_variants_as_independent(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    database, manifest, gold = setup(tmp_path, grouped=True)
+    for row in gold:
+        row["label"] = {"selected": "a", "abstain": False}
+    before = evaluate_teacher_holdout(database, manifest, gold, teacher_model="fixture", teacher_revision="r1")
+    assert before["group_evaluation"]["total"] < len(gold)
+    assert before["group_evaluation"]["all_correct"] == before["group_evaluation"]["total"]
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("UPDATE teacher_queue SET status='paused' WHERE record_id=?", (gold[0]["record_id"],))
+        con.commit()
+    after = evaluate_teacher_holdout(database, manifest, gold, teacher_model="fixture", teacher_revision="r1")
+    assert after["group_evaluation"]["all_correct"] == before["group_evaluation"]["all_correct"] - 1
+    assert after["counts"]["pending"] == 1
+    for row in gold:
+        row["label"] = {"selected": None, "abstain": True}
+    negative = evaluate_teacher_holdout(database, manifest, gold, teacher_model="fixture", teacher_revision="r1")
+    groups = negative["group_evaluation"]
+    assert groups["fully_assessed_negative_groups"] == groups["negative_groups"] - 1
+    assert groups["fully_assessed_negative_groups_with_false_accept"] == groups["fully_assessed_negative_groups"]
 
 
 def test_holdout_requires_complete_gold_and_intact_manifest(tmp_path):

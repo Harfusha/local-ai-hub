@@ -119,6 +119,7 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
                               correct_abstentions=0, false_acceptances=0)
     languages = {language: Counter(total=0, answered=0, correct=0) for language in ("cs", "en", "other", "unknown")}
     confidence_bins = {index: [] for index in range(10)}
+    groups = {}
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as con:
         con.row_factory = sqlite3.Row
         con.execute("BEGIN")
@@ -139,6 +140,10 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
                 raise ValueError("gold input identity mismatch")
             inputs = TeacherQueueWorker._captured_input(task, sample)
             expected = _label(task, judgment["label"], inputs)
+            group = groups.setdefault(item["group_id"], Counter())
+            group["total"] += 1
+            if task == "decision" and expected["abstain"]:
+                group["negative"] += 1
             if task == "decision":
                 decision_safety["reference_abstentions"] += int(expected["abstain"])
             language = judgment.get("language", "unknown")
@@ -173,10 +178,13 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
             else:
                 counts["answered"] += 1
             if task == "decision" and expected["abstain"]:
+                group["negative_assessed"] += 1
+                group["negative_false_accepts"] += int(not abstain)
                 decision_safety["assessed_reference_abstentions"] += 1
                 decision_safety["correct_abstentions"] += int(abstain)
                 decision_safety["false_acceptances"] += int(not abstain)
             correct = _digest(expected) == _digest(predicted)
+            group["correct"] += int(correct)
             counts["correct"] += int(correct)
             counts["correct_answered"] += int(correct and not abstain)
             languages[language]["answered"] += int(not abstain)
@@ -208,6 +216,18 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
             "validator_version": TEACHER_VALIDATOR_VERSION,
             "gold_trust": "operator-attested-independent", "counts": dict(counts),
             "accuracy_all": counts["correct"] / counts["total"],
+            "group_evaluation": {
+                "total": len(groups),
+                "all_correct": sum(g["correct"] == g["total"] for g in groups.values()),
+                "negative_groups": sum(g["negative"] > 0 for g in groups.values()),
+                "fully_assessed_negative_groups": sum(
+                    g["negative"] > 0 and g["negative_assessed"] == g["negative"] for g in groups.values()),
+                "negative_groups_with_false_accept": sum(
+                    g["negative_false_accepts"] > 0 for g in groups.values()),
+                "fully_assessed_negative_groups_with_false_accept": sum(
+                    g["negative"] > 0 and g["negative_assessed"] == g["negative"]
+                    and g["negative_false_accepts"] > 0 for g in groups.values()),
+            },
             "by_language": {key: dict(value) for key, value in languages.items() if value["total"]},
             "confidence_bins": [{"lower": index / 10, "count": len(values),
                 "mean_confidence": sum(v[0] for v in values) / len(values),

@@ -24,6 +24,12 @@ input), `label`, `reviewer`, timezone-aware `reviewed_at`, and
 The reviewer must establish gold independently of the teacher proposal.
 The tool records this attestation and cannot authenticate the reviewer.
 
+Group evaluation reports distinct declared groups, groups with every record
+correct, negative groups, fully assessed negative groups, and groups with any
+false acceptance. Pending or unverified records prevent an all-correct group.
+Negative groups with missing assessments must not be counted as successful
+negative trials. Declared groups still require independent sampling.
+
 Reports include accuracy over all cases, answer coverage, accuracy on answered
 cases, per-language counts, confidence bins, expected calibration error (ECE) for
 verified proposals, and embedding positive-label counts. ECE uses only verified
