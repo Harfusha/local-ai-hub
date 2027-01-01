@@ -87,6 +87,8 @@ def test_custom_signed_portable_recipe_is_discovered_only_on_compatible_host(tmp
         assert result["baseline"]["candidate_id"] == "custom-cpu"
         assert result["baseline"]["status"] == "signed_portable_compatible_runtime_unverified"
         assert result["baseline"]["qualified_version"] == version
+        assert result["baseline"]["provenance"]["model_provenance"]["sha256"] == record["model_identity"]["sha256"]
+        assert result["baseline"]["provenance"]["runtime_provenance"]["sha256"] == record["runtime_identity"]["closure_sha256"]
         assert result["baseline"]["activation_authorized"] is False
     with pytest.raises(ValueError, match="untrusted"):
         _read_input(str(request))

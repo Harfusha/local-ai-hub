@@ -102,7 +102,10 @@ def project_portable_recipe_bundle(bundle: dict, *, trusted_keys: tuple[str, ...
             or not isinstance(candidate["runtime_identity"], dict)):
         raise ValueError("recipe_portable_discovery_invalid")
     from .recipe_candidate_store import _identity
-    _identity(candidate)
+    identity = _identity(candidate)
+    candidate["model_provenance"] = {"revision": identity["model"]["revision"], "sha256": identity["model"]["sha256"]}
+    candidate["runtime_provenance"] = {"version": identity["runtime"]["version"],
+                                       "sha256": identity["runtime"]["closure_sha256"]}
     candidate.update(qualification_evidence=record["version"],
                      qualified_portable_requirements=review["portable_requirements"],
                      experiment_options=[], activation_authorized=False)
