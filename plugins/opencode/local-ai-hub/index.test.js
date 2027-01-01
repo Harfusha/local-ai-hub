@@ -299,6 +299,81 @@ test("managed OpenCode context hook gives accurate static guidance without proje
   assert.equal(event.system.some(part => part.text.includes("Laya")), false)
 })
 
+
+test("managed context guidance follows the current tools across reused system arrays", async () => {
+  const foreign = { type: "text", text: "Host note mentioning Managed Local AI Hub guidance: retained." }
+  const opaque = { type: "text", get text() { throw new Error("never inspect unrelated system text") } }
+  const messages = [{ role: "assistant", tool_calls: [{ id: "call_1", function: { name: "read", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "call_1", content: "exact source" }]
+  const tools = { local_ai_status: {}, local_ai_repo: {}, local_ai_goal_task: {} }
+  const event = { system: [foreign, opaque], tools, messages }
+  const hook = makeOpenCodeContextHook({}, { transport: "managed_pipe" })
+  const beforeMessages = JSON.stringify(messages), beforeTools = JSON.stringify(tools)
+
+  await hook(event)
+  assert.equal(event.system.length, 3)
+  const first = event.system[2]
+  assert.match(first.text, /local_ai_goal_task.*project_command/)
+  await hook(event)
+  assert.equal(event.system[2], first)
+  assert.equal(JSON.stringify(event.tools), beforeTools)
+  assert.equal(JSON.stringify(event.messages), beforeMessages)
+
+  event.tools = { local_ai_status: {}, local_ai_repo: {} }
+  await hook(event)
+  assert.equal(event.system.length, 3)
+  assert.match(event.system[2].text, /Task lifecycle and receipts are unavailable/)
+  assert.doesNotMatch(event.system[2].text, /project_command/)
+  event.tools = tools
+  await hook(event)
+  assert.match(event.system[2].text, /project_command/)
+  event.tools = { local_ai_repo: {} }
+  await hook(event)
+  assert.deepEqual(event.system, [foreign, opaque])
+  assert.equal(event.messages, messages)
+  assert.equal(JSON.stringify(event.messages), beforeMessages)
+})
+
+test("managed guidance never edits or removes a host-replaced fragment", async () => {
+  const hook = makeOpenCodeContextHook({}, { transport: "managed_pipe" })
+  const tools = { local_ai_status: {}, local_ai_repo: {}, local_ai_goal_task: {} }
+  const event = { system: [], tools }
+  await hook(event)
+  const hostPart = event.system[0]
+  hostPart.text = "Host replaced this text, including Managed Local AI Hub guidance:"
+  event.tools = {}
+  await hook(event)
+  assert.deepEqual(event.system, [hostPart])
+  event.tools = tools
+  await hook(event)
+  assert.equal(event.system.length, 2)
+  assert.equal(event.system[0], hostPart)
+  assert.match(event.system[1].text, /project_command/)
+  event.tools = undefined
+  await hook(event)
+  assert.deepEqual(event.system, [hostPart])
+})
+
+test("managed guidance requires the advertised core and recognizes only the exact lifecycle tool", async () => {
+  const hook = makeOpenCodeContextHook({}, { transport: "managed_pipe" })
+  for (const tools of [
+    { local_ai_status: null, local_ai_repo: {} },
+    { local_ai_status: {}, local_ai_repo: { name: "unrelated" } },
+    Object.create({ local_ai_status: {}, local_ai_repo: {} }),
+  ]) {
+    const event = { system: [], tools }
+    await hook(event)
+    assert.deepEqual(event.system, [])
+  }
+  const event = { system: [], tools: {
+    local_ai_status: {}, local_ai_repo: {}, local_ai_goal_task: { name: "unrelated" },
+  } }
+  await hook(event)
+  assert.equal(event.system.length, 1)
+  assert.match(event.system[0].text, /Task lifecycle and receipts are unavailable/)
+  assert.doesNotMatch(event.system[0].text, /project_command/)
+})
+
 test("managed MCP pipe retries pre-connect pipe races, then completes one authenticated request", async () => {
   const secret = "ab".repeat(32)
   const server = {

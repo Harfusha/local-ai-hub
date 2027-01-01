@@ -431,6 +431,7 @@ function runOpenCodePreToolCheck(server, root, event, active) {
 // Only fragments this plugin actually created belong to it. Do not search
 // prompts, message history, or another plugin's system prose for a marker.
 const ownedRepoGuidance = new WeakMap()
+const ownedManagedGuidance = new WeakMap()
 
 function confirmedRepoReads(tool) {
   // Native MCP wire schema is authoritative. Opaque native-host tools must
@@ -463,6 +464,27 @@ function advertisedTool(catalog, name) {
   return Object.hasOwn(item, "name") && item.name !== name ? null : item
 }
 
+function updateOwnedContextGuidance(system, text, ownership) {
+  // A host can retain or replace system parts across context assembly calls.
+  // Never identify guidance from arbitrary text or alter a foreign part.
+  const i = system.findIndex(part => ownership.has(part)
+    && part.type === "text" && part.text === ownership.get(part))
+  if (i !== -1) {
+    const old = system[i]
+    if (ownership.get(old) === text) return false
+    if (!text) { system.splice(i, 1); return true }
+    const next = { type: "text", text }
+    ownership.set(next, text)
+    system[i] = next
+    return true
+  }
+  if (!text) return false
+  const part = { type: "text", text }
+  ownership.set(part, text)
+  system.push(part)
+  return true
+}
+
 export function appendHubContextGuidance(event, server) {
   if (!Array.isArray(event?.system)) return false
   const catalog = event.tools
@@ -488,36 +510,20 @@ export function appendHubContextGuidance(event, server) {
     // imply that a Hub namespace or any particular action exists.
     text = 'Local AI Hub guidance: Only if you need repository evidence and this is OpenCode Code Mode, check its catalog once with top-level `await search({query: "local_ai_repo"})`. Use the configured Hub only if discovered, following the returned name and schema. Otherwise use bounded native reads.'
   }
-  const i = event.system.findIndex(part => ownedRepoGuidance.has(part)
-    && part.type === "text" && part.text === ownedRepoGuidance.get(part))
-  if (i !== -1) {
-    const old = event.system[i]
-    if (ownedRepoGuidance.get(old) === text) return false
-    if (!text) { event.system.splice(i, 1); return true }
-    const next = { type: "text", text }
-    ownedRepoGuidance.set(next, text)
-    event.system[i] = next
-    return true
-  }
-  if (!text) return false
-  const part = { type: "text", text }
-  ownedRepoGuidance.set(part, text)
-  event.system.push(part)
-  return true
+  return updateOwnedContextGuidance(event.system, text, ownedRepoGuidance)
 }
 
 function appendManagedHubContextGuidance(event) {
-  if (!Array.isArray(event?.system) || !event.tools || typeof event.tools !== "object" ||
-      !Object.hasOwn(event.tools, MCP_STATUS_TOOL) || !Object.hasOwn(event.tools, MCP_REPO_TOOL) ||
-      event.system.some(part => typeof part?.text === "string" && part.text.includes("Managed Local AI Hub guidance:"))) return false
-  const lifecycleAvailable = Object.hasOwn(event.tools, MCP_GOAL_TASK_TOOL)
-  event.system.push({
-    type: "text",
-    text: lifecycleAvailable
+  if (!Array.isArray(event?.system)) return false
+  const catalog = event.tools
+  let text = ""
+  if (advertisedTool(catalog, MCP_STATUS_TOOL) && advertisedTool(catalog, MCP_REPO_TOOL)) {
+    const lifecycleAvailable = advertisedTool(catalog, MCP_GOAL_TASK_TOOL)
+    text = lifecycleAvailable
       ? "Managed Local AI Hub guidance: `local_ai_status` reads brief readiness; `local_ai_repo` supports only read-only `git_status`; `local_ai_goal_task` manages tasks bound to this OpenCode session and fixed project. Its `project_command` action runs only a Hub-configured command alias and records authentic receipts. Completion remains receipt-gated by Hub; do not claim success until Hub confirms it."
-      : "Managed Local AI Hub guidance: available tools are `local_ai_status` for brief readiness and `local_ai_repo` with only read-only `git_status`. Task lifecycle and receipts are unavailable in this managed MCP transport; do not claim those actions.",
-  })
-  return true
+      : "Managed Local AI Hub guidance: available tools are `local_ai_status` for brief readiness and `local_ai_repo` with only read-only `git_status`. Task lifecycle and receipts are unavailable in this managed MCP transport; do not claim those actions."
+  }
+  return updateOwnedContextGuidance(event.system, text, ownedManagedGuidance)
 }
 
 // Native MCP starts after plugin setup. Wait at the first prompt, before
