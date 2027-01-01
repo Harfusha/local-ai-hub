@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 import hashlib
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -122,7 +123,11 @@ def plan_local_qualified_stock_installation(
             from .hardware import detect_hardware
             inventory_detector = lambda: detect_hardware("auto", include_openvino=role == "preprocessing")
         inventory = inventory_detector()
-        hardware = detect_recipe_discovery_hardware(hardware_detector=lambda *_args, **_kwargs: inventory)
+        from .physical_memory import posix_installed_memory_bytes
+        ram_sampler = posix_installed_memory_bytes if sys.platform.startswith("linux") or sys.platform == "darwin" else None
+        hardware = detect_recipe_discovery_hardware(
+            hardware_detector=lambda *_args, **_kwargs: inventory, installed_ram_sampler=ram_sampler,
+        )
     else:
         hardware = hardware_detector()
         if inventory_detector is not None:
