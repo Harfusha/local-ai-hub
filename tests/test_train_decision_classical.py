@@ -95,7 +95,8 @@ def _manifest() -> dict:
                     "provenance": {"source": "synthetic-fixture", "event": str(index)},
                 },
                 "events": [{"stage": "approved", "reviewer": "reviewer-1",
-                            "reason": "verified expected result", "label": label}],
+                            "reason": "verified expected result", "label": label,
+                            "human_approved": True, "decision": "human_approved"}],
             })
     body = {"schema_version": 1, "task_type": "context_budget", "examples": rows}
     body["sha256"] = hashlib.sha256(json.dumps(
