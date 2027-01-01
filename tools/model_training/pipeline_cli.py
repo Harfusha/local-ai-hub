@@ -294,6 +294,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     reject = sub.add_parser("reject")
     reject.add_argument("record_id")
     reject.add_argument("--reason", required=True)
+    retention = sub.add_parser("retention-plan", help="Preview age-based capture metadata without deleting")
+    retention.add_argument("--as-of", type=int, required=True, help="fixed Unix timestamp in seconds")
+    retention.add_argument("--min-age-seconds", type=int, required=True)
+    retention.add_argument("--limit", type=int, default=1000)
     impact = sub.add_parser("record-impact", help="Inspect managed export references without deleting")
     impact.add_argument("record_id")
     delete = sub.add_parser("delete")
@@ -378,7 +382,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     limit=args.limit, offset=args.offset, strategy=args.strategy)
                 if args.confirm_plan != preview["plan_sha256"]:
                     raise ValueError("teacher backfill plan changed or was not confirmed")
-            read_only = (args.command == "record-impact" or
+            read_only = (args.command in {"record-impact", "retention-plan"} or
                          (args.command == "teacher-backfill" and args.confirm_plan is None))
             store = _store(state_dir, read_only=read_only)
         if args.command == "import-legacy-retrieval":
@@ -409,6 +413,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 result["teacher"] = store.enqueue_teacher(result["record_id"], args.task, capture_authorized=True)
         elif args.command == "reject":
             result = _reject(store, args.record_id, args.reason)
+        elif args.command == "retention-plan":
+            from .record_retention import capture_retention_plan
+
+            result = capture_retention_plan(store, as_of=args.as_of, min_age_seconds=args.min_age_seconds,
+                                            limit=args.limit)
         elif args.command == "record-impact":
             from .record_retention import record_export_impact
 

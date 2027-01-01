@@ -49,6 +49,10 @@ closed-label, abstention and declared-group counts per
 split when trainable, or a bounded failure reason. It never includes examples
 and does not qualify or activate a model.
 
+## Capture retention preview
+
+Run `python -m tools.model_training.pipeline_cli --state-dir ABS_STATE retention-plan --as-of UNIX_SECONDS --min-age-seconds AGE` to inspect old capture metadata. The cutoff is fixed for the preview. Creation and last update must both precede it. The bounded plan fingerprints the snapshot and reports pending teacher work and active leases. It does not delete or authorize deletion. Check each record with `record-impact` before using the separate explicit deletion command. Custom exports and trained artifacts require separate review. No automatic retention period is assumed.
+
 ## Read-only dataset preflight
 
 Run `python -m tools.model_training.data_readiness --database ABS_DB --check-manifests`
