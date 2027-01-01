@@ -212,6 +212,12 @@ class BundleTests(unittest.TestCase):
                 "expected_runtime_revision": REVISION, "observed_execution": self.observed,
                 "observed_owner_identity": OWNER} | changes))
 
+    def test_max_role_cannot_be_qualified_by_llama_inspector(self):
+        doc = deepcopy(self.doc)
+        doc["presets"][0]["role"] = "max"
+        with self.assertRaisesRegex(bundle.BundleError, "bundle_role_mismatch"):
+            self.inspect(doc=doc)
+
     def test_max_release_members_stage_into_shared_cas_without_activation(self):
         import tempfile
 
