@@ -198,6 +198,33 @@ def test_llama_server_factory_builds_nomic_cpu_and_cuda_from_profile_settings(pr
     assert invocation.argv[invocation.argv.index("--pooling") + 1] == "mean"
 
 
+def test_vision_factory_requires_exact_single_cuda_device_and_native_flags(tmp_path):
+    from copy import deepcopy
+    from local_ai_hub.selected_stock_packs import _profile
+
+    executable = Path(sys.executable).resolve()
+    profile = deepcopy(_profile("qwen-vision-nvfp4-b13584-cuda"))
+    profile["runtime"]["executable_sha256"] = hashlib.sha256(executable.read_bytes()).hexdigest()
+    route = profile["route_settings"]
+    paths = {f"model:{route['model_filename']}": str(tmp_path / "model.gguf"),
+             f"model:{route['mmproj_filename']}": str(tmp_path / "projector.gguf")}
+    flags = _server_flags() | frozenset({"--device", "--image-min-tokens", "--reasoning", "--mmproj"})
+    factory = smoke.SelectedStockLlamaServerCommandFactory(
+        lambda _: flags, device_probe=lambda *_: "CUDA0: NVIDIA test GPU\n")
+    invocation = factory(profile, paths, executable, 12401, "model-alias")
+    assert invocation.argv[invocation.argv.index("--device") + 1] == "CUDA0"
+    assert invocation.argv[invocation.argv.index("--image-min-tokens") + 1] == "1024"
+    assert invocation.argv[invocation.argv.index("--mmproj") + 1] == str(tmp_path / "projector.gguf")
+    for devices in ("", "CUDA1: GPU", "CUDA0: GPU\nCUDA1: GPU", "CUDA0: "):
+        factory.device_probe = lambda *_, value=devices: value
+        with pytest.raises(smoke.ManagedStockSmokeError, match="cuda_device_unverified"):
+            factory(profile, paths, executable, 12401, "model-alias")
+    factory.device_probe = lambda *_: "CUDA0: GPU"
+    factory.option_probe = lambda _: flags - {"--image-min-tokens"}
+    with pytest.raises(smoke.ManagedStockSmokeError, match="option_unavailable"):
+        factory(profile, paths, executable, 12401, "model-alias")
+
+
 def test_llama_server_factory_builds_qwen_short_dflash_only_with_pinned_capabilities(monkeypatch, tmp_path):
     from local_ai_hub import preprocessing_speculative_presets as presets
 

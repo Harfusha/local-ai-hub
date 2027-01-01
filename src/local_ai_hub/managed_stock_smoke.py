@@ -312,7 +312,8 @@ class SelectedStockLlamaServerCommandFactory:
         model_id: str,
     ) -> SmokeInvocation:
         profile_id = profile.get("profile_id")
-        if profile_id not in _SUPPORTED_LLAMA_SERVER_PROFILES:
+        if (profile_id not in _SUPPORTED_LLAMA_SERVER_PROFILES
+                and profile_id != "qwen-vision-nvfp4-b13584-cuda"):
             raise ManagedStockSmokeError("managed_stock_smoke_profile_command_unsupported")
         route = profile.get("route_settings")
         execution = profile.get("execution")
@@ -362,6 +363,27 @@ class SelectedStockLlamaServerCommandFactory:
             if type(projector) is not str:
                 raise ManagedStockSmokeError("managed_stock_smoke_projector_missing")
             _append_flag(argv, supported, "--mmproj", projector)
+
+        if profile_id == "qwen-vision-nvfp4-b13584-cuda":
+            # The staged smoke must bind the same single CUDA device as the
+            # pinned vision recipe. A detected GPU alone is insufficient.
+            devices = self.device_probe(executable, {})
+            cuda_rows = []
+            if type(devices) is str and len(devices) <= 1_000_000:
+                for line in devices.splitlines():
+                    match = re.fullmatch(r"[ \t]*(CUDA[0-9]+):[ \t]*(.*)", line, re.I)
+                    if match:
+                        cuda_rows.append((match[1].upper(), match[2].strip()))
+            if (runtime.get("accelerator") != "cuda" or runtime.get("device") != "cuda:0"
+                    or execution.get("native_device") != "CUDA0" or route.get("gpu_layers") != 99
+                    or route.get("reasoning") != "off" or len(cuda_rows) != 1
+                    or cuda_rows[0][0] != "CUDA0" or not cuda_rows[0][1]
+                    or type(route.get("image_min_tokens")) is not int
+                    or route["image_min_tokens"] <= 0):
+                raise ManagedStockSmokeError("managed_stock_smoke_cuda_device_unverified")
+            _append_flag(argv, supported, "--device", "CUDA0")
+            _append_flag(argv, supported, "--image-min-tokens", route["image_min_tokens"])
+            _append_flag(argv, supported, "--reasoning", "off")
 
         if profile_id == "gemma-cpu-short-4k":
             if (runtime.get("accelerator") != "cpu" or route.get("gpu_layers") != 0
