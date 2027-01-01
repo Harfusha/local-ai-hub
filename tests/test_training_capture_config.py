@@ -68,6 +68,9 @@ def test_legacy_global_teacher_route_remains_valid_without_by_task(tmp_path):
 @pytest.mark.parametrize(
     ("body", "message"),
     [
+        ('[training_capture.teacher]\nenabled = true\n', "requires a pinned global or per-task route"),
+        ('[training_capture.teacher]\nenabled = "yes"\nmodel = "m"\nrevision = "r"\n',
+         "teacher.enabled must be a boolean"),
         ('[training_capture]\nteacher = "not-a-table"\n', "teacher must be a TOML table"),
         ('[training_capture.teacher.by_task]\n', "by_task must be a non-empty TOML table"),
         ('[training_capture.teacher]\nby_task = "decision"\n', "by_task must be a non-empty TOML table"),

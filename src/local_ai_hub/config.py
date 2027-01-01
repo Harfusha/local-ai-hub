@@ -208,6 +208,8 @@ def validate_config(data: dict[str, Any]) -> None:
         teacher = capture["teacher"]
         if not isinstance(teacher, dict):
             raise ConfigError("training_capture.teacher must be a TOML table")
+        if "enabled" in teacher and type(teacher["enabled"]) is not bool:
+            raise ConfigError("training_capture.teacher.enabled must be a boolean")
         if "by_task" in teacher:
             routes = teacher["by_task"]
             if not isinstance(routes, dict) or not routes:
@@ -227,6 +229,10 @@ def validate_config(data: dict[str, Any]) -> None:
                     raise ConfigError(
                         f"training_capture.teacher.by_task.{task}.model and revision must be nonblank strings"
                     )
+        if teacher.get("enabled") is True and "by_task" not in teacher:
+            if any(type(teacher.get(key)) is not str or not teacher[key].strip()
+                   for key in ("model", "revision")):
+                raise ConfigError("enabled training teacher requires a pinned global or per-task route")
     if type(capture.get("enabled", False)) is not bool:
         raise ConfigError("training_capture.enabled must be a boolean")
     if capture.get("mode", "metadata") not in ("metadata", "personal"):
