@@ -1,18 +1,17 @@
 """Synthetic acceptance through the real Decision capture and training paths."""
 from types import SimpleNamespace
 
+import pytest
+
 from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.teacher_adjudication import adjudicate_review
 from local_ai_hub.teacher_review_queue import prepare_review, review_status, run_review
 from local_ai_hub.training_teacher_worker import TeacherQueueWorker
 from tools.model_training.train_selected_decision import train_selected
-from tools.model_training.train_decision_classical import train_manifest, write_artifact
-from tools.model_training.prepare_decision_qualification import prepare
-from tools.model_training.bind_classical_qualification import bind
 from test_decision_pipeline_capture import _app
 
 
-def test_request_capture_review_and_cpu_selection(tmp_path, monkeypatch):
+def test_request_capture_review_cannot_claim_teacher_quality(tmp_path, monkeypatch):
     store = ModelPipelineStore(tmp_path / "synthetic.sqlite")
     app, root, _ = _app(tmp_path, monkeypatch, enabled=True, store=store)
     app.config["training_capture"]["decision_text_enabled"] = True
@@ -46,18 +45,8 @@ def test_request_capture_review_and_cpu_selection(tmp_path, monkeypatch):
                           expected_revision=revision, decision="primary", reviewer="fixture-human",
                           reason="Synthetic fixture checked.", human_confirmed=True)
     manifest = store.build_manifest(task_type="context_budget")
-    result = train_selected(manifest, "context_budget",
-        {"min_macro_f1": 0, "min_coverage": 0, "max_false_accept_rate": 1},
-        tmp_path / "models", include_tfidf=True)
-    assert result["written"]
-    assert len(result["selection"]["results"]) == 2
-    assert result["selection"]["activation"] == "not_performed"
-    baseline, _ = train_manifest(manifest, role="context_budget", evaluate_test=False)
-    baseline_path = tmp_path / "baseline.json"
-    write_artifact(baseline_path, baseline)
-    candidate = tmp_path / "models" / "decision.json"
-    config = prepare(manifest, "context_budget", baseline_path, candidate,
-                     tmp_path / "shadow", {"coverage": 0.0})
-    qualification = bind(manifest, tmp_path / "models" / "training.json", candidate,
-                         baseline_path, config, evidence_class="synthetic-fixture")
-    assert qualification["activation_eligible"] is False
+    with pytest.raises(ValueError, match="pinned teacher quality evidence"):
+        train_selected(manifest, "context_budget",
+            {"min_macro_f1": 0, "min_coverage": 0, "max_false_accept_rate": 1},
+            tmp_path / "models", include_tfidf=True)
+    assert not (tmp_path / "models" / "decision.json").exists()
