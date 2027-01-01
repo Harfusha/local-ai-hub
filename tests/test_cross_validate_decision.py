@@ -1,6 +1,7 @@
 import pytest
 
 from tools.model_training.cross_validate_decision import _folds, cross_validate
+from tools.model_training import train_decision_classical as trainer
 from tools.model_training.train_decision_classical import _linked_training_groups
 from tools.model_training.structured_decision_fixture import structured_manifest
 
@@ -24,6 +25,23 @@ def test_parameter_selection_links_transitive_near_duplicates():
     linked = _linked_training_groups(rows)
     assert linked["a"] == linked["b"] == linked["c"]
     assert linked["d"] != linked["a"]
+
+
+def test_parameter_selection_never_separates_linked_groups(monkeypatch):
+    rows = [{"split": "train", "group_id": str(i), "near_feature_sha256": str(i // 2),
+             "label": "a" if i % 2 else "b", "features": {"index": i}} for i in range(8)]
+    held_groups = []
+
+    def transform(fit, held):
+        held_groups.append({row["group_id"] for row in held})
+        return fit, held
+
+    monkeypatch.setattr(trainer, "_fit", lambda *args, **kwargs: ({}, {}))
+    monkeypatch.setattr(trainer, "_predict", lambda *args: {"a": 0.5, "b": 0.5})
+    trainer._grouped_regularization(rows, ["a", "b"], 17, fold_transform=transform)
+    assert len(held_groups) == 3
+    for i in range(0, 8, 2):
+        assert any({str(i), str(i + 1)} <= fold for fold in held_groups)
 
 
 def test_grouped_cv_runs_on_approved_synthetic_manifest(tmp_path):
