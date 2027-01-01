@@ -262,8 +262,11 @@ reindexing also invalidate the stage. An empty project can still receive
 its standalone submissions when the scan reports zero files inspected,
 zero files indexed and zero chunks.
 
-Before model admission and again after cleanup, the service compares registered
-workspace IDs with the retained index in a short SQLite read transaction.
+Before opening project roots or reading submission receipts, the service
+compares registered workspace IDs with the distinct IDs in the retained
+`files` table. A mismatch stops the request without dispatching a model.
+After collecting receipts and again after owner cleanup, the service checks
+all retained tables and publication markers in a short SQLite read transaction.
 `nomic_shadow_retained_roster_mismatch` means a registered workspace has
 no file entry, or a retained table contains rows outside the registered set.
 `nomic_shadow_retained_publication_incomplete` indicates unresolved reads

@@ -648,11 +648,21 @@ class ServiceRepositoryMixin:
             if not rows or any(type(row["root"]) is not str or not row["root"]
                                or type(row["workspace"]) is not str or not row["workspace"] for row in rows):
                 return held("nomic_shadow_workspace_root_unavailable")
-            if len({row["workspace"] for row in rows}) != len(rows):
+            expected = {row["workspace"] for row in rows}
+            if len(expected) != len(rows):
                 return held("nomic_shadow_workspace_roster_ambiguous")
-            if workspace not in {row["workspace"] for row in rows}:
+            if workspace not in expected:
                 return held("nomic_shadow_workspace_root_unavailable")
             registered_roster = [(row["root"], row["workspace"]) for row in rows]
+            from .nomic_shadow_finalizer import retained_files_match, retained_roster_issue
+
+            # Compare identifiers before opening any root or reading original
+            # submissions. A match cannot authorize admission on its own.
+            retained = rag.legacy_store if isinstance(rag, RAGWorkspaceRouter) else rag
+            if (not inventory_stopped()
+                    and not retained_files_match(retained, expected, should_stop=inventory_stopped)
+                    and not inventory_stopped()):
+                return held("nomic_shadow_retained_roster_mismatch")
             original_receipts = {}
             workspace_entries = []
             route_before = {}
@@ -684,8 +694,6 @@ class ServiceRepositoryMixin:
                                           "source_receipts": inventory["receipts"]})
                 if isinstance(rag, RAGWorkspaceRouter):
                     route_before[entry_workspace] = rag.route_profile(entry_workspace)
-            from .nomic_shadow_finalizer import retained_roster_issue
-
             issue = retained_roster_issue(workspace_entries, should_stop=inventory_stopped)
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError, sqlite3.Error):
             issue = "nomic_shadow_source_inventory_unknown"

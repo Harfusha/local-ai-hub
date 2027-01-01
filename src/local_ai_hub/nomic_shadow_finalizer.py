@@ -277,6 +277,19 @@ _INVENTORY_KEY = "nomic_shadow_final_inventory"
 _MAX_OWNER_BYTES = 16_384
 
 
+def _files_match(con: sqlite3.Connection, expected: set[str]) -> bool:
+    rows = con.execute("SELECT DISTINCT workspace FROM files LIMIT ?", (len(expected) + 1,))
+    return {row[0] for row in rows} == expected
+
+
+def retained_files_match(store: Any, expected: set[str], *, should_stop: Any) -> bool:
+    """Cheap rejection only. Never substitute for the full check after inventory."""
+    with closing(store._connect()) as con:
+        con.set_progress_handler(should_stop, 4096)
+        con.execute("PRAGMA query_only=ON")
+        return _files_match(con, expected)
+
+
 def retained_roster_issue(entries: list[dict[str, Any]], *, should_stop: Any = None) -> str | None:
     """Reject impossible full coverage before admission and after owner cleanup.
 
@@ -313,10 +326,11 @@ def retained_roster_issue(entries: list[dict[str, Any]], *, should_stop: Any = N
                     return incomplete
             # The final verifier requires equality with the populated files
             # roster. Other tables may be empty but cannot add a workspace.
-            for table in ("files", "project_file_owners", "rag_documents", "rag_original_sources", "chunks"):
+            if not _files_match(con, expected):
+                return mismatch
+            for table in ("project_file_owners", "rag_documents", "rag_original_sources", "chunks"):
                 rows = con.execute(f"SELECT DISTINCT workspace FROM {table} LIMIT ?", (len(expected) + 1,))
-                actual = {row[0] for row in rows}
-                if not actual <= expected or (table == "files" and actual != expected):
+                if not {row[0] for row in rows} <= expected:
                     return mismatch
     return None
 
