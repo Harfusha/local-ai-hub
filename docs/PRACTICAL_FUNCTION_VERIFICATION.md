@@ -4,6 +4,16 @@
 
 ## Focused verification after P1 synchronization
 
+- In a disposable project, two edits to one file left its inventory stale
+  with a second file still pending. The scheduler modules from `389de3a7c`
+  kept the project in RAG. With `ea6c1a1e5`, the CPU selector returned it
+  to hashing. Closing the preprocessor and opening new preprocessor and RAG
+  objects on the same state preserved the outstanding inventory request.
+  The project reached completion, both current files were searchable and
+  neither obsolete version appeared in lexical results. This exercises
+  local SQLite persistence with simulated CPU admission and no inference.
+  It does not test an installed service restart or vector retrieval.
+
 - The preprocessing RAG contract, single-lookup and resume fixtures exercise
   registration timestamps, source SHA-256 receipts, explicit legacy search
   roots and transactional publication. All 35 tests passed against the
