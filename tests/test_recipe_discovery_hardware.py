@@ -169,12 +169,14 @@ def test_accelerator_snapshot_preserves_reported_architecture_and_memory_kind():
     assert result["capabilities"]["npu_device_present"] is True
     assert result["static_inventory"]["accelerators"]["gpus"] == [
         {"inventory_index": 0, "kind": "dgpu", "vendor": "nvidia", "backend": "cuda",
-         "architecture": None, "compute_capability": 12.0, "integrated": False,
+         "architecture": None, "family": None, "family_kind": None,
+         "compute_capability": 12.0, "integrated": False,
          "shared_memory": False, "reported_memory_mib": 16384, "memory_kind": "dedicated",
          "runtime_available": None, "supported_operations": None,
          "supported_precisions": None, "runtime_binding_verified": False},
         {"inventory_index": 1, "kind": "igpu", "vendor": "intel", "backend": "oneapi",
-         "architecture": None, "compute_capability": None, "integrated": True,
+         "architecture": None, "family": None, "family_kind": None,
+         "compute_capability": None, "integrated": True,
          "shared_memory": True, "reported_memory_mib": None, "memory_kind": "shared",
          "runtime_available": None, "supported_operations": None,
          "supported_precisions": None, "runtime_binding_verified": False},
@@ -349,6 +351,28 @@ def test_static_snapshot_is_portable_and_excludes_device_identifiers():
         assert snapshot["cpu_isa_flags"] == ["avx2"]
         assert "Private" not in str(result["static_inventory"])
         assert "Private" not in str(snapshot)
+
+
+def test_static_inventory_preserves_only_exact_amd_and_apple_family_facts():
+    detector = {
+        "cpu": {"logical_cores": 8},
+        "gpus": [
+            {"vendor": "amd", "backend": "rocm", "family": "GFX1100"},
+            {"vendor": "apple", "backend": "metal", "family": "Apple-M3"},
+            {"vendor": "amd", "backend": "rocm", "family": "gfx-unknown"},
+            {"vendor": "apple", "backend": "metal", "family": None},
+        ],
+        "npus": [],
+    }
+    result, _ = _providers(detector=detector)
+    rows = result["static_inventory"]["accelerators"]["gpus"]
+
+    assert (rows[0]["family"], rows[0]["family_kind"]) == ("gfx1100", "amd_gfx")
+    assert (rows[1]["family"], rows[1]["family_kind"]) == ("apple-m3", "apple_m")
+    assert rows[2]["family"] is None and rows[2]["family_kind"] is None
+    assert rows[3]["family"] is None and rows[3]["family_kind"] is None
+    assert rows[0]["runtime_available"] is None
+    assert rows[1]["runtime_available"] is None
 
 
 def test_dynamic_disk_space_is_sampled_only_for_supplied_absolute_path():

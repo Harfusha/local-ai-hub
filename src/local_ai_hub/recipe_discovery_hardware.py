@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from copy import deepcopy
 import math
 from pathlib import Path
+import re
 import shutil
 import sys
 from typing import Any
@@ -67,15 +68,23 @@ def _public_accelerator_rows(value: Any, kind: str) -> list[dict[str, Any]] | No
         memory_mib = row.get("vram_mb")
         if type(memory_mib) is not int or memory_mib < 0:
             memory_mib = None
-        family = row.get("family")
-        architecture = family.strip().casefold() if isinstance(family, str) and family.strip() else None
-        compute_cap = row.get("compute_cap")
-        if type(compute_cap) not in (int, float) or not math.isfinite(compute_cap) or compute_cap <= 0:
-            compute_cap = None
         backend = row.get("backend")
         backend = backend.strip().casefold() if isinstance(backend, str) and backend.strip() else None
         vendor = row.get("vendor")
         vendor = vendor.strip().casefold() if isinstance(vendor, str) and vendor.strip() else None
+        family = row.get("family")
+        architecture = family.strip().casefold() if isinstance(family, str) and family.strip() else None
+        reported_family = None
+        family_kind = None
+        if vendor == "amd" and backend == "rocm" and architecture is not None:
+            if re.fullmatch(r"gfx[0-9a-f]{3,}", architecture):
+                reported_family, family_kind = architecture, "amd_gfx"
+        elif vendor == "apple" and backend == "metal" and architecture is not None:
+            if re.fullmatch(r"apple-m(?:[1-9]|[1-9][0-9])", architecture):
+                reported_family, family_kind = architecture, "apple_m"
+        compute_cap = row.get("compute_cap")
+        if type(compute_cap) not in (int, float) or not math.isfinite(compute_cap) or compute_cap <= 0:
+            compute_cap = None
         rows.append({
             "inventory_index": index,
             "kind": ("igpu" if integrated is True else "dgpu" if integrated is False else "gpu")
@@ -83,6 +92,8 @@ def _public_accelerator_rows(value: Any, kind: str) -> list[dict[str, Any]] | No
             "vendor": vendor,
             "backend": backend,
             "architecture": architecture,
+            "family": reported_family,
+            "family_kind": family_kind,
             "compute_capability": compute_cap,
             "integrated": integrated,
             "shared_memory": shared,
