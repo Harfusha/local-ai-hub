@@ -21,6 +21,11 @@ def _contains_synthetic(manifest: dict) -> bool:
     return False
 
 
+def _require_forward_evidence(manifest: dict) -> None:
+    if manifest.get("split_policy") != "forward_available_v1":
+        raise ValueError("operator-reviewed qualification requires forward-available splits")
+
+
 def bind(manifest: dict, training_path: Path, artifact_path: Path, baseline_path: Path, config_path: Path,
          *, evidence_class: str = "unverified") -> dict:
     if evidence_class not in {"unverified", "synthetic-fixture", "operator-reviewed-local"}:
@@ -28,8 +33,10 @@ def bind(manifest: dict, training_path: Path, artifact_path: Path, baseline_path
     config = json.loads(config_path.read_text(encoding="utf-8"))
     role = config["role"]
     validated, options, _ = _validated_rows(manifest, role)
-    if evidence_class == "operator-reviewed-local" and _contains_synthetic(manifest):
-        raise ValueError("synthetic data cannot qualify for operator-reviewed activation")
+    if evidence_class == "operator-reviewed-local":
+        if _contains_synthetic(manifest):
+            raise ValueError("synthetic data cannot qualify for operator-reviewed activation")
+        _require_forward_evidence(manifest)
     labels = {row["record_id"]: item["label"] if item["label"] is not None else "ABSTAIN"
               for row, item in zip(manifest["examples"], validated, strict=True)}
     training = json.loads(training_path.read_text(encoding="utf-8"))

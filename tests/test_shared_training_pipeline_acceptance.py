@@ -71,9 +71,18 @@ def test_synthetic_teacher_review_manifest_and_cpu_train_acceptance(tmp_path, ca
     manifest = store.build_manifest(task_type="context_budget")
     assert records[0] in {row["record_id"] for row in manifest["examples"]}
 
+    # The first approval arrived after the later captures.
+    code = main([
+        "--state-dir", str(tmp_path), "train-decision",
+        "--task-type", "context_budget", "--job-id", "synthetic-forward", "--seed", "17",
+    ])
+    failure = json.loads(capsys.readouterr().out)
+    assert code == 2 and "labels unavailable" in failure["error"]
+
     code = main([
         "--state-dir", str(tmp_path), "train-decision",
         "--task-type", "context_budget", "--job-id", "synthetic-e2e", "--seed", "17",
+        "--split-policy", "hash",
     ])
     output = json.loads(capsys.readouterr().out)
     assert code == 0, output
@@ -87,6 +96,7 @@ def test_synthetic_teacher_review_manifest_and_cpu_train_acceptance(tmp_path, ca
     replay_code = main([
         "--state-dir", str(tmp_path), "train-decision",
         "--task-type", "context_budget", "--job-id", "synthetic-e2e-replay", "--seed", "17",
+        "--split-policy", "hash",
     ])
     replay = json.loads(capsys.readouterr().out)
     assert replay_code == 0, replay

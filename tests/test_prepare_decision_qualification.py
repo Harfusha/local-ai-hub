@@ -82,6 +82,9 @@ def test_paired_cpu_evidence_from_approved_manifest(tmp_path, monkeypatch):
         bind(manifest, training_path, model, model, config, evidence_class="operator-reviewed-local")
     # Simulate independently reviewed provenance only for the runtime gate unit test.
     monkeypatch.setattr("tools.model_training.bind_classical_qualification._contains_synthetic", lambda _: False)
+    with pytest.raises(ValueError, match="forward-available splits"):
+        bind(manifest, training_path, model, model, config, evidence_class="operator-reviewed-local")
+    monkeypatch.setattr("tools.model_training.bind_classical_qualification._require_forward_evidence", lambda _: None)
     reviewed = bind(manifest, training_path, model, model, config, evidence_class="operator-reviewed-local")
     # This fixture has no abstention cases, so the real promotion gate must reject it.
     assert reviewed["activation_eligible"] is False

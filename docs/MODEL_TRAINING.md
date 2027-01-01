@@ -3,7 +3,9 @@
 ## Time-aware dataset splits
 
 `build-manifest` and `train-decision` accept `--split-policy capture_time_v1`.
-The default remains `hash` for existing workflows. The time policy orders
+`build-manifest` retains the `hash` default for exploratory workflows.
+`train-decision` defaults to `forward_available_v1`. Operator-reviewed Decision
+qualification requires that policy. The time policy orders
 deduplicated groups by local record creation time and rejects overlapping or
 tied boundaries. The manifest binds each capture timestamp and the policy.
 This measures ingestion order, which may differ from source event time.

@@ -303,7 +303,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     train.add_argument("--task-type", required=True)
     train.add_argument("--job-id", required=True)
     train.add_argument("--seed", type=int, default=17)
-    train.add_argument("--split-policy", choices=("hash", "capture_time_v1", "forward_available_v1"), default="hash")
+    train.add_argument("--split-policy", choices=("hash", "capture_time_v1", "forward_available_v1"), default="forward_available_v1")
     enqueue = sub.add_parser("teacher-enqueue")
     enqueue.add_argument("record_id")
     enqueue.add_argument("--task", choices=("decision", "embedding", "preprocessing"), required=True)
