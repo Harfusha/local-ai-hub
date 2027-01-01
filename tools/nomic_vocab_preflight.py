@@ -52,8 +52,8 @@ def canonical(data):
     return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def role_plan(role, manifest):
-    """Validate ordered role-only inputs. Return metadata only, never text."""
+def _validated_role_frame(role, manifest):
+    """Validate ordered role-only inputs and return metadata plus private frame."""
     require(digest(canonical(role)) == ROLE_CANONICAL, "role canonical identity")
     require(set(role) == {"documents", "cases"}, "role roster")
     require(manifest["schema"] == "nomic_frozen_blind_wire_manifest.v3"
@@ -106,10 +106,15 @@ def role_plan(role, manifest):
     require(rows == manifest["rows"], "ordered row mismatch")
     frame = struct.pack("<I", len(framed)) + b"".join(struct.pack("<I", len(w)) + w for w in framed)
     require(len(frame) == manifest["frame_bytes"] and digest(frame) == manifest["frame_sha256"], "frame identity")
-    return rows
+    return rows, frame
 
 
-def validate_archive(path):
+def role_plan(role, manifest):
+    """Return metadata only. Never include role text in reports."""
+    return _validated_role_frame(role, manifest)[0]
+
+
+def validate_archive(path, *, include_frame=False):
     """Validate pinned immutable archive without extraction or script execution."""
     require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 3_000_000, "archive path")
     data = path.read_bytes()
@@ -137,7 +142,9 @@ def validate_archive(path):
         helper = archive.read("wire/native-tokenizer-helper.cpp")
         require(digest(role_bytes) == ROLE_SHA and digest(manifest_bytes) == MANIFEST_SHA
                 and digest(helper) == HELPER_SHA, "pinned member identity")
-        return role_plan(strict_json(role_bytes), strict_json(manifest_bytes))
+        rows, frame = _validated_role_frame(strict_json(role_bytes), strict_json(manifest_bytes))
+        # Private transport only. The CLI and reports never expose the frame.
+        return (rows, frame) if include_frame else rows
 
 
 def plan(recipe_path, archive_path):

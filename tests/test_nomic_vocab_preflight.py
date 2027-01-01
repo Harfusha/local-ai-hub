@@ -74,6 +74,23 @@ def test_unpinned_inputs_hold(tmp_path: Path):
         preflight.plan(recipe, tmp_path / "missing.zip")
 
 
+def test_private_frame_matches_ordered_validated_rows(monkeypatch):
+    role, manifest = fixture_roster(monkeypatch)
+    rows, frame = preflight._validated_role_frame(role, manifest)
+    assert rows == preflight.role_plan(role, manifest)
+    assert struct.unpack_from("<I", frame)[0] == 80
+    offset = 4
+    for row in rows:
+        size = struct.unpack_from("<I", frame, offset)[0]
+        offset += 4
+        wire = frame[offset:offset + size]
+        offset += size
+        assert size == row["wire_utf8_bytes"]
+        assert preflight.digest(wire) == row["wire_sha256"]
+    assert offset == len(frame)
+    assert preflight.digest(frame) == manifest["frame_sha256"]
+
+
 def test_pinned_helper_is_not_dispatch_authority(tmp_path, monkeypatch):
     recipe = {"identity": {"sha256": preflight.MODEL_SHA, "engineSha256": preflight.ENGINE_SHA,
               "runtime": "b13584", "coreDlls": preflight.CORE,
