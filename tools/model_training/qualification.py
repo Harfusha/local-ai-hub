@@ -16,6 +16,7 @@ from typing import Any, Callable, Iterable
 from .artifact_identity import artifact_bundle_sha256, artifact_sha256_map, sha256_file
 
 _SPLITS = ("train", "dev", "test")
+_CASE_FIELDS = frozenset({"id", "expected", "prediction", "confidence", "abstained", "latency_ms"})
 
 
 def _sha256(path: Path) -> str:
@@ -184,6 +185,8 @@ def _validate_report(report: dict[str, Any], *, label: str, dataset_sha256: str)
     for index, case in enumerate(cases, 1):
         if not isinstance(case, dict):
             raise ValueError(f"{label} case {index} must be an object")
+        if set(case) - _CASE_FIELDS:
+            raise ValueError(f"{label} case {index} contains unsupported fields")
         case_id = _identity(case.get("id"), f"{label} case {index} id")
         if case_id in by_id:
             raise ValueError(f"duplicate {label} case id: {case_id}")

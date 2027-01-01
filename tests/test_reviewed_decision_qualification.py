@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from test_decision_teacher_training import _synthetic_manifest
 from tools.model_training.bind_classical_qualification import bind
 from tools.model_training.prepare_decision_qualification import prepare
@@ -26,6 +28,22 @@ def test_reviewed_labels_reach_paired_qualification(tmp_path):
     bound = bind(manifest, training_path, model_path, model_path, target, evidence_class="synthetic-fixture")
     assert bound["activation_eligible"] is False
     assert "abstention_recall" in result["candidate"]["metrics"]
+
+
+
+def test_qualification_rejects_unallowlisted_case_fields():
+    from tools.model_training.qualification import _validate_report
+
+    report = {
+        "model": {"name": "fixture", "revision": "r1", "artifact_sha256": "a" * 64},
+        "dataset_sha256": "b" * 64,
+        "cases": [{
+            "id": "c" * 32, "expected": "compact", "prediction": "compact",
+            "raw_request": "synthetic private-shaped text",
+        }],
+    }
+    with pytest.raises(ValueError, match="unsupported fields"):
+        _validate_report(report, label="candidate", dataset_sha256="b" * 64)
 
 
 def test_abstention_is_correct_for_macro_f1_and_measured_separately():

@@ -41,6 +41,20 @@ def _write_candidate(root, name: str, *, weight: float) -> tuple[str, str]:
     return artifact.relative_to(root).as_posix(), qualification.relative_to(root).as_posix()
 
 
+
+def test_qualification_pairing_rejects_unallowlisted_case_fields():
+    from local_ai_hub.decision_artifacts import _paired_case_receipt
+
+    case = {"id": "c" * 32, "expected": "compact", "prediction": "compact", "abstained": False}
+    baseline = {"metrics": {}, "cases": [dict(case)]}
+    candidate = {"metrics": {}, "cases": [dict(case)]}
+    dataset = {"splits": {"test": {"row_count": 1}}}
+    assert _paired_case_receipt(baseline, candidate, dataset)
+
+    candidate["cases"][0]["raw_request"] = "synthetic private-shaped text"
+    assert not _paired_case_receipt(baseline, candidate, dataset)
+
+
 def test_cached_model_verifies_the_bytes_it_parses(tmp_path):
     from local_ai_hub.decision_artifacts import _cached_model
 

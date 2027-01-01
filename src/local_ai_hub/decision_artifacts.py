@@ -374,6 +374,11 @@ def _paired_case_receipt(baseline: Mapping[str, Any], candidate: Mapping[str, An
     left, right = baseline.get("cases"), candidate.get("cases")
     if not isinstance(left, list) or not isinstance(right, list) or not left or len(left) != len(right):
         return False
+    allowed_case_fields = {"id", "expected", "prediction", "confidence", "abstained", "latency_ms"}
+    required_case_fields = {"id", "expected", "prediction"}
+    if any(not isinstance(item, Mapping) or set(item) - allowed_case_fields
+           or not required_case_fields <= set(item) for item in left + right):
+        return False
     if not isinstance(baseline.get("metrics"), Mapping) or not isinstance(candidate.get("metrics"), Mapping):
         return False
     ids_left = [item.get("id") for item in left if isinstance(item, Mapping)]
