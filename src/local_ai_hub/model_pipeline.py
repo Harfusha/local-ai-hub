@@ -416,6 +416,21 @@ class ModelPipelineStore:
             found = db.execute("SELECT 1 FROM examples WHERE record_id=?", (record_id,)).fetchone()
             if found is None:
                 return False
+            now = time.time()
+            active = db.execute(
+                "SELECT 1 FROM teacher_queue WHERE record_id=? AND status='running' AND lease_expires>? LIMIT 1",
+                (record_id, now),
+            ).fetchone()
+            if active is None and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='teacher_reviews'"
+            ).fetchone():
+                active = db.execute(
+                    "SELECT 1 FROM teacher_reviews r JOIN teacher_queue q ON q.queue_id=r.queue_id "
+                    "WHERE q.record_id=? AND r.status='running' AND r.lease_expires>? LIMIT 1",
+                    (record_id, now),
+                ).fetchone()
+            if active is not None:
+                raise ValueError("running teacher jobs must stop before record deletion")
             db.execute("DELETE FROM teacher_queue_events WHERE queue_id IN (SELECT queue_id FROM teacher_queue WHERE record_id=?)",
                        (record_id,))
             db.execute("DELETE FROM teacher_queue WHERE record_id=?", (record_id,))
