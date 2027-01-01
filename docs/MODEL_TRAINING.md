@@ -1,5 +1,22 @@
 # Local Model Fine-Tuning
 
+## Annotation group planning
+
+Run `python -m tools.model_training.annotation_plan --policy POLICY_JSON`.
+An optional `--database ABS_DB` adds read-only aggregate review counts and
+manifest feasibility. The policy supplies `confidence` and a `roles` mapping.
+Each role specifies positive integer `train_groups` and `dev_groups`, plus
+fractional `accuracy_error` and `false_accept_limit` between zero and one.
+Choose these targets for the actual task and representative population.
+
+The planner uses conservative independent-group bounds with a family-wise
+confidence adjustment. It budgets a separate negative holdout assuming zero
+false accepts. Review counts alone cannot establish independence, negative
+coverage, teacher accuracy or qualification. Observed errors require a
+different bound. Preserve a final untouched holdout and validate the actual
+grouped splits before training.
+
+
 ## Read-only dataset preflight
 
 Run `python -m tools.model_training.data_readiness --database ABS_DB --check-manifests`
