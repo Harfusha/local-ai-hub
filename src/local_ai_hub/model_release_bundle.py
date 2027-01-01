@@ -23,7 +23,9 @@ from .model_capability_matrix import (
 from .model_file_identity import model_file_stat_identity
 from .trained_models import verified_hash_manifest_receipt
 
-SCHEMA = "hub-model-bundle/1"
+SCHEMA = "hub-model-bundle/2"
+_LEGACY_SCHEMA = "hub-model-bundle/1"
+_SUPPORTED_SCHEMAS = (SCHEMA, _LEGACY_SCHEMA)
 MAX_MANIFEST_BYTES = 256 * 1024
 _MAX_MEMBERS = 64
 _MAX_PRESETS = 64
@@ -147,15 +149,28 @@ def load_model_release_bundle(raw: bytes, *, expected_sha256: str) -> ModelRelea
         raise BundleError("bundle_json_invalid") from None
     _check(_canonical(parsed) == raw, "bundle_not_canonical")
     top = _exact(parsed, {"schema", "release", "provenance", "artifacts", "presets"}, "bundle_shape_invalid")
-    _check(top["schema"] == SCHEMA and _name(top["release"]), "bundle_schema_invalid")
-    provenance = _exact(top["provenance"], {
+    _check(top["schema"] in _SUPPORTED_SCHEMAS and _name(top["release"]), "bundle_schema_invalid")
+    base_provenance_keys = {
         "base_repository", "base_revision", "adapter_sha256", "conversion_sha256",
         "evaluation_sha256", "license",
-    }, "bundle_provenance_invalid")
+    }
+    training_provenance_keys = {"training_kind", "training_manifest_sha256"}
+    provenance = top["provenance"]
+    _check(type(provenance) is dict
+           and set(provenance) in (base_provenance_keys, base_provenance_keys | training_provenance_keys)
+           and (top["schema"] == _LEGACY_SCHEMA or set(provenance) == base_provenance_keys | training_provenance_keys),
+           "bundle_provenance_invalid")
     _check(_repository(provenance["base_repository"]) and _commit(provenance["base_revision"])
            and (provenance["adapter_sha256"] is None or _sha(provenance["adapter_sha256"]))
            and _sha(provenance["conversion_sha256"]) and _sha(provenance["evaluation_sha256"])
            and _name(provenance["license"]), "bundle_provenance_invalid")
+    if set(provenance) == base_provenance_keys | training_provenance_keys:
+        training_kind = provenance["training_kind"]
+        training_manifest_sha256 = provenance["training_manifest_sha256"]
+        _check(training_kind in ("base", "fine_tuned")
+               and ((training_kind == "base" and training_manifest_sha256 is None)
+                    or (training_kind == "fine_tuned" and _sha(training_manifest_sha256))),
+               "bundle_provenance_invalid")
     _check(type(top["artifacts"]) is list and 0 < len(top["artifacts"]) <= _MAX_MEMBERS,
            "bundle_members_invalid")
     members = []

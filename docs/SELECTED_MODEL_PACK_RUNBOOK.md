@@ -293,7 +293,11 @@ must still agree. The desktop-local, journaled
 `stage_bundle_qualified_stock_recipe` HTTP action passes the plan to the
 existing stock staging owner, which recomputes and checks it before staging.
 Model members can come from shared CAS or exact local artifact paths, which the
-stock owner verifies against the pinned manifest.
+stock owner verifies against the pinned manifest. Fine-tuned releases also
+carry training_kind=fine_tuned and the SHA-256 of their exact training
+manifest; bundle schema v2 rejects missing or malformed training identity.
+Legacy v1 bundles without these fields remain readable with provenance marked
+as unspecified.
 The adapter does not download, smoke, register, or activate. Other bundle
 roles remain unsupported until their stock-role mapping is explicitly defined.
 The CLI route is

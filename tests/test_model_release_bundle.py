@@ -60,6 +60,7 @@ def manifest(cfg_data, route, *, draft=False):
     return {"schema": bundle.SCHEMA, "release": "fixture-v1", "provenance": {
         "base_repository": "Fixture/base", "base_revision": "2" * 40, "adapter_sha256": "3" * 64,
         "conversion_sha256": "4" * 64, "evaluation_sha256": "5" * 64, "license": "Apache-2.0",
+        "training_kind": "base", "training_manifest_sha256": None,
     }, "artifacts": wanted, "presets": [preset]}
 
 
@@ -164,6 +165,38 @@ class BundleTests(unittest.TestCase):
     def load(self, doc=None):
         data, digest = raw(self.doc if doc is None else doc)
         return bundle.load_model_release_bundle(data, expected_sha256=digest)
+
+    def test_finetuned_bundle_requires_pinned_training_manifest_digest(self):
+        doc = deepcopy(self.doc)
+        doc["provenance"].update(training_kind="fine_tuned", training_manifest_sha256=None)
+        with self.assertRaisesRegex(bundle.BundleError, "bundle_provenance_invalid"):
+            self.load(doc)
+
+        doc["provenance"]["training_manifest_sha256"] = "a" * 64
+        parsed = self.load(doc)
+        self.assertEqual(dict(parsed.provenance)["training_kind"], "fine_tuned")
+        self.assertEqual(dict(parsed.provenance)["training_manifest_sha256"], "a" * 64)
+
+    def test_v2_bundle_requires_explicit_training_provenance(self):
+        doc = deepcopy(self.doc)
+        doc["provenance"].pop("training_kind")
+        doc["provenance"].pop("training_manifest_sha256")
+        with self.assertRaisesRegex(bundle.BundleError, "bundle_provenance_invalid"):
+            self.load(doc)
+
+    def test_malformed_schema_type_is_rejected_with_bundle_error(self):
+        doc = deepcopy(self.doc)
+        doc["schema"] = []
+        with self.assertRaisesRegex(bundle.BundleError, "bundle_schema_invalid"):
+            self.load(doc)
+
+    def test_legacy_bundle_without_training_fields_remains_readable(self):
+        doc = deepcopy(self.doc)
+        doc["schema"] = "hub-model-bundle/1"
+        doc["provenance"].pop("training_kind")
+        doc["provenance"].pop("training_manifest_sha256")
+        parsed = self.load(doc)
+        self.assertNotIn("training_kind", dict(parsed.provenance))
 
     def inspect(self, *, doc=None, **changes):
         data, digest = raw(self.doc if doc is None else doc)
