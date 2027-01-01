@@ -67,12 +67,16 @@ def _long_context_checks(cases, arms, limits):
                 rows = [arms[arm][key] for key in keys]
                 metrics[prefix][arm] = {
                     "cases": len(rows),
+                    "schema_rate": sum(r["schema_pass"] for r in rows) / len(rows),
+                    "completion_rate": sum(r["complete"] for r in rows) / len(rows),
                     "p95_ms": sorted(r["elapsed_ms"] for r in rows)[math.ceil(.95 * len(rows)) - 1],
                     "peak_ram_bytes": max(r["ram_bytes"] for r in rows),
                     "peak_vram_bytes": max(r["vram_bytes"] for r in rows),
                     **_timing_metrics(rows),
                 }
             measured = metrics[prefix]["candidate"]
+            checks[prefix + "/schema"] = measured["schema_rate"] >= limits["min_schema_rate"]
+            checks[prefix + "/completion"] = measured["completion_rate"] >= limits["min_completion_rate"]
             checks[prefix + "/resources"] = (measured["p95_ms"] <= limits["max_p95_ms"]
                 and measured["peak_ram_bytes"] <= limits["max_ram_bytes"]
                 and measured["peak_vram_bytes"] <= limits["max_vram_bytes"])

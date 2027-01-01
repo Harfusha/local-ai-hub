@@ -93,7 +93,8 @@ def test_long_context_checks_use_verified_utf8_sources():
                                 "ram_bytes": 100, "vram_bytes": 50}
             for language in ("cs", "en") for phase in ("cold", "warm")}
     limits = {"min_long_source_bytes": 6, "min_long_cases_per_language_phase": 1,
-              "min_exact_rate": 1, "min_fact_recall": 1, "max_exact_regression": 0, "max_fact_regression": 0,
+              "min_exact_rate": 1, "min_fact_recall": 1, "min_schema_rate": 1, "min_completion_rate": 1,
+              "max_exact_regression": 0, "max_fact_regression": 0,
               "max_p95_ms": 20, "max_ram_bytes": 200, "max_vram_bytes": 100,
               "max_p95_ttft_ms": 5, "max_p95_prefill_ms": 4, "min_e2e_tokens_per_second": 150}
     arms = {"baseline": deepcopy(rows), "candidate": deepcopy(rows)}
@@ -102,9 +103,13 @@ def test_long_context_checks_use_verified_utf8_sources():
     assert metrics["long/cs/warm"]["candidate"]["p95_ms"] == 10
     arms["candidate"][("cs", "warm")]["exact_match"] = False
     arms["candidate"][("cs", "warm")]["elapsed_ms"] = 30
+    arms["candidate"][("cs", "warm")]["complete"] = False
+    arms["candidate"][("cs", "warm")]["schema_pass"] = False
     checks, _ = _long_context_checks(cases, arms, limits)
     assert not checks["long/cs/warm/quality"]
     assert not checks["long/cs/warm/resources"]
+    assert not checks["long/cs/warm/schema"]
+    assert not checks["long/cs/warm/completion"]
     limits["min_long_source_bytes"] = 7
     assert not _long_context_checks(cases, arms, limits)[0]["long/en/cold/coverage"]
     with pytest.raises(ValueError, match="long-context limits"):
