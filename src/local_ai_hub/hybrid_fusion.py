@@ -181,8 +181,17 @@ def deduplicate_candidates(
     limit: int,
     *,
     near_dup_hamming: int = 3,
+    query: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Deduplicate ranked candidate dicts by content hash and optional SimHash distance."""
+    """Deduplicate ranked candidates; source queries retain distinct content hashes."""
+    if query is not None:
+        from .retrieval import is_source_context_query
+
+        # A tiny syntactic change can reverse a condition, alter a threshold,
+        # or change exception behavior without materially changing SimHash.
+        # Source evidence is not interchangeable just because it looks similar.
+        if is_source_context_query(query):
+            near_dup_hamming = -1
     cap = max(1, int(limit))
     seen_hashes: set[str] = set()
     seen_simhashes: list[int] = []

@@ -1301,11 +1301,11 @@ class RAGRetrievalMixin(RAGIndexMixin):
                 ),
             )
             if not managed:
-                candidates = deduplicate_candidates(candidates, max(top_k, candidate_limit), near_dup_hamming=3)
+                candidates = deduplicate_candidates(candidates, max(top_k, candidate_limit), near_dup_hamming=3, query=query)
             else:
                 candidates = candidates[:max(top_k, candidate_limit)]
         elif candidates and not managed:
-            candidates = deduplicate_candidates(candidates, max(top_k, candidate_limit), near_dup_hamming=3)
+            candidates = deduplicate_candidates(candidates, max(top_k, candidate_limit), near_dup_hamming=3, query=query)
 
         graphrag_enriched = False
         try:
