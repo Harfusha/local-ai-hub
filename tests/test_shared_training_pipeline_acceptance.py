@@ -7,7 +7,9 @@ from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.training_teacher_worker import TeacherQueueWorker
 from local_ai_hub.teacher_adjudication import adjudicate_review
 from local_ai_hub.teacher_review_queue import prepare_review, review_status, run_review
-from tools.model_training.pipeline_cli import main
+from tools.model_training import pipeline_cli
+
+main = pipeline_cli.main
 
 
 def _sample(index: int) -> dict[str, object]:
@@ -26,7 +28,15 @@ def _sample(index: int) -> dict[str, object]:
     }
 
 
-def test_synthetic_teacher_review_manifest_and_cpu_train_acceptance(tmp_path, capsys):
+def test_synthetic_teacher_review_manifest_and_cpu_train_acceptance(tmp_path, capsys, monkeypatch):
+    model_store = tmp_path / "model_store"
+    model_store.mkdir()
+    run_decision_training = pipeline_cli._run_decision_training
+
+    def train_in_temporary_store(store, state_dir, **kwargs):
+        return run_decision_training(store, state_dir, model_store_root=model_store, **kwargs)
+
+    monkeypatch.setattr(pipeline_cli, "_run_decision_training", train_in_temporary_store)
     store = ModelPipelineStore(tmp_path / "model_training" / "pipeline.sqlite3")
     records = []
     for index in range(100):
@@ -94,10 +104,10 @@ def test_synthetic_teacher_review_manifest_and_cpu_train_acceptance(tmp_path, ca
     assert output["state"] == "complete"
     assert output["qualification"] == "training_only_not_qualified"
     assert output["manifest_sha256"] == manifest["sha256"]
-    assert (tmp_path / output["artifact"]).is_file()
+    assert (model_store / output["artifact"]).is_file()
     assert (tmp_path / output["report"]).is_file()
 
-    first_artifact_sha256 = hashlib.sha256((tmp_path / output["artifact"]).read_bytes()).hexdigest()
+    first_artifact_sha256 = hashlib.sha256((model_store / output["artifact"]).read_bytes()).hexdigest()
     replay_code = main([
         "--state-dir", str(tmp_path), "train-decision",
         "--task-type", "context_budget", "--job-id", "synthetic-e2e-replay", "--seed", "17",
@@ -106,4 +116,4 @@ def test_synthetic_teacher_review_manifest_and_cpu_train_acceptance(tmp_path, ca
     replay = json.loads(capsys.readouterr().out)
     assert replay_code == 0, replay
     assert replay["manifest_sha256"] == output["manifest_sha256"]
-    assert hashlib.sha256((tmp_path / replay["artifact"]).read_bytes()).hexdigest() == first_artifact_sha256
+    assert hashlib.sha256((model_store / replay["artifact"]).read_bytes()).hexdigest() == first_artifact_sha256
