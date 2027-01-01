@@ -77,9 +77,18 @@ thresholds. Use `python -m tools.model_training.evaluate_teacher_holdout
 --help` for the local assessment command and `--qualification-policy`.
 
 Preflight recomputes the assessment against the exact approved manifest.
-A passing assessment still requires operator review and separate resource
-admission. It grants no training or activation authority. Synthetic fixtures
-remain separate. This preflight applies to shared preprocessing jobs.
+Supply also `review_path` and `review_sha256` for the operator-attested
+`teacher-training-review-v1` document. It binds the approved manifest,
+teacher, gold, policy and evaluation identities, with reviewer and timezone-
+aware review timestamp. This local attestation is not authenticated.
+Separate resource admission still applies. No activation is granted.
+
+The shared Decision service accepts the same quality fields in
+`decision_teacher_quality`, keyed by role. For Nomic, pass them in the
+`teacher_quality` job recipe through `enqueue_nomic_contrastive` with the
+approved manifest path. Shared workers recheck evidence on dispatch and
+completed-result reuse. Synthetic fixtures remain separate. Standalone
+trainers outside the shared service do not inherit this admission gate.
 
 ## Teacher queue selection
 

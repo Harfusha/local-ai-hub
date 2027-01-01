@@ -23,16 +23,16 @@ QWEN_TRAINER = "preprocessing_qwen_shared"
 GEMMA_TRAINER = "preprocessing_gemma_qat"
 
 
-def _require_teacher_quality(manifest: dict, approved: dict) -> None:
+def _require_teacher_quality(manifest: dict, approved: dict, *, task: str = "preprocessing") -> None:
     training = manifest["training"]
     if training.get("data_class") != "operator-reviewed-local":
         return
     quality = training.get("teacher_quality")
     keys = {"database_path", "gold_path", "gold_sha256", "policy_path", "policy_sha256",
-            "teacher_model", "teacher_revision", "evaluation_sha256"}
+            "teacher_model", "teacher_revision", "evaluation_sha256", "review_path", "review_sha256"}
     if not isinstance(quality, dict) or set(quality) != keys:
         raise ValueError("reviewed training requires pinned teacher quality evidence")
-    for key in ("database_path", "gold_path", "policy_path"):
+    for key in ("database_path", "gold_path", "policy_path", "review_path"):
         value = quality[key]
         if not isinstance(value, str) or not Path(value).is_absolute() or Path(value).is_symlink() or not Path(value).is_file():
             raise ValueError("teacher evidence requires absolute existing regular files")
@@ -48,8 +48,8 @@ def _require_teacher_quality(manifest: dict, approved: dict) -> None:
         raise ValueError("teacher gold identity mismatch or size limit exceeded")
     gold = json.loads(raw.decode("utf-8"))
     policy = read_pinned_json(Path(quality["policy_path"]), quality["policy_sha256"])
-    if policy.get("data_class") != "operator-reviewed-local" or policy.get("task") != "preprocessing":
-        raise ValueError("reviewed preprocessing requires matching teacher policy")
+    if policy.get("data_class") != "operator-reviewed-local" or policy.get("task") != task:
+        raise ValueError("reviewed training requires matching teacher policy")
     from .evaluate_teacher_holdout import evaluate_teacher_training_admission
 
     assessment = evaluate_teacher_training_admission(Path(quality["database_path"]), approved, gold,
@@ -59,6 +59,59 @@ def _require_teacher_quality(manifest: dict, approved: dict) -> None:
     if (assessment["status"] != "review_required" or assessment["data_class"] != "operator-reviewed-local"
             or hashlib.sha256(evaluation_bytes).hexdigest() != quality["evaluation_sha256"]):
         raise ValueError("teacher quality assessment rejected or identity changed")
+    from datetime import datetime
+
+    review = read_pinned_json(Path(quality["review_path"]), quality["review_sha256"])
+    expected = {"schema": "teacher-training-review-v1", "decision": "approved",
+                "task": task, "manifest_sha256": approved["sha256"],
+                "gold_sha256": quality["gold_sha256"], "policy_sha256": quality["policy_sha256"],
+                "evaluation_sha256": quality["evaluation_sha256"],
+                "teacher": {"model": quality["teacher_model"], "revision": quality["teacher_revision"]}}
+    if (set(review) != set(expected) | {"reviewer", "reviewed_at"}
+            or any(review.get(key) != value for key, value in expected.items())
+            or not isinstance(review["reviewer"], str) or not review["reviewer"].strip()
+            or not isinstance(review["reviewed_at"], str)):
+        raise ValueError("operator teacher review identity mismatch")
+    try:
+        reviewed_at = datetime.fromisoformat(review["reviewed_at"].replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("invalid operator teacher review timestamp") from exc
+    if reviewed_at.tzinfo is None:
+        raise ValueError("operator teacher review requires timezone")
+
+
+def _decision_teacher_preflight(job: dict, approved: dict, role: str, quality: dict | None) -> None:
+    from .orchestrator_adapters import _decision_manifest_identity
+
+    if job.get("manifest_sha256") != _decision_manifest_identity(approved, role=role):
+        raise ValueError("queued Decision manifest identity changed")
+    sources = [row["sample"].get("provenance", {}).get("source") for row in approved["examples"]]
+    if sources and all(source == "synthetic-fixture" for source in sources):
+        return
+    if not sources or any(not isinstance(source, str) or not source.strip() or
+                          source.casefold().startswith("synthetic") for source in sources):
+        raise ValueError("mixed or missing Decision provenance")
+    _require_teacher_quality({"training": {"data_class": "operator-reviewed-local",
+                                           "teacher_quality": quality}}, approved, task="decision")
+
+
+def _nomic_teacher_preflight(job: dict) -> None:
+    from .pipeline_nomic_export import validate_nomic_training_approval
+
+    recipe = job["recipe"]
+    manifest = read_pinned_json(Path(recipe["run_manifest_path"]), job["manifest_sha256"])
+    if manifest.get("data_class") == "synthetic-fixture":
+        return
+    if manifest.get("data_class") != "operator-reviewed-local":
+        raise ValueError("explicit Nomic data class required")
+    approved_path = validate_nomic_training_approval(manifest, recipe.get("approved_manifest_path"))
+    approved = json.loads(approved_path.read_text(encoding="utf-8"))
+    validate_pipeline_manifest(approved, task_type="embedding")
+    if approved["sha256"] != manifest.get("approved_pipeline_sha256"):
+        raise ValueError("queued Nomic approved manifest identity changed")
+    _require_teacher_quality({"training": {"data_class": "operator-reviewed-local",
+                                           "teacher_quality": recipe.get("teacher_quality")}},
+                             approved, task="embedding")
 
 
 def _preprocessing_inputs(manifest_path: Path, approved_path: Path, target: str) -> tuple[dict, str]:
@@ -260,6 +313,7 @@ class SharedTrainingService:
     """Explicitly composed workers. The operator owns all resource admission."""
     def __init__(self, state_path: Path, *, admit: Callable[[dict], bool],
                  decision_specs: tuple[dict, ...] = (), decision_selection_specs: tuple[dict, ...] = (),
+                 decision_teacher_quality: dict | None = None,
                  model_store: Path = MODEL_STORE,
                  nomic_device: str = "cpu"):
         if not callable(admit):
@@ -267,19 +321,40 @@ class SharedTrainingService:
         self.admit, self.model_store = admit, model_store
         self.orchestrator = TrainingOrchestrator(ModelPipelineStore(state_path))
         self.decision_outputs = {}
+        self._teacher_checks = {}
+        quality_by_role = json.loads(json.dumps(decision_teacher_quality or {}, allow_nan=False))
+
+        def guard(trainer, check):
+            original = self.orchestrator._trainers[trainer]
+
+            def checked(job):
+                check(job)
+                return original(job)
+
+            self.orchestrator._trainers[trainer] = checked
+            self._teacher_checks[trainer] = check
+
         for spec in decision_specs:
             from .orchestrator_adapters import _decision_manifest_identity
 
+            spec = {**spec, "manifest": json.loads(json.dumps(spec["manifest"], allow_nan=False))}
             register_classical_decision_trainer(self.orchestrator, **spec)
             role = spec["role"]
+            approved = spec["manifest"]
+            guard(f"decision_classical:{role}", lambda job, a=approved, r=role:
+                  _decision_teacher_preflight(job, a, r, quality_by_role.get(r)))
             self.decision_outputs[f"decision_classical:{role}"] = (
                 Path(spec["artifact_path"]).resolve(), Path(spec["report_path"]).resolve(),
                 _decision_manifest_identity(spec["manifest"], role=role), role)
         if decision_selection_specs:
             from .selected_decision_adapter import _contract, register_selected_decision
             for spec in decision_selection_specs:
+                spec = {**spec, "manifest": json.loads(json.dumps(spec["manifest"], allow_nan=False))}
                 register_selected_decision(self.orchestrator, **spec)
                 digest, recipe, _, destination, _ = _contract(**spec)
+                approved, role = spec["manifest"], spec["role"]
+                guard(recipe["trainer"], lambda job, a=approved, r=role:
+                      _decision_teacher_preflight(job, a, r, quality_by_role.get(r)))
                 self.decision_outputs[recipe["trainer"]] = (
                     destination / "decision.json", destination / "training.json", digest, spec["role"])
         def verify_nomic_result(job, receipt):
@@ -288,6 +363,7 @@ class SharedTrainingService:
         register_nomic_contrastive_trainer(self.orchestrator, device=nomic_device, model_store_root=model_store,
             verify_result=verify_nomic_result,
             gpu_admission_check=lambda: self.admit({"phase": "gpu", "trainer": "embedding_nomic_contrastive"}) is True)
+        guard("embedding_nomic_contrastive", _nomic_teacher_preflight)
         register_gemma_qat_trainer(self.orchestrator,
             admitted=lambda identity: self.admit({"phase": "gpu", "trainer": GEMMA_TRAINER, "identity": identity}) is True,
             model_store=model_store)
@@ -352,6 +428,10 @@ class SharedTrainingService:
             job = self.orchestrator.store.get_job(job_id)
             from .orchestrator_adapters import NOMIC_TRAINING_TASK
 
+            if job is not None:
+                check = self._teacher_checks.get(job["recipe"].get("trainer"))
+                if check is not None:
+                    check(job)
             if job is not None and job["recipe"].get("kind") in ("decision_classical", "decision_selected"):
                 self.verify_completed_decision(job)
             if job is not None and job["recipe"].get("trainer") == NOMIC_TRAINING_TASK:

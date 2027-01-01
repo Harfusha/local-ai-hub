@@ -70,6 +70,7 @@ def test_nomic_reused_job_checks_model_tree_after_restart(tmp_path, monkeypatch)
     dataset_sha = sha256_file(dataset)
     manifest = tmp_path / "run.json"
     manifest.write_text(json.dumps({"dataset_input": {"sha256": dataset_sha},
+                                    "data_class": "synthetic-fixture",
                                     "base_model_revision": "a" * 40}), encoding="utf-8")
     manifest_sha = sha256_file(manifest)
     run_id = hashlib.sha256((manifest_sha + dataset_sha).encode()).hexdigest()
@@ -400,7 +401,8 @@ def test_nomic_first_completion_verifies_persisted_model(tmp_path, monkeypatch, 
     dataset = tmp_path / "triplets.jsonl"
     dataset.write_text("synthetic\nsynthetic\nsynthetic\n", encoding="utf-8")
     dataset_sha = sha256_file(dataset)
-    body = {"schema": "nomic_v2_moe_training_manifest.v1", "base_model": "nomic-ai/nomic-embed-text-v2-moe",
+    body = {"schema": "nomic_v2_moe_training_manifest.v1", "data_class": "synthetic-fixture",
+            "base_model": "nomic-ai/nomic-embed-text-v2-moe",
             "base_model_revision": "a" * 40, "dataset_input": {"sha256": dataset_sha, "row_count": 3},
             "dataset_validation": {"valid": True, "disjoint_checks_passed": True,
                                    "counts": {"train": 1, "validation": 1, "holdout": 1}}}
