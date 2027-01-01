@@ -170,6 +170,40 @@ def verify_completed_nomic_job(job: dict, model_store: Path) -> None:
         raise ValueError("completed Nomic model fingerprint changed")
 
 
+def verify_completed_qwen_job(job: dict, model_store: Path) -> None:
+    """Revalidate sealed inputs and the persisted adapter before reusing a result."""
+    from .artifact_identity import artifact_sha256_map
+
+    recipe, checkpoint = job["recipe"], job["checkpoint"]
+    manifest = Path(recipe["run_manifest_path"])
+    approved = Path(recipe["approved_manifest_path"])
+    pins = validate_qwen_shared_job(manifest, approved, model_store=model_store)
+    if pins["manifest"] != job["manifest_sha256"]:
+        raise ValueError("completed Qwen manifest identity changed")
+    config = read_pinned_json(manifest, pins["manifest"])
+    output_path = Path(config["output_dir"]).absolute()
+    output = _within(output_path, model_store)
+    if output != output_path or (output / "training_run.json").is_symlink():
+        raise ValueError("linked Qwen output is not allowed")
+    receipt = checkpoint.get("training_receipt")
+    if (not isinstance(receipt, dict) or checkpoint.get("qualified") is not False
+            or checkpoint.get("activated") is not False
+            or checkpoint.get("run_manifest_sha256") != pins["manifest"]
+            or receipt.get("schema") != "local-ai-hub-finetune-run-v1"
+            or receipt.get("task_type") != "preprocessing_sft"
+            or receipt.get("run_manifest_sha256") != pins["manifest"]
+            or receipt.get("base_revision") != config.get("revision")
+            or receipt.get("train_sha256") != pins["train"]
+            or receipt.get("evaluation_sha256") != pins["evaluation"]):
+        raise ValueError("completed Qwen receipt identity changed")
+    with (output / "training_run.json").open("rb") as stream:
+        raw = stream.read(2 * 1024 * 1024 + 1)
+    if len(raw) > 2 * 1024 * 1024 or json.loads(raw) != receipt:
+        raise ValueError("persisted Qwen receipt differs")
+    if artifact_sha256_map(output) != receipt.get("adapter_sha256"):
+        raise ValueError("completed Qwen adapter differs")
+
+
 class SharedTrainingService:
     """Explicitly composed workers. The operator owns all resource admission."""
     def __init__(self, state_path: Path, *, admit: Callable[[dict], bool],
@@ -252,6 +286,8 @@ class SharedTrainingService:
                 self.verify_completed_decision(job)
             if job is not None and job["recipe"].get("trainer") == NOMIC_TRAINING_TASK:
                 verify_completed_nomic_job(job, self.model_store)
+            if job is not None and job["recipe"].get("trainer") == QWEN_TRAINER:
+                verify_completed_qwen_job(job, self.model_store)
             if job is not None and job["recipe"].get("trainer") == GEMMA_TRAINER:
                 from .gemma_qat_shared_adapter import verify_gemma_receipt
 

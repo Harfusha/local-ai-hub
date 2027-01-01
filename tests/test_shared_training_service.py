@@ -283,7 +283,17 @@ def test_shared_dispatch_pins_approved_data_and_gpu_admission(job, tmp_path, mon
         assert path == manifest and allow_model_download is False and gpu_admission_check() is True
         assert resume_from is None
         assert input_pins["manifest"] == sha256_file(manifest)
-        return {"task_type": "preprocessing_sft", "fixture": True}
+        from tools.model_training.artifact_identity import artifact_sha256_map
+
+        output = store / "output"
+        output.mkdir()
+        (output / "adapter_model.safetensors").write_bytes(b"synthetic adapter")
+        receipt = {"schema": "local-ai-hub-finetune-run-v1", "task_type": "preprocessing_sft",
+                   "run_manifest_sha256": input_pins["manifest"], "base_revision": "a" * 40,
+                   "train_sha256": input_pins["train"], "evaluation_sha256": input_pins["evaluation"],
+                   "adapter_sha256": artifact_sha256_map(output)}
+        (output / "training_run.json").write_text(json.dumps(receipt), encoding="utf-8")
+        return receipt
 
     monkeypatch.setattr("tools.model_training.train.train_from_manifest", train)
     service = SharedTrainingService(tmp_path / "jobs.sqlite", admit=admit, model_store=store)
@@ -318,3 +328,36 @@ def test_rejects_holdout_group_leak_even_when_train_files_match(job):
     with pytest.raises(ValueError, match="group leaks"):
         enqueue_shared_preprocessing(service.orchestrator, "bad", target="qwen", manifest=manifest,
                                      approved=approved, model_store=store)
+
+
+def test_qwen_reused_job_revalidates_inputs_and_adapter(job, tmp_path):
+    from tools.model_training.artifact_identity import artifact_sha256_map
+    from tools.model_training.shared_training_service import QWEN_TRAINER, validate_qwen_shared_job
+
+    store, manifest, approved, _ = job
+    pins = validate_qwen_shared_job(manifest, approved, model_store=store)
+    output = store / "output"
+    output.mkdir()
+    (output / "adapter_model.safetensors").write_bytes(b"synthetic adapter")
+    receipt = {"schema": "local-ai-hub-finetune-run-v1", "task_type": "preprocessing_sft",
+               "run_manifest_sha256": pins["manifest"], "base_revision": "a" * 40,
+               "train_sha256": pins["train"], "evaluation_sha256": pins["evaluation"],
+               "adapter_sha256": artifact_sha256_map(output)}
+    (output / "training_run.json").write_text(json.dumps(receipt), encoding="utf-8")
+    result = {"run_manifest_sha256": pins["manifest"], "training_receipt": receipt,
+              "qualified": False, "activated": False}
+    database = tmp_path / "jobs.sqlite"
+    service = SharedTrainingService(database, admit=lambda _: True, model_store=store)
+    service.orchestrator._trainers[QWEN_TRAINER] = lambda _: result
+    enqueue_shared_preprocessing(service.orchestrator, "fixture", target="qwen", manifest=manifest,
+                                 approved=approved, model_store=store)
+    assert service.run("fixture")["state"] == "complete"
+    restarted = SharedTrainingService(database, admit=lambda _: False, model_store=store)
+    assert restarted.run("fixture")["reused"] is True
+    (output / "adapter_model.safetensors").write_bytes(b"modified")
+    with pytest.raises(ValueError, match="adapter differs"):
+        restarted.run("fixture")
+    (output / "adapter_model.safetensors").write_bytes(b"synthetic adapter")
+    (output / "training_run.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="receipt differs"):
+        restarted.run("fixture")
