@@ -180,6 +180,12 @@ Repeat with the same task, limit and offset plus `--confirm-plan FINGERPRINT
 never starts a teacher or approves labels. Repeating after a partial failure
 requires a fresh preview. The teacher scheduler handles admission separately.
 
+Add `--strategy diverse` to both preview and confirmation to prefer groups
+with fewer already queued examples. The default `oldest` preserves the
+original ordering. Diversity is based on declared groups and queue counts,
+not inferred labels or a guarantee of independent training splits. Use offset
+zero after enqueueing because the eligible set has changed.
+
 ## Shared pipeline operator CLI
 
 The local operator CLI can inspect and review records in the shared pipeline store. It requires an absolute installation state directory; it does not start a teacher or infer labels. `show` reveals one exact record, so use it only for an authorized local review. Approval requires a label from that record's `allowed_options` and a reason; rejected or approved records cannot be relabeled through this CLI. Manifest export includes only approved rows and writes an immutable content-addressed file under the state directory.

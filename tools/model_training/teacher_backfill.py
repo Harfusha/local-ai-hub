@@ -39,15 +39,40 @@ def teacher_backlog_counts(store) -> dict[str, int]:
     return result
 
 
-def plan_teacher_backfill(store, *, task: str, limit: int = 16, offset: int = 0) -> dict:
+def plan_teacher_backfill(store, *, task: str, limit: int = 16, offset: int = 0,
+                          strategy: str = "oldest") -> dict:
     if type(limit) is not int or not 1 <= limit <= 128 or type(offset) is not int or not 0 <= offset <= 1_000_000:
         raise ValueError("invalid teacher backfill bounds")
+    if strategy not in ("oldest", "diverse"):
+        raise ValueError("invalid teacher backfill strategy")
     query, parameters = _eligible_query(task)
-    query += " ORDER BY e.created_at, e.record_id LIMIT ? OFFSET ?"
+    if strategy == "diverse":
+        # Prefer independent groups, accounting for work already queued in each group.
+        query = f"""
+            WITH eligible AS ({query}),
+            ranked AS (
+                SELECT eligible.*, e.group_id, e.created_at,
+                       ROW_NUMBER() OVER (PARTITION BY e.group_id ORDER BY e.created_at, e.record_id) AS position
+                FROM eligible JOIN examples e USING (record_id)
+            ),
+            prior AS (
+                SELECT e.group_id, COUNT(*) AS n FROM teacher_queue q
+                JOIN examples e ON e.record_id = q.record_id WHERE q.task = ? GROUP BY e.group_id
+            )
+            SELECT ranked.record_id, ranked.stage, ranked.updated_at FROM ranked
+            LEFT JOIN prior USING (group_id)
+            ORDER BY COALESCE(prior.n, 0) + ranked.position, ranked.created_at, ranked.record_id
+            LIMIT ? OFFSET ?
+        """
+        parameters = (*parameters, task)
+    else:
+        query += " ORDER BY e.created_at, e.record_id LIMIT ? OFFSET ?"
     with store._connect() as db:
         rows = db.execute(query, (*parameters, limit, offset)).fetchall()
     entries = [dict(row) for row in rows]
     plan = {"task": task, "limit": limit, "offset": offset, "entries": entries}
+    if strategy != "oldest":
+        plan["strategy"] = strategy
     # Bind confirmation to this store as well as the exact selected revisions.
     identity = {"database": str(store.path.resolve()), **plan}
     raw = json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
@@ -55,10 +80,11 @@ def plan_teacher_backfill(store, *, task: str, limit: int = 16, offset: int = 0)
 
 
 def enqueue_teacher_backfill(store, *, task: str, limit: int = 16, offset: int = 0,
-                             confirm_plan: str, capture_authorized: bool = False) -> dict:
+                             confirm_plan: str, capture_authorized: bool = False,
+                             strategy: str = "oldest") -> dict:
     if capture_authorized is not True:
         raise PermissionError("explicit local capture authorization required")
-    plan = plan_teacher_backfill(store, task=task, limit=limit, offset=offset)
+    plan = plan_teacher_backfill(store, task=task, limit=limit, offset=offset, strategy=strategy)
     if not isinstance(confirm_plan, str) or confirm_plan != plan["plan_sha256"]:
         raise ValueError("teacher backfill plan changed or was not confirmed")
     queued, failed = [], []

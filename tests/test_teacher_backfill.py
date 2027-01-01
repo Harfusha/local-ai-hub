@@ -20,6 +20,33 @@ def test_backlog_counts_match_eligible_unqueued_plans(tmp_path):
     assert [row["record_id"] for row in plan_teacher_backfill(store, task="embedding")["entries"]] == [second]
 
 
+def test_diverse_backfill_prefers_unqueued_independent_groups(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+
+    def record(group, index):
+        return store.record({
+            "task_types": ["embedding"], "group_id": group, "contract_version": "fixture-v1",
+            "input": {"query": f"synthetic {group} query {index}"},
+            "provenance": {"source": "synthetic-fixture"},
+        }, capture_authorized=True)["record_id"]
+
+    a = [record("group-a", i) for i in range(3)]
+    b = record("group-b", 0)
+    c = record("group-c", 0)
+    store.enqueue_teacher(a[0], "embedding", capture_authorized=True)
+    plan = plan_teacher_backfill(store, task="embedding", limit=2, strategy="diverse")
+    assert {row["record_id"] for row in plan["entries"]} == {b, c}
+    assert "synthetic group" not in json.dumps(plan)
+    with pytest.raises(ValueError, match="plan changed"):
+        enqueue_teacher_backfill(store, task="embedding", limit=2,
+                                 confirm_plan=plan["plan_sha256"], capture_authorized=True)
+    result = enqueue_teacher_backfill(store, task="embedding", limit=2, strategy="diverse",
+                                      confirm_plan=plan["plan_sha256"], capture_authorized=True)
+    assert len(result["queued_ids"]) == 2 and result["model_started"] is False
+    with pytest.raises(ValueError, match="strategy"):
+        plan_teacher_backfill(store, task="embedding", strategy="unknown")
+
+
 def _record(store, index):
     return store.record({
         "task_types": ["embedding"], "group_id": f"fixture-group-{index}", "contract_version": "fixture-v1",
@@ -54,7 +81,7 @@ def test_backfill_cli_previews_then_confirms_without_starting_teacher(tmp_path, 
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
     _record(store, 0)
     monkeypatch.setattr(pipeline_cli, "_store", lambda _: store)
-    args = ["--state-dir", str(tmp_path), "teacher-backfill", "--task", "embedding"]
+    args = ["--state-dir", str(tmp_path), "teacher-backfill", "--task", "embedding", "--strategy", "diverse"]
     assert pipeline_cli.main(args) == 0
     preview = json.loads(capsys.readouterr().out)
     assert preview["model_started"] is False

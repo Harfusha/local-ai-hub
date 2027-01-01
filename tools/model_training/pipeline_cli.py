@@ -314,6 +314,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     backfill.add_argument("--task", choices=("decision", "embedding", "preprocessing"), required=True)
     backfill.add_argument("--limit", type=int, default=16)
     backfill.add_argument("--offset", type=int, default=0)
+    backfill.add_argument("--strategy", choices=("oldest", "diverse"), default="oldest")
     backfill.add_argument("--confirm-plan")
     backfill.add_argument("--confirm-local-capture", action="store_true")
     enqueue = sub.add_parser("teacher-enqueue")
@@ -426,10 +427,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             from .teacher_backfill import enqueue_teacher_backfill, plan_teacher_backfill
 
             if args.confirm_plan is None:
-                result = plan_teacher_backfill(store, task=args.task, limit=args.limit, offset=args.offset)
+                result = plan_teacher_backfill(store, task=args.task, limit=args.limit, offset=args.offset,
+                                               strategy=args.strategy)
             else:
                 result = enqueue_teacher_backfill(store, task=args.task, limit=args.limit, offset=args.offset,
-                    confirm_plan=args.confirm_plan, capture_authorized=args.confirm_local_capture)
+                    confirm_plan=args.confirm_plan, capture_authorized=args.confirm_local_capture,
+                    strategy=args.strategy)
         elif args.command == "teacher-enqueue":
             result = store.enqueue_teacher(args.record_id, args.task, capture_authorized=True)
         elif args.command == "teacher-list":
