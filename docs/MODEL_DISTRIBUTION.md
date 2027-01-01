@@ -41,9 +41,9 @@ stay cache-only until an operator explicitly enables provisioning. Enabling the
 setting permits network access for missing configured artifacts. An existing
 cache can satisfy first use without a download.
 
-`models.allow_laya_downloads` controls the pinned Laya checkpoint separately
-when set. Managed setup verifies cached or downloaded weights and tests the CPU
-route when CPU use is enabled.
+Setup no longer provisions the neural Laya Decision checkpoint. Decision can use
+qualified classical CPU artifacts on demand. Legacy Laya checkpoint settings
+may remain in older configurations; do not use them to provision Decision weights.
 
 Hugging Face checkpoint resolution uses the configured pinned revision and
 expected file hashes. Downloaded preprocessing GGUF files are verified against
@@ -52,9 +52,9 @@ location. A checksum mismatch rejects the artifact. An already registered
 Ollama tag can be reused without re-downloading the GGUF when Ollama can read
 its model metadata. This check does not attest all the installed model bytes.
 
-The relevant runtime must also be installed: `local-nlp` for the configured
-embedding/reranker path and `laya-runtime` for Laya. The trained GGUF registration
-path requires a configured, available Ollama provider. Follow
+The relevant runtime must also be installed, such as `local-nlp` for the
+configured embedding/reranker path. The trained GGUF registration path requires
+a configured, available Ollama provider. Follow
 [installation](INSTALLATION.md) and inspect actual runtime status before treating
 a model as usable. The runtime and download settings are separate controls.
 
