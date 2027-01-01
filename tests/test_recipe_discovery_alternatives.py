@@ -140,6 +140,14 @@ def test_unreported_runtime_platform_is_actionable_but_mismatch_stays_unsupporte
     assert any(step["action"] == "verify_runtime_platform" for step in gap["optimization_plan"]["steps"])
     assert unsupported["capability_evidence_gaps"] == []
     assert unsupported["excluded"][0]["reasons"] == ["runtime_distribution_platform_mismatch"]
+    assert unsupported["next_actions"] == [
+        "inspect_local_runtime_and_model_inventory",
+        "compare_compatible_formats_of_approved_models",
+        "check_official_backend_support_for_role_and_device",
+        "estimate_peak_memory_and_rebuild_discovery_plan",
+    ]
+    assert unsupported["execution_authorized"] is False
+    assert unknown["next_actions"] == []
 
 
 def test_unreported_memory_is_actionable_but_below_minimum_stays_unsupported():

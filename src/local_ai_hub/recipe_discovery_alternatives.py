@@ -296,6 +296,12 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
               "capability_evidence_required" if capability_evidence_gaps else
               "no_suitable_alternative")
     return {"status": status,
+            "next_actions": [
+                "inspect_local_runtime_and_model_inventory",
+                "compare_compatible_formats_of_approved_models",
+                "check_official_backend_support_for_role_and_device",
+                "estimate_peak_memory_and_rebuild_discovery_plan",
+            ] if status == "no_suitable_alternative" else [],
             "alternatives": alternatives, "excluded": sorted(excluded, key=lambda row: row["candidate_id"]),
             "capability_evidence_gaps": sorted(capability_evidence_gaps, key=lambda row: row["candidate_id"]),
             "execution_authorized": False, "installation_authorized": False}
