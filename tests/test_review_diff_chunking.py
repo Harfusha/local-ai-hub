@@ -471,3 +471,104 @@ def test_truncated_review_with_valid_header_is_not_complete():
     }
     result = LocalAIServices.review_diff(services, {"root": "."})
     assert result["success"] is False
+
+
+def _typed_review_segment(*findings, **status):
+    return {"success": True, "text": json.dumps({"verdict": "fail" if findings else "pass",
+                                                 "findings": list(findings)}), **status}
+
+
+def _merge_typed_fixture(segments, delegate, max_tokens=1024, synthesis_budget=4096):
+    return _merge_review_segment_results(
+        segments, label="Review segment", task_type="review", chunked=True,
+        synthesis_context_budget=synthesis_budget, synthesis_task="Merge",
+        max_output_tokens=max_tokens, complexity="fast", delegate=delegate,
+    )
+
+
+def test_typed_review_union_preserves_exact_distinct_findings_without_synthesis():
+    first = {"title": "Incorrect value", "body": "The new value changes expected behavior.",
+             "citation": {"path": "a.py", "line": 1, "quote": "value = 0"}}
+    # Reordering JSON object keys does not make an identical finding distinct.
+    duplicate = {"citation": dict(reversed(list(first["citation"].items()))),
+                 "body": first["body"], "title": first["title"]}
+    distinct = {**first, "body": "The new zero also changes the reported count."}
+    calls = []
+    text, meta = _merge_typed_fixture(
+        [_typed_review_segment(first, duplicate), _typed_review_segment(),
+         _typed_review_segment(distinct, first)],
+        lambda payload: calls.append(payload) or _typed_review_segment(),
+        synthesis_budget=0,
+    )
+    assert json.loads(text) == {"verdict": "fail", "findings": [first, distinct]}
+    assert meta == {"enabled": True, "degraded": False, "method": "deterministic_exact_findings"}
+    assert calls == []
+
+
+def test_typed_review_union_all_pass_and_unfit_findings_preserve_raw():
+    calls = []
+    delegate = lambda payload: calls.append(payload) or _typed_review_segment()
+    text, meta = _merge_typed_fixture([_typed_review_segment(), _typed_review_segment()], delegate)
+    assert json.loads(text) == {"verdict": "pass", "findings": []}
+    assert meta["method"] == "deterministic_exact_findings"
+    findings = [{"title": f"Finding {i}", "body": "The new count changes expected behavior.",
+                 "citation": {"path": "a.py", "line": i + 1, "quote": f"value = {i}"}}
+                for i in range(33)]
+    for segments, max_tokens in (
+        ([_typed_review_segment(*findings[:32]), _typed_review_segment(findings[-1])], 1800),
+        ([_typed_review_segment(findings[0]), _typed_review_segment(findings[1])], 10),
+    ):
+        text, meta = _merge_typed_fixture(segments, delegate, max_tokens=max_tokens)
+        assert meta["degraded"] is True
+        assert all(segment["text"] in text for segment in segments)
+        assert "Review segment 2/2" in text
+    assert calls == []
+
+
+def test_typed_review_union_does_not_merge_incomplete_or_schema_invalid_segments():
+    calls = []
+    delegate = lambda payload: calls.append(payload) or _typed_review_segment()
+    finding = {"title": "Incorrect value", "body": "The new count changes expected behavior.",
+               "citation": {"path": "a.py", "line": 1, "quote": "value = 0"}}
+    valid = _typed_review_segment(finding)
+    for invalid in (
+        _typed_review_segment(partial=True), _typed_review_segment(stop_reason="length"),
+        _typed_review_segment(outcome_unknown=True), _typed_review_segment(success=False),
+        {"text": '{"verdict":"pass","findings":[]}'},
+        {"success": True, "text": '{"verdict":"pass","findings":[],"extra":true}'},
+        {"success": True, "text": '{"verdict":"fail","findings":[]}'},
+    ):
+        text, meta = _merge_typed_fixture([valid, invalid], delegate)
+        assert meta["degraded"] is True
+        assert valid["text"] in text and invalid["text"] in text
+    assert calls == []
+
+
+def test_chunked_review_diff_cannot_synthesize_away_an_exact_cited_finding():
+    changed_lines = [f"+    value_{index} = {index}\n" for index in range(500)]
+    diff_text = (
+        "diff --git a/sample.py b/sample.py\n--- a/sample.py\n+++ b/sample.py\n"
+        f"@@ -0,0 +1,{len(changed_lines)} @@\n" + "".join(changed_lines)
+    )
+    fixture = ReviewDiffChunkingTests()
+    services = fixture._services(diff_text, estimate_tokens(diff_text))
+    finding = {"title": "Incorrect initial value", "body": "The initial value changes expected behavior.",
+               "citation": {"path": "sample.py", "line": 1, "quote": "    value_0 = 0"}}
+    calls = []
+
+    def delegate(payload):
+        calls.append(payload)
+        if payload.get("operation") == "review_diff" and "+    value_0 = 0\n" in payload["context"]:
+            return _typed_review_segment(finding)
+        return _typed_review_segment()
+
+    services.delegate = delegate
+    result = LocalAIServices.review_diff(services, {"root": "."})
+    assert result["success"] is True
+    assert result["diff"]["review_chunks"] > 1
+    assert len(calls) == result["diff"]["review_chunks"]
+    assert json.loads(result["text"]) == {"verdict": "fail", "findings": [finding]}
+    assert result["review_synthesis"]["method"] == "deterministic_exact_findings"
+    assert result["review_consistency"]["usable"] is True
+    assert result["review_consistency"]["semantic_truth_verified"] is False
+    assert result["advisory_only"] is True

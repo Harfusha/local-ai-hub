@@ -179,20 +179,49 @@ def _merge_review_segment_results(
     if not chunked:
         return str(segment_results[0].get("text", "")), {"enabled": False}
 
+    # Complete typed reviews already contain the exact evidence and verdict.
+    # Do not ask another model to discard, rewrite or invent those findings.
+    if segment_results and all(
+        isinstance(item.get("text"), str) and item["text"].lstrip().startswith("{")
+        for item in segment_results
+    ):
+        from jsonschema.validators import Draft202012Validator
+
+        validator = Draft202012Validator(review_output_schema())
+        findings = []
+        seen = set()
+        for item in segment_results:
+            if (item.get("success") is not True or _review_result_pending(item)
+                    or _review_result_truncated(item) or _review_text_error(item["text"]) is not None):
+                return raw_text, {"enabled": True, "degraded": True,
+                                  "error": "Typed review segments are incomplete or inconsistent."}
+            report = json.loads(item["text"])
+            if not validator.is_valid(report):
+                return raw_text, {"enabled": True, "degraded": True,
+                                  "error": "Typed review segments do not match the requested schema."}
+            for finding in report["findings"]:
+                identity = json.dumps(finding, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                if identity not in seen:
+                    seen.add(identity)
+                    findings.append(finding)
+        combined = {"verdict": "fail" if findings else "pass", "findings": findings}
+        text = json.dumps(combined, ensure_ascii=False, separators=(",", ":"))
+        # Respect the existing combined schema and output budget. If the
+        # exact union cannot fit, preserve the complete raw segments rather
+        # than silently dropping distinct findings to claim a smaller review.
+        if not validator.is_valid(combined) or estimate_tokens(text) > min(max_output_tokens, 1800):
+            return raw_text, {"enabled": True, "degraded": True,
+                              "error": "Combined typed findings exceed the review schema or output budget."}
+        return text, {"enabled": True, "degraded": False, "method": "deterministic_exact_findings"}
+
     if estimate_tokens(raw_text) > synthesis_context_budget:
         return raw_text, {"enabled": True, "degraded": True, "error": "Segment findings exceed synthesis budget."}
-    structured = all(
-        isinstance(item.get("text"), str) and item["text"].lstrip().startswith("{")
-        and _review_text_error(item["text"]) is None for item in segment_results
-    )
     try:
         merged = delegate(
             {
                 "task_type": task_type,
-                "task": synthesis_task + ("\nReturn the requested JSON verdict and findings."
-                                           if structured else "\nBegin with a SUMMARY: line."),
+                "task": synthesis_task + "\nBegin with a SUMMARY: line.",
                 "context": raw_text,
-                **({"format": review_output_schema()} if structured else {}),
                 "complexity": complexity,
                 "max_tokens": min(max_output_tokens, 1800),
                 "priority": int(priority),
