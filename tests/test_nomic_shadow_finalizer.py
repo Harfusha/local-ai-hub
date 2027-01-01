@@ -30,6 +30,24 @@ def test_candidate_build_fingerprint_binds_chunk_policy_and_owner():
     assert fingerprint != candidate_build_fingerprint(config, {**owner, "owner_session_id": "two"})
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_profiled_build_requires_the_observed_device_and_runtime(device):
+    from tests.test_nomic_shadow_projection import _config
+
+    config = _config(device)
+    profile = config["nomic_shadow"]
+    owner = {"device": device, "runtime_fingerprint": profile["runtime_fingerprint"]}
+    fingerprint = candidate_build_fingerprint(config, owner)
+    for field, value in (("runtime_fingerprint", "1" * 64),
+                         ("device", "cpu" if device == "cuda:0" else "cuda:0")):
+        with pytest.raises(ValueError):
+            candidate_build_fingerprint(config, {**owner, field: value})
+    for key, value in (("url", "http://127.0.0.1:29999"), ("model_dir", r"C:\AI\models\other")):
+        changed = {**config, "nomic_shadow": {**profile, key: value}}
+        assert candidate_build_fingerprint(changed, owner) != fingerprint
+    assert candidate_build_fingerprint(config, owner) == fingerprint
+
+
 WORKSPACE = "workspace-final-test"
 RUNTIME = "a" * 64
 SPACE = nomic_shadow_candidate_space_id("cpu", RUNTIME)
@@ -214,6 +232,37 @@ class _Owner:
 
     def candidate_shadow_terminal_receipt(self):
         return self.terminal
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_profile_drift_does_not_publish_a_stage(tmp_path, when):
+    from tests.test_nomic_project_only_stage import _empty_standalone_store, _LazyCandidate
+    from tests.test_nomic_shadow_projection import _config
+
+    config, source, root, inventory = _empty_standalone_store(tmp_path, retained_config=_config("cpu"))
+    state = Path(config["server"]["state_dir"])
+    before = source.db_path.read_bytes()
+    made = []
+
+    def factory(projected, *, services):
+        made.append(True)
+        config["nomic_shadow"]["cpu_capabilities_sha256"] = "e" * 64
+        return _LazyCandidate(projected, source=source)
+
+    if when == "before":
+        config["nomic_shadow"]["runtime_fingerprint"] = "1" * 64
+    result = produce_nomic_shadow_final_index_set(
+        config, workspace_entries=[{"workspace": "project-only", "root": str(root),
+                                    "source_store": source, "source_receipts": inventory["receipts"]}],
+        owner=_Owner(), deadline=123.0, store_factory=factory)
+    assert result["success"] is False
+    assert "profile" in result["error"]
+    assert "index_path" not in result and "artifact_binding" not in result
+    assert bool(made) == (when == "during")
+    if when == "before":
+        assert not (state / "rag-nomic-shadow").exists()
+    assert not list(state.rglob("final-*.sqlite3*"))
+    assert source.db_path.read_bytes() == before
 
 
 def test_registered_owner_final_builder_binds_closed_session_and_returns_staging_only(tmp_path):

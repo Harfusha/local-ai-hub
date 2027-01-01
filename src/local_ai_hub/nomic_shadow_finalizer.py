@@ -17,7 +17,7 @@ from typing import Any
 from .cache import stable_hash
 from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
 from .nomic_managed_preset import NOMIC_Q5_SHA256
-from .nomic_retrieval_config import nomic_shadow_candidate_space_id
+from .nomic_retrieval_config import nomic_shadow_candidate_space_id, nomic_shadow_owner_config
 from .nomic_shadow_producer import _IDENTITY_META_KEY, _assert_db_identity, _reserve_shadow_stage
 from .rag_workspaces import _original_document_source_id
 
@@ -43,8 +43,18 @@ def candidate_build_fingerprint(config: dict[str, Any], identity: dict[str, Any]
     from .rag_storage import rag_index_fingerprint
 
     projected = _candidate_model_projection(config, identity)
-    return stable_hash({"schema": "hub-nomic-candidate-build/1",
-                        "rag_fingerprint": rag_index_fingerprint(projected), "owner": identity})
+    binding = {"schema": "hub-nomic-candidate-build/1",
+               "rag_fingerprint": rag_index_fingerprint(projected), "owner": identity}
+    # The retained RAG fingerprint deliberately ignores the private profile.
+    # Bind it only here, without changing BGE storage or the vector space.
+    if "nomic_shadow" in config:
+        profile = config["nomic_shadow"]
+        if (nomic_shadow_owner_config(config) is None
+                or profile["device"] != identity["device"]
+                or profile["runtime_fingerprint"] != identity.get("runtime_fingerprint")):
+            raise ValueError("Nomic staging profile differs from the observed owner")
+        binding.update(schema="hub-nomic-candidate-build/2", profile_sha256=stable_hash(profile))
+    return stable_hash(binding)
 
 
 def _root_digest(root: Path) -> str:
@@ -463,13 +473,13 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
             entries.append({"workspace": workspace, "root": canonical, "source_store": source_store, "rows": rows})
             all_rows.extend(rows)
         identity = _source_identity(owner_identity, all_rows)
+        build_fingerprint = candidate_build_fingerprint(config, identity)
         state_dir = Path(config["server"]["state_dir"]).absolute()
         parent = state_dir / "rag-nomic-shadow" / ("cpu" if identity["device"] == "cpu" else "cuda0") / ".staging"
         parent.mkdir(parents=True, exist_ok=True)
         stage = _reserve_shadow_stage(parent, f"final-{secrets.token_hex(16)}.sqlite3")
         projected = json.loads(json.dumps(_candidate_model_projection(config, identity),
                                           sort_keys=True, separators=(",", ":"), ensure_ascii=False))
-        build_fingerprint = candidate_build_fingerprint(config, identity)
         projected["nomic_candidate_shadow"] = {"identity": identity, "staging_db_path": str(stage),
                                                 "candidate_only": True, "production_authorized": False}
         candidate_services = services(identity) if callable(services) else services
@@ -573,6 +583,8 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                 con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
                             ("nomic_shadow_final_build_fingerprint", build_fingerprint))
                 con.commit()
+        if candidate_build_fingerprint(config, identity) != build_fingerprint:
+            raise ValueError("Nomic staging profile or chunk policy changed during build")
         return {"success": True, "candidate_only": True, "production_authorized": False,
                 "activation_allowed": False, "full_coverage_verified": False,
                 "identity": identity, "index_path": str(stage),

@@ -284,6 +284,13 @@ digest into the response. The verifier checks the file hash before reading
 the private terminal receipt and inventory inside it. The optional HTTP
 request ID carries no verification authority.
 
+A build with an explicit `[nomic_shadow]` profile binds the complete validated
+profile, including the device, runtime fingerprint, CPU capability digest
+when applicable, model directory and loopback URL. Use the original build
+configuration when verifying. A changed, disabled or omitted profile cannot
+stand in for the one used to build the stage. Rebuild any older profiled
+stage that lacks this binding before relying on its coverage.
+
 For older stages without this evidence, use `verify_staged_nomic_shadow_coverage`
 with the original private producer result as `staged_result`. If it was lost,
 the stage cannot be verified from its metadata alone. Both functions require

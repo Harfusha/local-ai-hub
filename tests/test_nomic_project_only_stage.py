@@ -224,6 +224,28 @@ def test_admin_to_closed_stage_preserves_real_owner_receipt(tmp_path, monkeypatc
     assert recorded["activation_allowed"] is False
     assert recorded["artifact_sha256"] == response["artifact_sha256"]
     assert not ({"index_path", "owner_terminal_receipt", "artifact_binding"} & recorded.keys())
+    if use_incumbent:
+        from copy import deepcopy
+
+        changes = ["runtime", "disabled", "missing", "device"]
+        if device == "cpu":
+            changes.append("capabilities")
+        for change in changes:
+            altered = deepcopy(config)
+            if change == "runtime":
+                altered["nomic_shadow"]["runtime_fingerprint"] = "0" * 64
+            elif change == "disabled":
+                altered["nomic_shadow"]["enabled"] = False
+            elif change == "missing":
+                del altered["nomic_shadow"]
+            elif change == "device":
+                altered["nomic_shadow"]["device"] = "cuda:0" if device == "cpu" else "cpu"
+            else:
+                altered["nomic_shadow"]["cpu_capabilities_sha256"] = "0" * 64
+            with pytest.raises(ValueError):
+                verify_recorded_nomic_shadow_coverage(
+                    altered, operator_summary=wire, device=device, stage_name=Path(staged[0]["index_path"]).name,
+                    workspace_roots={"project-only": str(root)}, source_snapshot={})
     assert hashlib.sha256(store.db_path.read_bytes()).hexdigest() == retained_sha
 
 
