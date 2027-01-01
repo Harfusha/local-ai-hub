@@ -1894,3 +1894,68 @@ def test_review_only_change_reuses_semantic_cache(tmp_path, monkeypatch, source_
     assert len(calls) == analyzed
     assert second_atom["semantic"] == first_atom["semantic"]
     assert second_atom["local_annotations"][0]["status"] == "reviewed"
+
+
+def test_delta_pagination_keeps_mixed_changes_stable_when_observation_order_changes():
+    from local_ai_hub.change_plan_delta import change_delta, remember_baseline
+
+    class Cache:
+        def __init__(self):
+            self.values = {}
+
+        def get(self, key):
+            return self.values.get(key)
+
+        def set(self, key, value):
+            self.values[key] = value
+
+    def group(group_id, atom_id):
+        return {
+            "group_key": f"{group_id:064x}",
+            "observed_atom_ids": [f"{atom_id:064x}"],
+            "files": [f"{group_id}.py"],
+        }
+
+    cache = Cache()
+    old_groups = [group(index, index + 100) for index in range(1, 7)]
+    old = {
+        "success": True,
+        "root": "/repo",
+        "comparison": None,
+        "inventory_scope": "git_visible_changes",
+        "git_visible_observation_complete": True,
+        "observed_change_set_id": "a" * 64,
+        "clusters": old_groups,
+    }
+    assert remember_baseline(old, cache)
+
+    current_groups = [group(1, 201), group(2, 102), group(3, 203), group(7, 207)]
+    current = {
+        **old,
+        "observed_change_set_id": "b" * 64,
+        "clusters": current_groups,
+    }
+    reordered_current = {**current, "clusters": list(reversed(current_groups))}
+
+    first = change_delta(current, cache, old["observed_change_set_id"], limit=2, offset=0)
+    reordered_first = change_delta(reordered_current, cache, old["observed_change_set_id"], limit=2, offset=0)
+    assert first["continuation_revision"] == reordered_first["continuation_revision"]
+    assert first["has_more"] is True
+
+    second = change_delta(
+        reordered_current,
+        cache,
+        old["observed_change_set_id"],
+        limit=2,
+        offset=first["next_offset"],
+        continuation_revision=first["continuation_revision"],
+    )
+    updated = [item["group_key"] for page in (first, second) for item in page["clusters"]]
+    removed = [key for page in (first, second) for key in page["removed_group_keys"]]
+
+    assert second["success"] is True
+    assert second["continuation_revision"] is None
+    assert updated == [f"{index:064x}" for index in (1, 3, 7)]
+    assert removed == [f"{index:064x}" for index in (4, 5, 6)]
+    assert len(updated) == len(set(updated))
+    assert len(removed) == len(set(removed))
