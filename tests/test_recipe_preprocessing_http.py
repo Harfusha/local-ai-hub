@@ -184,6 +184,59 @@ def test_embedding_request_is_bound_to_local_operator_and_exact_stage(monkeypatc
     assert events == ["run", "release"]
 
 
+def test_cuda_comparison_uses_exact_profile_and_device_fence(monkeypatch, tmp_path, request_data):
+    import threading
+    from local_ai_hub import hardware, http_server, model_capability_matrix, operational_mode, state_paths
+    from local_ai_hub import recipe_cuda_preprocessing_owner as cuda, recipe_preprocessing_recording as recording
+
+    candidate = next(c for c in selected_stock_recipe_candidates("preprocessing")
+                     if c["id"] == "qwen-cuda-short-q4-dflash2-n7")
+    spec = {**request_data["arms"]["baseline"]["spec"], "config": candidate["recipe"]}
+    variant = {**spec, "config": candidate["experiment_options"][0]["parameters"]}
+    arms = {"baseline": {"candidate": candidate, "spec": spec},
+            "candidate": {"candidate": candidate, "spec": variant}}
+    inputs = {k: request_data[k] for k in ("cases", "output_schema", "hardware_sha256")}
+    payload = {**request_data, "action": "evaluate_cuda_preprocessing_recipes",
+               "gpu_identity": "d" * 64, "gpu_limit_mib": 8192,
+               "comparison_id": preprocessing_comparison_identity(arms, **inputs),
+               "arms": {k: {"candidate_id": candidate["id"], "spec": v["spec"]} for k, v in arms.items()}}
+    assert endpoint.handle_cpu_preprocessing_request(handler(), {**payload, "gpu_identity": "invalid"})[
+        "operation_not_started"]
+    events = []
+    jobs = SimpleNamespace(try_begin_exclusive_resource_release=lambda: "e" * 32,
+                           register_resource_release_worker=lambda *a: True,
+                           end_resource_release=lambda t: events.append("release"),
+                           stats=lambda: {"counts": {}, "counts_truncated": False},
+                           inference_actions_active=lambda: False)
+    scheduler = SimpleNamespace(status=lambda: {"inflight": 0, "queued": 0, "pending_jobs_total": 0,
+        "switching": False, "background_gpu_lease": False, "gpu_admission_state": "available",
+        "background_cpu": {"active_leases": 0}})
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"recipe_discovery": {"models_root": str(tmp_path)}},
+                                                            async_jobs=jobs, scheduler=scheduler))
+    monkeypatch.setattr(http_server, "_ACTIVE_DELEGATES", SimpleNamespace(active_count=lambda: 0))
+    monkeypatch.setattr(http_server, "_invoke_cancellable_request",
+                        lambda registry, run, payload, **kw: run(payload, cancel_event=threading.Event()))
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(operational_mode, "load_operational_mode", lambda _: SimpleNamespace(mode="active", degraded=False))
+    monkeypatch.setattr(hardware, "detect_hardware", lambda *a, **k: {})
+    monkeypatch.setattr(model_capability_matrix, "host_fingerprint", lambda _: "a" * 64)
+    def stage(*args):
+        assert args[-2:] == (tmp_path, candidate["id"])
+        return "stage"
+    monkeypatch.setattr(endpoint, "_stage_from_request", stage)
+    def make_owner(**kw):
+        assert kw["gpu_identity"] == "d" * 64 and kw["gpu_limit_bytes"] == 8192 * 1024**2
+        assert kw["authority_current"]() and kw["scheduler"] is scheduler
+        events.append("owner")
+        return object()
+    monkeypatch.setattr(cuda, "CudaPreprocessingOwner", make_owner)
+    monkeypatch.setattr(recording, "run_recorded_preprocessing_comparison",
+                        lambda *a, **kw: {"status": "observed_unreviewed"})
+    result = endpoint.handle_cpu_preprocessing_request(handler(), payload)
+    assert result["success"] and result["activation_authorized"] is False, result
+    assert events == ["owner", "release"]
+
+
 def test_external_schema_never_reaches_scheduler(request_data):
     request_data["output_schema"]["properties"]["name"] = {"$ref": "https://example.org/schema"}
     result = endpoint.handle_cpu_preprocessing_request(handler(), request_data)

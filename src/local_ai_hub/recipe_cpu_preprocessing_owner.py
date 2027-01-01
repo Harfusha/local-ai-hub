@@ -85,6 +85,17 @@ class CpuPreprocessingOwner:
     def _profile_allowed(self, candidate: dict, spec: dict) -> bool:
         return candidate.get("source_profile_id") == "gemma-cpu-short-4k" and spec.get("role") == "preprocessing"
 
+    def _stage_allowed(self, profile: Mapping) -> bool:
+        return (profile["runtime"].get("accelerator") == "cpu"
+                and profile["route_settings"].get("gpu_layers") == 0)
+
+    def _acquire_lease(self, experiment_id: str, threads: int):
+        return NomicCpuCapacityLease.acquire(
+            self.scheduler, owner="recipe-preprocessing-" + experiment_id,
+            required_memory_bytes=self.memory_limit_mib * 1024**2, cpu_threads=threads,
+            allow_during_foreground=False,
+        )
+
     def admit(self, candidate: dict, spec: dict, experiment_id: str) -> bool:
         from .recipe_candidate_store import canonical_experiment_identity
 
@@ -104,8 +115,7 @@ class CpuPreprocessingOwner:
                     or getattr(stage, "manifest_sha256", None) != pack.manifest_sha256):
                 return False
             profile, paths, _, alias = _verify_stage(stage)
-            if (profile["runtime"].get("accelerator") != "cpu"
-                    or profile["route_settings"].get("gpu_layers") != 0):
+            if not self._stage_allowed(profile):
                 return False
             executable = Path(paths["runtime:llama-server.exe"])
             threads = spec["config"].get("threads", candidate["recipe"].get("threads"))
@@ -115,11 +125,7 @@ class CpuPreprocessingOwner:
                 candidate, spec, experiment_id, authorized_experiment_id=experiment_id,
                 stock_factory=SelectedStockLlamaServerCommandFactory(),
             )
-            lease = NomicCpuCapacityLease.acquire(
-                self.scheduler, owner="recipe-preprocessing-" + experiment_id,
-                required_memory_bytes=self.memory_limit_mib * 1024**2, cpu_threads=threads,
-                allow_during_foreground=False,
-            )
+            lease = self._acquire_lease(experiment_id, threads)
             if lease is None:
                 return False
             self._lease = lease

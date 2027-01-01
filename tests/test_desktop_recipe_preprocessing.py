@@ -18,6 +18,22 @@ def request_file(root):
             "request_path": str(path), "request_sha256": hashlib.sha256(raw).hexdigest()}
 
 
+def test_cuda_request_requires_explicit_device_and_budget(tmp_path):
+    args = request_file(tmp_path)
+    path = tmp_path / "request.json"
+    data = json.loads(path.read_text())
+    args["action"] = "evaluate_cuda_preprocessing_recipes"
+    with pytest.raises(ValueError):
+        m.prepare_request(args, root=tmp_path)
+    data.update(gpu_identity="d" * 64, gpu_limit_mib=8192)
+    raw = json.dumps(data).encode()
+    path.write_bytes(raw)
+    args["request_sha256"] = hashlib.sha256(raw).hexdigest()
+    payload = m.prepare_request(args, root=tmp_path)
+    assert payload["action"] == args["action"] and payload["gpu_limit_mib"] == 8192
+    assert payload["confirm"] is True
+
+
 def test_embedding_request_requires_its_own_fields(tmp_path):
     data = {"comparison_id": "a" * 64, "hardware_sha256": "b" * 64, "memory_limit_mib": 8192,
             "arms": {}, "dataset_json": "{}", "quality_floor": 0.9, "stage_receipt_b64": "AA==",

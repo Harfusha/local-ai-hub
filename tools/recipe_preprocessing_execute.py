@@ -22,6 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--smoke-staged", action="store_true", help="Run staged native smoke instead of comparison")
     mode.add_argument("--embedding", action="store_true", help="Compare the pinned CPU embedding recipes")
+    mode.add_argument("--cuda", action="store_true", help="Compare staged Qwen CUDA preprocessing recipes")
     parser.add_argument("--confirm", action="store_true", help="Authorize this exact local operation")
     args = parser.parse_args(argv)
     if not args.confirm:
@@ -29,7 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     from tools.desktop import HubControl
     result = dispatch_recipe_preprocessing(HubControl(args.config), {
         "action": ("smoke_staged_cpu_preprocessing" if args.smoke_staged else
-                   "evaluate_cpu_embedding_recipes" if args.embedding else "evaluate_cpu_preprocessing_recipes"),
+                   "evaluate_cpu_embedding_recipes" if args.embedding else
+                   "evaluate_cuda_preprocessing_recipes" if args.cuda else "evaluate_cpu_preprocessing_recipes"),
         "confirmed": True,
         "request_path": args.request, "request_sha256": args.sha256,
     })

@@ -118,6 +118,18 @@ The existing local desktop operator action `evaluate_nomic_holdout_candidate` ac
 
 The internal `run_recorded_nomic_cpu_recipe` bridge supports the pinned Nomic CPU baseline. It delegates to the existing held-out owner, which requires an execution budget and acquires its own capacity lease. It checks the dataset, operator attestation, exact runtime and cleanup receipts. A durable exclusive claim prevents a second run after an uncertain or completed attempt. Optimized settings and other backends require their own owner support.
 
+## Local CUDA preprocessing comparison
+
+Use `python tools/recipe_preprocessing_execute.py --cuda --request <absolute-file>
+--sha256 <digest> --confirm` for one explicitly approved comparison. The request
+must be under `C:/AI/benchmarks` and contain the same fields as the CPU
+comparison plus `gpu_identity` and integer `gpu_limit_mib` (1–32768).
+Both arms use the same staged Qwen CUDA profile. The GPU identity must match
+the scheduler's live capacity lease. The owner checks the process allocation
+with NVIDIA telemetry, using the Windows dedicated-memory counter when NVML
+reports N/A. Missing or ambiguous telemetry fails closed. Results remain
+unreviewed and cannot activate a recipe.
+
 ## Local CPU preprocessing comparison
 
 `POST /api/models/manage` accepts the operator-only action

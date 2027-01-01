@@ -63,11 +63,15 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
                 "memory_limit_mib", "arms", "cases", "output_schema", "stage_receipt_b64", "stage_receipt_sha256"}
     campaign_fields = {"campaign_id", "repetitions"}
     embedding = type(payload) is dict and payload.get("action") == "evaluate_cpu_embedding_recipes"
+    cuda = type(payload) is dict and payload.get("action") == "evaluate_cuda_preprocessing_recipes"
+    if cuda:
+        required |= {"gpu_identity", "gpu_limit_mib"}
     if embedding:
         required = (required - {"cases", "output_schema"}) | {"dataset_json", "quality_floor"}
-    allowed = (required,) if embedding else (required, required | campaign_fields)
+    allowed = (required,) if embedding or cuda else (required, required | campaign_fields)
     if (type(payload) is not dict or set(payload) not in allowed
-            or payload.get("action") not in ("evaluate_cpu_preprocessing_recipes", "evaluate_cpu_embedding_recipes")
+            or payload.get("action") not in ("evaluate_cpu_preprocessing_recipes", "evaluate_cpu_embedding_recipes",
+                                             "evaluate_cuda_preprocessing_recipes")
             or payload.get("confirm") is not True):
         return _hold("recipe_cpu_explicit_confirmation_required", 400)
     run_id = payload["run_id"]
@@ -84,6 +88,9 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
         expiry = datetime.fromisoformat(payload["valid_until"].replace("Z", "+00:00"))
         if expiry.utcoffset() != timedelta(0) or not now < expiry <= now + timedelta(minutes=15):
             return _hold("recipe_cpu_expiry_invalid", 400)
+        if cuda and (type(payload["gpu_identity"]) is not str or not _SHA.fullmatch(payload["gpu_identity"])
+                     or type(payload["gpu_limit_mib"]) is not int or not 1 <= payload["gpu_limit_mib"] <= 32768):
+            return _hold("recipe_cuda_limits_invalid", 400)
         if (type(payload["memory_limit_mib"]) is not int or not 1 <= payload["memory_limit_mib"] <= 32768
                 or (not embedding and (type(payload["cases"]) is not list or not 1 <= len(payload["cases"]) <= 8))
                 or (embedding and (type(payload["dataset_json"]) is not str or not payload["dataset_json"]))
@@ -97,6 +104,12 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
         from .selected_pack_installer import selected_stock_recipe_candidates
         role = "embedding" if embedding else "preprocessing"
         profile = "nomic-notebook-cpu-batch8-t4" if embedding else "gemma-cpu-short-4k"
+        if cuda:
+            from .recipe_cuda_preprocessing_owner import _PROFILES
+            baseline = payload["arms"].get("baseline")
+            profile = baseline.get("candidate_id") if type(baseline) is dict else None
+            if type(profile) is not str or profile not in _PROFILES:
+                return _hold("recipe_cuda_profile_invalid", 400)
         candidates = [c for c in selected_stock_recipe_candidates(role) if c["id"] == profile]
         if len(candidates) != 1:
             return _hold("recipe_cpu_catalog_unavailable")
@@ -171,8 +184,12 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
             hardware = detect_hardware("auto", include_openvino=False)
             if not payload["hardware_sha256"] or host_fingerprint(hardware) != payload["hardware_sha256"]:
                 return _hold("recipe_cpu_hardware_changed")
-            stage_args = (payload["stage_receipt_b64"], payload["stage_receipt_sha256"], Path(state), Path("C:/AI/models"))
-            stage = _stage_from_request(*stage_args, profile) if embedding else _stage_from_request(*stage_args)
+            from .recipe_discovery_alternatives import _configured_model_root
+            model_root = _configured_model_root(app.config) if cuda else Path("C:/AI/models")
+            if model_root is None:
+                return _hold("recipe_cuda_model_root_unconfigured")
+            stage_args = (payload["stage_receipt_b64"], payload["stage_receipt_sha256"], Path(state), model_root)
+            stage = _stage_from_request(*stage_args, profile) if embedding or cuda else _stage_from_request(*stage_args)
             ids = {canonical_experiment_identity(a["candidate"], a["spec"]) for a in arms.values()}
             deadline = time.monotonic() + 600
             last_mode_check = [0.0, snapshot]
@@ -194,6 +211,18 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
                     scheduler=scheduler, stages={i: stage for i in ids}, authority_current=current,
                     memory_limit_mib=payload["memory_limit_mib"], store=RecipeCandidateStore(state),
                     arms=arms, **inputs, authorized_comparison_id=comparison,
+                )
+            elif cuda:
+                from .recipe_cuda_preprocessing_owner import CudaPreprocessingOwner
+                owner = CudaPreprocessingOwner(
+                    scheduler=scheduler, stages={i: stage for i in ids}, authorized_ids=frozenset(ids),
+                    hardware_sha256=payload["hardware_sha256"], memory_limit_mib=payload["memory_limit_mib"],
+                    gpu_identity=payload["gpu_identity"], gpu_limit_bytes=payload["gpu_limit_mib"] * 1024**2,
+                    authority_current=current,
+                )
+                dispatched = True
+                result = run_recorded_preprocessing_comparison(
+                    state, owner, arms, **inputs, authorized_comparison_id=comparison,
                 )
             elif "campaign_id" in payload:
                 owner = CpuPreprocessingOwner(
