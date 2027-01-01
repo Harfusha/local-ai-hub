@@ -272,3 +272,45 @@ def test_capture_configuration_fails_closed() -> None:
         "enabled": True, "mode": "personal", "personal_roots": {"C:/secret"},
     })()
     assert helper({"training_capture": capture}, unbound_collector)["content_capture_status"] == "not_active"
+
+
+def test_training_status_projects_nomic_holdout_metrics_without_receipt_payload(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    job = {
+        "job_id": "nomic-job", "state": "complete", "revision": 1,
+        "manifest_sha256": "a" * 64,
+        "recipe": {"task_type": "embedding_nomic_contrastive"},
+        "checkpoint": {"training_receipt": {
+            "task_type": "embedding_nomic_contrastive", "run_manifest_sha256": "a" * 64,
+            "model_tree_sha256": "b" * 64,
+            "baseline_holdout": {"256": {"triplet_accuracy": 0.6, "triplet_count": 8}},
+            "candidate_holdout": {"256": {"triplet_accuracy": 0.75, "triplet_count": 8,
+                                        "private_path": "C:/private/data"}},
+        }},
+    }
+    store = SimpleNamespace(
+        list_training_jobs=lambda **_: [{"job_id": "nomic-job", "state": "complete", "revision": 1}],
+        get_job=lambda _job_id: job,
+    )
+    status = {
+        "storage_status": "available", "example_count": 0, "by_stage": {},
+        "teacher_queue_count": 0, "teacher_queue_by_status": {},
+        "training_job_count": 1, "training_jobs_by_status": {"complete": 1},
+    }
+    app = SimpleNamespace(config={}, model_pipeline=store,
+                          _model_training_pipeline_status=lambda: status)
+    monkeypatch.setattr(http_api_get.services_module, "APP", app)
+
+    handler = _CaptureHandler()
+    HttpGetMixin._handle_get_model_training_status(handler, {})
+    lifecycle = handler.sent[1]["model_lifecycle"]["embedding_nomic"]
+    assert lifecycle["benchmark_status"] == "metrics_recorded"
+    assert lifecycle["benchmark_metrics"] == {
+        "baseline_holdout": {"256": {"triplet_accuracy": 0.6, "triplet_count": 8}},
+        "candidate_holdout": {"256": {"triplet_accuracy": 0.75, "triplet_count": 8}},
+    }
+    assert lifecycle["qualification_status"] == "not_assessed"
+    assert lifecycle["hardware_compatibility_status"] == "not_assessed"
+    assert lifecycle["activation_status"] == "not_assessed"
+    assert "private" not in json.dumps(handler.sent[1])

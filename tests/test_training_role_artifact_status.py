@@ -17,16 +17,39 @@ def _job(recipe, receipt):
 def test_nomic_recorded_metrics_do_not_imply_qualification_or_activation():
     job = _job({"task_type": "embedding_nomic_contrastive"}, {
         "task_type": "embedding_nomic_contrastive", "run_manifest_sha256": SHA,
-        "model_tree_sha256": "b" * 64, "candidate_holdout": {"256": {"triplet_accuracy": 0.8, "triplet_count": 5}},
+        "model_tree_sha256": "b" * 64,
+        "baseline_holdout": {"256": {"triplet_accuracy": 0.6, "triplet_count": 5,
+                                   "mean_positive_negative_margin": -0.1}},
+        "candidate_holdout": {"256": {"triplet_accuracy": 0.8, "triplet_count": 5,
+                                    "mean_positive_negative_margin": 0.2,
+                                    "private_path": "C:/private/data"}},
         "activated": True, "private_path": "C:/private/data",
     })
     result = training_role_artifact_status(job)
     assert result["role"] == "nomic"
     assert result["artifact_status"] == "receipt_recorded"
     assert result["benchmark_status"] == "metrics_recorded"
+    assert result["benchmark_metrics"] == {
+        "baseline_holdout": {"256": {"triplet_accuracy": 0.6, "triplet_count": 5,
+                                      "mean_positive_negative_margin": -0.1}},
+        "candidate_holdout": {"256": {"triplet_accuracy": 0.8, "triplet_count": 5,
+                                       "mean_positive_negative_margin": 0.2}},
+    }
     assert result["qualification_status"] == result["activation_status"] == "not_assessed"
     assert result["hardware_compatibility_status"] == "not_assessed"
     assert "private" not in json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("accuracy,count", [(float("nan"), 5), (10 ** 1000, 5), (0.8, 10 ** 1000)])
+def test_invalid_nomic_metrics_are_not_projected(accuracy, count):
+    result = training_role_artifact_status(_job(
+        {"task_type": "embedding_nomic_contrastive"},
+        {"task_type": "embedding_nomic_contrastive", "run_manifest_sha256": SHA,
+         "model_tree_sha256": "b" * 64,
+         "candidate_holdout": {"256": {"triplet_accuracy": accuracy, "triplet_count": count}}},
+    ))
+    assert result["benchmark_status"] == "not_assessed"
+    assert result["benchmark_metrics"] is None
 
 
 @pytest.mark.parametrize("target,role", [("qwen35_4b_q4_dflash2", "qwen"),

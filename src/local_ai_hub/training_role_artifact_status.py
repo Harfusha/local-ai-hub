@@ -20,20 +20,35 @@ def _digest(value: Any) -> str | None:
     return value if isinstance(value, str) and _SHA.fullmatch(value) else None
 
 
-def _metrics_recorded(value: Any) -> bool:
-    # Nomic records metrics by dimension. Presence does not establish quality.
+def _project_triplet_metrics(value: Any) -> dict[str, dict[str, int | float]]:
+    """Expose bounded numeric Nomic holdout metrics, never receipt payloads."""
     if not isinstance(value, Mapping):
-        return False
-    for dimension, metrics in value.items():
-        if (not isinstance(dimension, str) or not re.fullmatch(r"[1-9][0-9]{0,4}", dimension)
-                or not isinstance(metrics, Mapping)):
+        return {}
+    dimensions = sorted(
+        (key for key, metrics in value.items()
+         if isinstance(key, str) and re.fullmatch(r"[1-9][0-9]{0,4}", key)
+         and isinstance(metrics, Mapping)),
+        key=int,
+    )[:16]
+    result: dict[str, dict[str, int | float]] = {}
+    for dimension in dimensions:
+        metrics = value[dimension]
+        accuracy, count = metrics.get("triplet_accuracy"), metrics.get("triplet_count")
+        accuracy_valid = (
+            type(accuracy) is int and accuracy in (0, 1)
+            or type(accuracy) is float and math.isfinite(accuracy) and 0 <= accuracy <= 1
+        )
+        if not accuracy_valid or type(count) is not int or not 1 <= count <= 1_000_000_000:
             continue
-        accuracy = metrics.get("triplet_accuracy")
-        count = metrics.get("triplet_count")
-        if (type(accuracy) in (int, float) and 0 <= accuracy <= 1
-                and math.isfinite(accuracy) and type(count) is int and count > 0):
-            return True
-    return False
+        projected: dict[str, int | float] = {
+            "triplet_accuracy": accuracy, "triplet_count": count,
+        }
+        margin = metrics.get("mean_positive_negative_margin")
+        if (type(margin) is int and -2 <= margin <= 2
+                or type(margin) is float and math.isfinite(margin) and -2 <= margin <= 2):
+            projected["mean_positive_negative_margin"] = margin
+        result[dimension] = projected
+    return result
 
 
 def training_role_artifact_status(job: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -45,7 +60,8 @@ def training_role_artifact_status(job: Mapping[str, Any] | None) -> dict[str, An
     result = {"role": None, "artifact_status": "not_assessed",
               "qualification_status": "not_assessed", "benchmark_status": "not_assessed",
               "hardware_compatibility_status": "not_assessed", "activation_status": "not_assessed",
-              "artifact_sha256": None, "qualification_id": None, "activated_revision": None}
+              "artifact_sha256": None, "qualification_id": None, "activated_revision": None,
+              "benchmark_metrics": None}
     if not isinstance(job, Mapping) or not isinstance(job.get("recipe"), Mapping):
         return result
     recipe = job["recipe"]
@@ -91,6 +107,13 @@ def training_role_artifact_status(job: Mapping[str, Any] | None) -> dict[str, An
             digest = _digest(receipt["adapter_sha256"].get("adapter_model.safetensors"))
     if digest:
         result.update(artifact_status="receipt_recorded", artifact_sha256=digest)
-        if role == "nomic" and _metrics_recorded(receipt.get("candidate_holdout")):
-            result["benchmark_status"] = "metrics_recorded"
+        if role == "nomic":
+            baseline = _project_triplet_metrics(receipt.get("baseline_holdout"))
+            candidate = _project_triplet_metrics(receipt.get("candidate_holdout"))
+            if candidate:
+                result["benchmark_status"] = "metrics_recorded"
+                result["benchmark_metrics"] = {
+                    "baseline_holdout": baseline,
+                    "candidate_holdout": candidate,
+                }
     return result
