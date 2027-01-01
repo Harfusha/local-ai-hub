@@ -23,6 +23,20 @@ invalid or late approval timestamps. It uses local event timestamps, so source
 event-time provenance still needs separate verification. Retrospective bulk
 labeling will usually fail this policy.
 
+## Readiness and Decision selection measurements
+
+`python -m tools.model_training.data_readiness --database ABS_DB --check-manifests`
+checks manifests using `forward_available_v1`. Its report distinguishes
+late labels and overlapping capture groups from missing approvals. A buildable
+manifest does not establish label quality or authorize training.
+
+`train_selected_decision` accepts an optional `max_p95_decision_path_ms`
+in its development limits JSON. Selection reports `p50_decision_path_ms` and
+`p95_decision_path_ms` for feature extraction and prediction together.
+`p95_predict_ms` remains prediction-only. These measurements exclude artifact
+loading and Hub routing. Use the runtime benchmark for end-to-end admission
+and cold-load measurements.
+
 ## Annotation group planning
 
 Run `python -m tools.model_training.annotation_plan --policy POLICY_JSON`.
