@@ -204,3 +204,63 @@ def test_named_sources_remain_scoped_when_pipeline_is_disabled(tmp_path):
     result = service.solve_repo(args)
     assert not result["success"] and result["operation_not_started"]
     assert len(service.calls) == 3
+
+
+def test_named_gaps_sharing_source_keep_products_and_unique_decision_reference(tmp_path):
+    from local_ai_hub.evidence import EvidenceStore
+    from local_ai_hub.laya_decisions import DecisionMode, DecisionRequest
+
+    (tmp_path / "handler.py").write_text("if configured_timeout == 0: return None\n")
+    runner, calls = pipeline(tmp_path)
+    runner.services.evidence_store = EvidenceStore(tmp_path / "state")
+    runner.services._available_laya_model_route_options = lambda _role: {"fast", "smart"}
+    observed = []
+
+    def evaluate(operation, *, root, baseline):
+        # The real typed parser rejects a duplicate evidence ID. Preserve
+        # strict validation rather than allowing duplicate references.
+        data = operation["decision"]
+        typed = DecisionRequest.from_mapping(
+            {key: data[key] for key in ("category", "options", "evidence_ids")},
+            decision_id="decision-fixture", mode=DecisionMode.ADVISORY,
+            repository_id="repo-fixture", task_id=None, session_id=None,
+        )
+        observed.append((typed, baseline))
+        return None  # remain advisory; do not change the selected route
+
+    runner.services.evaluate_laya_advisory = evaluate
+    args = request(tmp_path)
+    args["evidence_gaps"] = [
+        {"name": "implementation", "path": "handler.py", "start_line": 1, "end_line": 1},
+        {"name": "exception_condition", "path": "handler.py", "start_line": 1, "end_line": 1},
+    ]
+    result = runner.solve_repo(args)
+    assert result["success"] and calls
+    evidence = result["repo_context"]["evidence"]
+    assert [row["gap_name"] for row in evidence] == ["implementation", "exception_condition"]
+    assert evidence[0]["evidence_id"] == evidence[1]["evidence_id"]
+    assert [product["name"] for product in result["canonical"]["task_products"]] == [
+        "implementation", "exception_condition",
+    ]
+    assert len(observed) == 1
+    typed, baseline = observed[0]
+    assert typed.category.value == "model_route"
+    assert typed.evidence_ids == (evidence[0]["evidence_id"],)
+    assert baseline["evidence_id"] == evidence[0]["evidence_id"]
+
+
+def test_decision_evidence_reference_cap_counts_distinct_ids_in_first_seen_order():
+    from local_ai_hub.pipeline import _decision_evidence_ids
+
+    ids = [f"E{i:020x}" for i in range(70)]
+    rows = [{"evidence_id": ids[0]} for _ in range(70)]
+    rows += [{"evidence_id": item} for item in ids[1:]]
+    rows += [None, {}, {"evidence_id": 7}, {"evidence_id": ""}]
+    assert _decision_evidence_ids(rows) == ids[:64]
+    assert _decision_evidence_ids(tuple(rows)) == ids[:64]
+    assert _decision_evidence_ids(None) == []
+    assert _decision_evidence_ids([{}, {"evidence_id": "ev-C"}, {"evidence_id": "ev-c"},
+                                   {"evidence_id": "ev-C"}]) == ["ev-C", "ev-c"]
+    # Invalid nonempty IDs still reach the existing strict parser; don't
+    # silently make malformed evidence look valid during normalization.
+    assert _decision_evidence_ids([{"evidence_id": "invalid spaces"}]) == ["invalid spaces"]

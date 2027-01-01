@@ -29,6 +29,22 @@ _OUTCOME_RECOVERY_FIELDS = (
 )
 
 
+
+def _decision_evidence_ids(evidence: Any) -> list[str]:
+    """Collect ordered unique references, without altering evidence/product rows."""
+    ids: list[str] = []
+    seen: set[str] = set()
+    for item in evidence if isinstance(evidence, (list, tuple)) else ():
+        evidence_id = item.get("evidence_id") if isinstance(item, dict) else None
+        if not isinstance(evidence_id, str) or not evidence_id or evidence_id in seen:
+            continue
+        seen.add(evidence_id)
+        ids.append(evidence_id)
+        if len(ids) == 64:
+            break
+    return ids
+
+
 def _uncertain_outcome(result: Any) -> bool:
     return isinstance(result, dict) and any(result.get(key) for key in _UNCERTAIN_OUTCOME_FLAGS)
 
@@ -460,10 +476,7 @@ class LocalAgentPipeline:
         risk_score = self._risk_score(impact)
         task_id = args.get("task_id")
         deterministic_evidence = deterministic.get("evidence") if isinstance(deterministic, dict) else None
-        evidence_ids = [
-            item.get("evidence_id") for item in (deterministic_evidence if isinstance(deterministic_evidence, (list, tuple)) else ())
-            if isinstance(item, dict) and isinstance(item.get("evidence_id"), str) and item.get("evidence_id")
-        ][:64]
+        evidence_ids = _decision_evidence_ids(deterministic_evidence)
         from .laya_usage import laya_retrieval_backend_observed, record_laya_usage
         available_routes = getattr(self.services, "_available_laya_model_route_options", None)
         evaluate_laya = getattr(self.services, "evaluate_laya_advisory", None)
