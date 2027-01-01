@@ -2257,12 +2257,14 @@ def test_adaptive_laya_keeps_baseline_without_observed_selected_backend(tmp_path
     eid = store.put(root, {"path": "source.py", "text": content.strip(), "start_line": 1, "end_line": 1,
                            "file_sha256": hashlib.sha256(file.read_bytes()).hexdigest()})
     services.evidence_store = store
-    services.config["laya"] = {"enabled": True}
+    services.config["laya"] = {"enabled": False}
+    services.config["decision_ml"] = {"enabled": True}
     services.rag = SimpleNamespace()
     services.laya_advisory_available = lambda: True
     services.laya_decision_evaluator = lambda *a, **kw: {"success": True, "decision": {
         "decision_id": "laya_" + "a" * 32, "mode": "advisory", "status": "success",
-        "suggestion": "dense_rag", "category": "retrieval_strategy"}}
+        "suggestion": "dense_rag", "category": "retrieval_strategy",
+        "reason_codes": ["EVIDENCE_SUFFICIENT"]}}
     events, calls = [], []
     services.telemetry = SimpleNamespace(record_snapshot=lambda n, v: events.append((n,v)))
     def retrieve(_root, query, **kwargs):
