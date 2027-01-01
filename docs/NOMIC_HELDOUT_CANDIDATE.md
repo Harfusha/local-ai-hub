@@ -302,7 +302,14 @@ or a pending reindex, even for an otherwise empty workspace.
 the retained database that the final verifier will read. Reconcile ownership
 and missing checkouts before retrying. Keep unregistered data for review.
 Never use a subset of workspaces to certify the whole index.
-A changed roster after cleanup leaves the stage unverified.
+The comparison includes each project's registration timestamp. Removing and
+registering the same root again invalidates the earlier snapshot, even when
+the workspace ID is identical. The service rechecks registration before
+queueing, before and after the owner waits for admission, and on both sides
+of post-cleanup inventory checks. Each read uses a read-only snapshot bounded
+by one second and the remaining request time. A changed or unreadable roster
+after confirmed cleanup leaves the
+stage unverified and retains its artifact reference for inspection.
 
 The whole-index action accepts at most 300 seconds on
 CPU or CUDA. Earlier request, execution and parent deadlines still apply.

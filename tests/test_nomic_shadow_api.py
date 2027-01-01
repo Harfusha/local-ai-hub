@@ -290,8 +290,7 @@ class ShadowServiceTests(unittest.TestCase):
     class _Owner:
         device = "cpu"
 
-    def _service(self, inventory, roots=("C:/project",), route_result=None, project_rows=None,
-                 roster_after=None):
+    def _service(self, inventory, roots=("C:/project",), route_result=None, project_rows=None):
         workspace_roots = ({WORKSPACE: roots[0]} if project_rows is None and roots else
                            {row["workspace"]: row["root"] for row in (project_rows or [])})
         store = self._Store(inventory, workspace_roots)
@@ -302,14 +301,12 @@ class ShadowServiceTests(unittest.TestCase):
         service.rag = store
         rows = (project_rows if project_rows is not None else
                 [{"root": x, "workspace": WORKSPACE} for x in roots])
-        connect_count = 0
 
         def connect():
-            nonlocal connect_count
-            connect_count += 1
-            return self._Connection(rows if connect_count == 1 or roster_after is None else roster_after)
+            return self._Connection([{"registered_at": 1.0, **row} for row in rows])
 
         service.preprocessor = SimpleNamespace(_connect=connect)
+        service.preprocessor._read_connection = lambda *, deadline: service.preprocessor._connect()
 
         def run_route(owner, callback, *, wait_timeout, require_current_owner):
             self.assertIs(owner, service.embeddings)
@@ -766,12 +763,12 @@ class ShadowServiceTests(unittest.TestCase):
     def test_registered_roster_drift_during_owner_job_returns_hold(self):
         rows = [{"root": "C:/project", "workspace": WORKSPACE}]
         service = self._service({"status": "verified", "count": 0, "receipts": []},
-                                project_rows=rows,
-                                roster_after=[{"root": "C:/project", "workspace": WORKSPACE},
-                                              {"root": "C:/new", "workspace": "project-fedcba987654"}])
+                                project_rows=rows)
 
         def runner(owner, *, priority, wait_timeout_seconds, cancel_event, callback):
-            return callback(owner, deadline=time.monotonic() + 10, should_stop=lambda: False)
+            result = callback(owner, deadline=time.monotonic() + 10, should_stop=lambda: False)
+            rows.append({"root": "C:/new", "workspace": "project-fedcba987654"})
+            return result
 
         def producer(_config, **_kwargs):
             return {"success": True, "candidate_only": True, "production_authorized": False,

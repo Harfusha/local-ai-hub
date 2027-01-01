@@ -558,7 +558,7 @@ class ServiceRepositoryMixin:
                     "activation_allowed": False, "terminal": True, "retryable": False,
                     **retained_candidate_reference(result)}
 
-        def stale_candidate(code: str, result: dict[str, Any]) -> dict[str, Any]:
+        def stale_candidate(code: str, result: dict[str, Any] | None = None) -> dict[str, Any]:
             return {"success": False, "error_code": code, "candidate_only": True,
                     "production_authorized": False, "qualified": False,
                     "activation_allowed": False, "full_coverage_verified": False,
@@ -641,20 +641,42 @@ class ServiceRepositoryMixin:
                         and type(registered.get("server")) is dict
                         and registered["server"].get("state_dir") == state_dir)
 
-            con = preprocessor._connect()
-            try:
-                rows = con.execute("SELECT root,workspace FROM projects ORDER BY workspace,root", ()).fetchall()
-            finally:
-                con.close()
-            if not rows or any(type(row["root"]) is not str or not row["root"]
-                               or type(row["workspace"]) is not str or not row["workspace"] for row in rows):
+            def registration_roster() -> list[tuple[str, str, float]]:
+                # A root can be re-registered with the same workspace ID.
+                # Never hold the registry across source reads or owner work.
+                con = preprocessor._read_connection(deadline=min(route_deadline, time.monotonic() + 1.0))
+                try:
+                    rows = con.execute(
+                        "SELECT root,workspace,registered_at FROM projects ORDER BY workspace,root", (),
+                    ).fetchall()
+                finally:
+                    con.close()
+                roster = []
+                for item in rows:
+                    stamp = item["registered_at"]
+                    if type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp <= 0:
+                        raise ValueError("invalid project registration")
+                    roster.append((item["root"], item["workspace"], stamp))
+                return roster
+
+            registered_roster = registration_roster()
+            if not registered_roster or any(type(path) is not str or not path or type(ws) is not str or not ws
+                                            for path, ws, _ in registered_roster):
                 return held("nomic_shadow_workspace_root_unavailable")
-            expected = {row["workspace"] for row in rows}
-            if len(expected) != len(rows):
+            expected = {ws for _, ws, _ in registered_roster}
+            if len(expected) != len(registered_roster):
                 return held("nomic_shadow_workspace_roster_ambiguous")
             if workspace not in expected:
                 return held("nomic_shadow_workspace_root_unavailable")
-            registered_roster = [(row["root"], row["workspace"]) for row in rows]
+
+            def registry_issue() -> str | None:
+                try:
+                    current = registration_roster()
+                except (AttributeError, IndexError, KeyError, OSError, OverflowError, RuntimeError,
+                        TypeError, ValueError, sqlite3.Error):
+                    return "nomic_shadow_workspace_roster_unavailable"
+                return "nomic_shadow_workspace_roster_changed" if current != registered_roster else None
+
             from .nomic_shadow_finalizer import retained_files_match, retained_roster_issue
 
             # Compare identifiers before opening any root or reading original
@@ -668,11 +690,10 @@ class ServiceRepositoryMixin:
             workspace_entries = []
             route_before = {}
             count = 0
-            for row in rows:
+            for root, entry_workspace, _ in registered_roster:
                 if inventory_stopped():
                     return held("nomic_shadow_request_expired" if time.monotonic() >= route_deadline
                                 else "nomic_shadow_cancelled")
-                entry_workspace, root = row["workspace"], row["root"]
                 selected_rag = rag.store_for_workspace(entry_workspace) if isinstance(rag, RAGWorkspaceRouter) else rag
                 # The closed whole-index verifier compares against the
                 # retained legacy database. A routed structural store is a
@@ -696,7 +717,9 @@ class ServiceRepositoryMixin:
                 if isinstance(rag, RAGWorkspaceRouter):
                     route_before[entry_workspace] = rag.route_profile(entry_workspace)
             issue = retained_roster_issue(workspace_entries, should_stop=inventory_stopped)
-        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError, sqlite3.Error):
+            if not issue and not inventory_stopped():
+                issue = registry_issue()
+        except (AttributeError, IndexError, OSError, OverflowError, RuntimeError, TypeError, ValueError, KeyError, sqlite3.Error):
             issue = "nomic_shadow_source_inventory_unknown"
         if inventory_stopped():
             return held("nomic_shadow_request_expired" if time.monotonic() >= route_deadline
@@ -713,6 +736,14 @@ class ServiceRepositoryMixin:
         def run_candidate(shutdown: threading.Event) -> dict[str, Any]:
             if not still_registered() or build_inputs() != original_inputs:
                 return held("nomic_shadow_owner_configuration_changed")
+            if shutdown.is_set() or (cancel_event is not None and cancel_event.is_set()):
+                return held("nomic_shadow_cancelled")
+            if time.monotonic() >= route_deadline:
+                return held("nomic_shadow_request_expired")
+            if reason := registry_issue():
+                return held(reason)
+            if shutdown.is_set() or (cancel_event is not None and cancel_event.is_set()):
+                return held("nomic_shadow_cancelled")
             remaining = min(route_deadline - time.monotonic(),
                             (expiry - datetime.now(timezone.utc)).total_seconds())
             if remaining <= 0:
@@ -723,6 +754,11 @@ class ServiceRepositoryMixin:
                 or datetime.now(timezone.utc) >= expiry))
 
             def produce(admitted_owner: Any, *, deadline: float, should_stop: Any) -> dict[str, Any]:
+                if linked.is_set() or should_stop():
+                    return cancelled_after_dispatch()
+                # The owner may have waited for a lease since the last read.
+                if reason := registry_issue():
+                    return stale_candidate(reason)
                 if linked.is_set() or should_stop():
                     return cancelled_after_dispatch()
                 return produce_nomic_shadow_final_index_set(
@@ -767,15 +803,8 @@ class ServiceRepositoryMixin:
 
             if stopped := stopped_after_cleanup():
                 return stopped
-            con = preprocessor._connect()
-            try:
-                current_roster = [(row["root"], row["workspace"]) for row in con.execute(
-                    "SELECT root,workspace FROM projects ORDER BY workspace,root", (),
-                ).fetchall()]
-            finally:
-                con.close()
-            if current_roster != registered_roster:
-                return stale_candidate("nomic_shadow_workspace_roster_changed", result)
+            if reason := registry_issue():
+                return stale_candidate(reason, result)
             if isinstance(rag, RAGWorkspaceRouter) and any(
                     rag.route_profile(ws) != profile for ws, profile in route_before.items()):
                 return stale_candidate("nomic_shadow_workspace_route_changed", result)
@@ -805,6 +834,10 @@ class ServiceRepositoryMixin:
                 return stopped
             if issue:
                 return stale_candidate(issue, result)
+            if reason := registry_issue():
+                return stale_candidate(reason, result)
+            if stopped := stopped_after_cleanup():
+                return stopped
             if (result.get("standalone_inventory_verified") is not True
                     or type(result.get("workspace_count")) is not int
                     or result["workspace_count"] != len(workspace_entries)
