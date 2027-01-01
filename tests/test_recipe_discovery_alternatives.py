@@ -81,6 +81,31 @@ def test_unmatched_custom_catalog_guidance_reaches_cli_and_api(tmp_path):
     ]
 
 
+def test_nearest_qualified_recipes_are_separate_from_unqualified_candidates(tmp_path):
+    import json
+    from tools.recipe_discovery import _read_input
+    from local_ai_hub.http_routes_post import build_recipe_discovery_response
+
+    base = {"model_id": "approved", "backend_id": "llama_cpp:cpu", "roles": ["fast_code"],
+            "requires": ["avx2"], "recipe": {"threads": 4}, "min_resources": {"ram_gib": 8}}
+    payload = {"role": "fast_code", "hardware": {"capabilities": {"avx2": False},
+               "available_resources": {"ram_gib": 4}}, "candidates": [
+        {**base, "id": "qualified", "qualification_status": "qualified"},
+        {**base, "id": "draft", "qualification_status": "candidate"},
+        {**base, "id": "other-role", "qualification_status": "qualified", "roles": ["embedding"]},
+    ]}
+    source = tmp_path / "request.json"
+    source.write_text(json.dumps(payload), encoding="utf-8")
+    cli = _read_input(str(source))["fallback_guidance"]
+    api = build_recipe_discovery_response(payload, config={})["fallback_guidance"]
+    assert cli == api
+    nearest = cli["nearest_qualified_recipes"]
+    assert [row["candidate_id"] for row in nearest] == ["qualified"]
+    assert "unsupported_capability:avx2" in nearest[0]["differences"]
+    assert "resource_below_minimum:ram_gib" in nearest[0]["differences"]
+    assert nearest[0]["compatible_on_this_host"] is False
+
+
 def test_unmatched_guidance_handles_malformed_candidates_without_inventing_evidence():
     from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 

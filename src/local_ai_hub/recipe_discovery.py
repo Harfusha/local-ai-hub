@@ -995,8 +995,21 @@ def _unmatched_guidance(hardware, candidates, rejected, benchmark):
             ],
         })
     rows.sort(key=lambda row: (len(row["rejection_reasons"]), len(row["resource_gaps"]), row["candidate_id"]))
+    qualified_ids = {candidate["id"] for candidate in candidates
+                     if _text(candidate.get("id")) and candidate.get("qualification_status") in _QUALIFIED}
+    nearest = [
+        {"candidate_id": row["candidate_id"], "model_id": row["model_id"],
+         "backend_id": row["backend_id"], "recipe": row["recipe"],
+         "differences": row["rejection_reasons"], "resource_gaps": row["resource_gaps"],
+         "runtime_fingerprint": row["runtime_fingerprint"],
+         "qualification_evidence": "candidate_declared", "compatible_on_this_host": False}
+        for row in rows if row["candidate_id"] in qualified_ids
+        and "role_not_supported" not in row["rejection_reasons"]
+        and not any(reason.startswith("malformed_") for reason in row["rejection_reasons"])
+    ]
     return {
         "status": "no_qualified_match", "hardware_snapshot": dict(hardware),
+        "nearest_qualified_recipes": nearest,
         "capability_status": statuses, "available_resources": resources, "candidates": rows,
         "next_steps": [
             {"action": "verify_capability_and_runtime_evidence",
