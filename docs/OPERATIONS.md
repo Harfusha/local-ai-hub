@@ -48,6 +48,11 @@ full scan commits file references and the transition to hashing together.
 Incremental watcher batches check the same registration before updating
 file references and again before publishing progress. If ownership changes,
 the old worker leaves the next full scan to the current registration.
+The scheduler checks registration and completed inventory again inside
+the claim transaction, before interpreting a damaged checkpoint or
+advancing a disabled phase. A stale selection cannot pause the replacement
+project. A queued watcher request still allows the current publication
+to finish.
 Saved inventory pages from an older registration or from a version that
 tracked only the policy are collected again. After a process restart,
 matching pages still require a fresh verification pass before publication.

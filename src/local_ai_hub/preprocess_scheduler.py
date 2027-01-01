@@ -1378,13 +1378,20 @@ class PreprocessSchedulerMixin(PreprocessState):
             except Exception as cleanup_exc:
                 services_module.logger.debug("Filesystem watcher stop failed (%s)", type(cleanup_exc).__name__)
 
-    def _claim_project_step(self, root: str, phase: str) -> bool:
+    def _claim_project_step(self, root: str, phase: str,
+                            snapshot: dict[str, Any] | None = None) -> bool:
         from . import preprocess as services_module
+        from .preprocess_phases import _SNAPSHOT_GUARD, _snapshot_args
         from .preprocess_status import _retry_timestamp
 
+        where = _SNAPSHOT_GUARD if snapshot is not None else "root=? AND phase=?"
+        if snapshot is not None and (snapshot["root"] != root or snapshot["phase"] != phase):
+            return False
+        args = _snapshot_args(snapshot) if snapshot is not None else (root, phase)
+
         def claim(con: sqlite3.Connection) -> int:
-            row = con.execute("SELECT stats_json,retry_after FROM projects WHERE root=? AND paused=0 AND phase=?",
-                              (root, phase)).fetchone()
+            row = con.execute(f"SELECT stats_json,retry_after FROM projects WHERE paused=0 AND {where}",
+                              args).fetchone()
             if row is None:
                 return 0
             retry_at = _retry_timestamp(row[1])
@@ -1419,11 +1426,23 @@ class PreprocessSchedulerMixin(PreprocessState):
         phase = row.get("phase")
         if type(phase) is not str or not phase or phase not in self.PHASES:
             raise ValueError(f"unsupported preprocessing phase: {phase}")
+        from .preprocess_phases import _SNAPSHOT_GUARD, _snapshot_args
+        root = str(row["root"])
+        # A newer request may coexist with a publishing step, but a new
+        # registration or completed inventory must select its own work.
+        selected = _snapshot_args(row) if row.get("registered_at") is not None else None
+        where = _SNAPSHOT_GUARD if selected is not None else "root=? AND phase=?"
+
+        def checkpoint(**values: Any) -> bool:
+            if selected is None:
+                self._set_project(root, **values)
+                return True
+            return self._set_project(root, _expected_snapshot=row, **values)
+
         if not self._background_work_allowed():
             if str(row.get("status")) == "running":
-                self._set_project(str(row["root"]), status="queued")
+                checkpoint(status="queued")
             return False
-        root = str(row["root"])
         # Re-read request generations at the step boundary. A watcher overflow
         # may arrive after the scheduler selected this row, including while its
         # current phase was finishing; redirect the next phase to one full scan.
@@ -1431,8 +1450,8 @@ class PreprocessSchedulerMixin(PreprocessState):
             request = con.execute(
                 "SELECT paused,inventory_request_generation,inventory_completed_generation,"
                 "inventory_content_recheck_generation,stats_json "
-                "FROM projects WHERE root=? AND phase=? AND (status IN ('queued','running') "
-                "OR (status='complete' AND phase='complete'))", (root, phase),
+                f"FROM projects WHERE {where} AND (status IN ('queued','running') "
+                "OR (status='complete' AND phase='complete'))", selected or (root, phase),
             ).fetchone()
         # A pause can arrive after the scheduler selected the project but before
         # this step starts. Only an already-running step may finish its checkpoint.
@@ -1443,8 +1462,7 @@ class PreprocessSchedulerMixin(PreprocessState):
         # Publish the scanned snapshot through RAG before consuming a newer request.
         publishing = completed_generation > 0 and phase in {"hash", "code_index", "deterministic", "lexical", "rag"}
         if request_generation > completed_generation and phase != "inventory" and not publishing:
-            self._set_project(root, phase="inventory", status="queued", next_check_at=0)
-            return True
+            return checkpoint(phase="inventory", status="queued", next_check_at=0)
         recheck_saved = int(request["inventory_content_recheck_generation"] or 0) > completed_generation
 
         def handle_dirty_paths() -> str:
@@ -1460,8 +1478,7 @@ class PreprocessSchedulerMixin(PreprocessState):
                         return "defer"
                     recheck_saved = True
                 return "continue"
-            self._set_project(root, phase="inventory", status="queued", next_check_at=0)
-            return "redirect"
+            return "redirect" if checkpoint(phase="inventory", status="queued", next_check_at=0) else "defer"
 
         dirty_action = handle_dirty_paths()
         if dirty_action != "continue":
@@ -1471,11 +1488,11 @@ class PreprocessSchedulerMixin(PreprocessState):
         # A slot hint can be stale if a checkout became metadata-only.
         from .preprocess_status import _metadata_only_worktree_alias
         if _metadata_only_worktree_alias(root) is True:
-            self._set_project(root, status="waiting", retry_after=services_module.time.time() + 1)
+            checkpoint(status="waiting", retry_after=services_module.time.time() + 1)
             return False
         if self._yield():
             if str(row.get("status")) == "running":
-                self._set_project(str(row["root"]), status="queued")
+                checkpoint(status="queued")
             return False
         if phase == "rag" and getattr(getattr(self, "_cpu_index_step", None), "owner", None):
             # A stale CPU selection must never fall through to embedding work.
@@ -1483,7 +1500,9 @@ class PreprocessSchedulerMixin(PreprocessState):
             return bool(redirect_pending_rag_hash(self, row))
         # Claim the phase atomically with respect to pause and phase changes.
         # A pause after this point may let this one step reach its checkpoint.
-        if not self._claim_project_step(root, phase):
+        claimed = (self._claim_project_step(root, phase, row) if selected is not None
+                   else self._claim_project_step(root, phase))
+        if not claimed:
             return False
         # An event racing the claim follows the same publication/recheck rule.
         dirty_action = handle_dirty_paths()
@@ -1495,10 +1514,10 @@ class PreprocessSchedulerMixin(PreprocessState):
             from .preprocess_code_index import code_index_progress_stats
             if code_index_progress_stats(request).get("inventory_size_gap"):
                 retry_at = services_module.time.time() + 300.0
-                self._set_project(root, phase="inventory", status="waiting",
-                                  last_error="inventory_incomplete:oversized_file",
-                                  retry_after=retry_at, next_check_at=retry_at,
-                                  _expected_inventory_generation=completed_generation)
+                checkpoint(phase="inventory", status="waiting",
+                           last_error="inventory_incomplete:oversized_file",
+                           retry_after=retry_at, next_check_at=retry_at,
+                           _expected_inventory_generation=completed_generation)
                 return False
         optional_phase = {
             "code_index": ("call_graph", "deterministic"),
@@ -1512,8 +1531,7 @@ class PreprocessSchedulerMixin(PreprocessState):
                     prune_result = self.code_index.prune(root, [])
                     if not isinstance(prune_result, dict) or prune_result.get("success") is not True:
                         raise RuntimeError("code index cleanup failed")
-                self._set_project(root, phase=next_phase)
-                return True
+                return checkpoint(phase=next_phase)
         if phase == "inventory":
             return self._step_inventory(row)
         if phase == "hash":
