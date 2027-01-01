@@ -23,6 +23,16 @@ def _mark_stale_activity(snapshot: dict[str, Any]) -> None:
     from .agent_diagnostics import mark_stale_gpu_admission
 
     mark_stale_gpu_admission(snapshot)
+    snapshot_incomplete = (
+        snapshot.get("snapshot_stale")
+        or snapshot.get("success") is False
+        or snapshot.get("complete") is False
+        or snapshot.get("status_read_complete") is False
+        or snapshot.get("status_available") is False
+        or snapshot.get("incomplete") is True
+        or snapshot.get("degraded") is True
+        or snapshot.get("outcome_unknown") is True
+    )
     dependencies = snapshot.get("dependency_status", {})
     for field, probe in (("preprocessing", "preprocessing.status"), ("observability", "telemetry.summary"), ("token_saving", "telemetry.summary"),
                          ("scheduler", "scheduler"),
@@ -31,10 +41,67 @@ def _mark_stale_activity(snapshot: dict[str, Any]) -> None:
         if not isinstance(source, dict) or not source:
             continue
         diagnostic = dependencies.get(probe, {})
-        if (snapshot.get("snapshot_stale") or diagnostic.get("degraded") or diagnostic.get("stale")
+        if (snapshot_incomplete or diagnostic.get("degraded") or diagnostic.get("stale")
                 or source.get("degraded") or source.get("success") is False):
             # Cached responses may share nested dictionaries with the live probes.
             snapshot[field] = {**source, "stale": True}
+
+    preprocessing = snapshot.get("preprocessing")
+    full_probe = dependencies.get("preprocessing", {})
+    if isinstance(preprocessing, dict) and preprocessing and (
+            preprocessing.get("stale") is True or snapshot.get("hub_online") is False
+            or full_probe.get("degraded") is True or full_probe.get("stale") is True):
+        # Keep last-known progress and counters; current admission is unknown.
+        snapshot["preprocessing"] = {**preprocessing, "stale": True, **{
+            field: None for field in ("scheduler_background_allowed", "cpu_background_allowed")
+            if field in preprocessing
+        }}
+
+    background = snapshot.get("background_gpu")
+    if isinstance(background, dict) and background and (
+            background.get("stale") is True or snapshot.get("hub_online") is False):
+        # The configured model/route preferences and historical diagnostics
+        # remain useful, but old readiness is not current worker residency.
+        def stale_route(value: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+            return {**value, "stale": True, "status_available": False,
+                    **{field: None for field in fields if field in value}}
+
+        result = stale_route(background, ("ready", "server_online", "lease", "lease_mode", "active"))
+        if "models" in result:
+            result.update(models=[], models_available=False)
+        for field, live_fields in (
+                ("preprocessing_accelerator", ("qualified", "device")),
+                ("cpu_fallback", ("route_available", "server_online", "capacity_reserved"))):
+            value = result.get(field)
+            if isinstance(value, dict):
+                result[field] = stale_route(value, live_fields)
+        snapshot["background_gpu"] = result
+
+    embeddings = snapshot.get("embeddings")
+    diagnostic = dependencies.get("embeddings", {})
+    if isinstance(embeddings, dict) and embeddings and (
+            snapshot_incomplete or snapshot.get("hub_online") is False
+            or diagnostic.get("degraded") is True or diagnostic.get("stale") is True
+            or embeddings.get("stale") is True or embeddings.get("degraded") is True):
+        # Keep last-known configuration/counters, but a stale observation
+        # cannot establish the currently resident model or active route.
+        def stale_embedding(value: dict[str, Any]) -> dict[str, Any]:
+            return {**value, "stale": True, "status_available": False,
+                    "loaded": None, "active_backend": None, "active_device": None}
+
+        result = stale_embedding(embeddings)
+        for field in ("managed_embedding_route", "active_embedding_route"):
+            if field in result:
+                result[field] = None
+        structural = result.get("structural_e5")
+        if isinstance(structural, dict):
+            result["structural_e5"] = {**stale_embedding(structural), "selected": None}
+        snapshot["embeddings"] = result
+
+
+def _observed_preprocessing_permission(value: Any, field: str) -> bool | None:
+    observed = value.get(field) if isinstance(value, dict) else None
+    return observed if type(observed) is bool else None
 
 
 def _preprocessing_live_counters(value: Any) -> dict[str, Any] | None:
@@ -694,8 +761,8 @@ class AppStatusMixin:
                     "projects": projects,
                     "paused": bool(prep_status.get("paused", False)) if isinstance(prep_status, dict) else False,
                     "global_diagnostic": str(prep_status.get("global_diagnostic", "")) if isinstance(prep_status, dict) else "",
-                    "scheduler_background_allowed": prep_status.get("scheduler_background_allowed", True) if isinstance(prep_status, dict) else True,
-                    "cpu_background_allowed": prep_status.get("cpu_background_allowed") if isinstance(prep_status, dict) else None,
+                    "scheduler_background_allowed": _observed_preprocessing_permission(prep_status, "scheduler_background_allowed"),
+                    "cpu_background_allowed": _observed_preprocessing_permission(prep_status, "cpu_background_allowed"),
                     "query_hit_rate": observability.get("preprocessed_query_hit_rate"),
                 },
                 "runtime_stats": runtime_stats,
