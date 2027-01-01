@@ -475,7 +475,14 @@ def stage_model_release_bundle_members(
     _check(isinstance(source_locations, Mapping) and set(source_locations) == expected_names,
            "bundle_source_roster_invalid")
     import_file = getattr(artifact_store, "import_file", None)
-    _check(callable(import_file), "bundle_artifact_store_invalid")
+    preflight_capacity = getattr(artifact_store, "preflight_capacity", None)
+    _check(callable(import_file) and callable(preflight_capacity), "bundle_artifact_store_invalid")
+    try:
+        preflight_capacity([
+            (member.filename, member.sha256, member.size_bytes) for member in bundle.members
+        ])
+    except (OSError, RuntimeError, TypeError, ValueError):
+        raise BundleError("bundle_member_stage_preflight_failed") from None
     staged = []
     try:
         for member in bundle.members:

@@ -196,6 +196,28 @@ class BundleTests(unittest.TestCase):
             self.assertFalse(receipt["qualification_verified"])
             self.assertFalse(receipt["activation_allowed"])
 
+    def test_bundle_stage_capacity_is_preflighted_before_import(self):
+        import tempfile
+
+        import local_ai_hub.managed_artifact_store as store_module
+        from local_ai_hub.managed_artifact_store import ManagedArtifactStore
+
+        data, digest = raw(self.doc)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / FILENAME
+            source.write_bytes(RAW_MODEL)
+            store = ManagedArtifactStore(root / "cas")
+            with patch.object(store_module.shutil, "disk_usage", return_value=SimpleNamespace(free=0)):
+                with self.assertRaisesRegex(bundle.BundleError, "bundle_member_stage_preflight_failed"):
+                    bundle.stage_model_release_bundle_members(
+                        data, expected_sha256=digest, source_locations={FILENAME: str(source)},
+                        artifact_store=store,
+                    )
+            self.assertIsNone(store.find_verified_artifact(
+                FILENAME, expected_sha256=DIGEST, size_bytes=len(RAW_MODEL),
+            ))
+
     def test_owner_pinned_manifest_and_hardware_selection(self):
         result = self.load()
         preset, wanted = bundle.select_bundle_members(result, preset_id="cpu-reference",
