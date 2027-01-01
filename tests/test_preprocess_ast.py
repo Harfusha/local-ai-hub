@@ -363,3 +363,49 @@ def test_literal_return_site_deserialization_rejects_malformed_or_wrong_owner():
     wrong = {**valid, "kind": "class"}
     with pytest.raises(ValueError):
         AstSymbolChunk.from_dict(wrong)
+
+
+def test_decorator_only_change_invalidates_function_chunk_reuse():
+    old = extract_ast_symbol_chunks(
+        "decorated.py", "@lru_cache(maxsize=32)\ndef compute(value): return value\n"
+    )
+    new = extract_ast_symbol_chunks(
+        "decorated.py", "@lru_cache(maxsize=64)\ndef compute(value): return value\n"
+    )
+
+    result = diff_ast_symbols(old, new)
+
+    assert not result.unchanged
+    assert len(result.modified) == 1
+    assert result.modified[0][0].name == result.modified[0][1].name == "compute"
+    assert result.modified[0][0].body_sha256 != result.modified[0][1].body_sha256
+
+
+def test_getter_only_edit_is_not_hidden_by_unchanged_setter_with_same_name():
+    old_source = """class Item:
+    @property
+    def value(self): return self._value
+    @value.setter
+    def value(self, new_value): self._value = new_value
+"""
+    new_source = """class Item:
+    @property
+    def value(self): return self.value_source
+    @value.setter
+    def value(self, new_value): self._value = new_value
+"""
+
+    old = extract_ast_symbol_chunks("item.py", old_source)
+    new = extract_ast_symbol_chunks("item.py", new_source)
+    result = diff_ast_symbols(old, new)
+
+    getters = [pair for pair in result.modified if pair[0].name == "Item.value"]
+    assert len(getters) == 1
+    old_getter, new_getter = getters[0]
+    assert old_getter.name == new_getter.name == "Item.value"
+    assert old_getter.start_line == new_getter.start_line == 2
+    assert old_getter.body_sha256 != new_getter.body_sha256
+    assert any(chunk.name == "Item.value" and chunk.start_line == 4
+               for chunk in result.unchanged)
+    assert not result.added
+    assert not result.deleted
