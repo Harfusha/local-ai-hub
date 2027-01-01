@@ -115,7 +115,6 @@ def test_recipe_candidates_mcp_plan_preserves_unmatched_runtime_guidance(monkeyp
     monkeypatch.setattr(mcp_server, "operation_enabled", lambda _features, _tool: True)
     monkeypatch.setattr(mcp_server, "validate_operation_arguments", lambda _tool, _action, _args: None)
     monkeypatch.setattr(mcp_server, "CFG", {"server": {"state_dir": str(tmp_path)}})
-    monkeypatch.setattr(mcp_server, "_compact", lambda result, _projection: result)
     request = {
         "role": "fast_code",
         "hardware": {
