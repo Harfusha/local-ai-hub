@@ -231,6 +231,8 @@ def _training_capture_configuration(config: object, collector: object | None = N
         return None
     enabled, mode = capture.get("enabled"), capture.get("mode")
     roots, code_roots = capture.get("personal_roots"), capture.get("personal_code_roots")
+    teacher = capture.get("teacher")
+    teacher_enabled = isinstance(teacher, dict) and teacher.get("enabled") is True
     if (type(enabled) is not bool or mode not in ("metadata", "personal")
             or not isinstance(roots, (list, tuple)) or not isinstance(code_roots, (list, tuple))
             or not all(isinstance(item, str) and item.strip() for item in (*roots, *code_roots))):
@@ -249,6 +251,7 @@ def _training_capture_configuration(config: object, collector: object | None = N
     return {
         "enabled": enabled,
         "mode": mode,
+        "teacher_enabled": teacher_enabled,
         "configured_root_count": len(roots),
         "configured_code_root_count": len(code_roots),
         "effective_personal_root_count": effective_count,

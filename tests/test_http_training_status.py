@@ -236,7 +236,7 @@ def test_capture_configuration_is_sanitized_and_not_a_collection_claim(monkeypat
     assert handler.sent is not None
     body = handler.sent[1]
     assert body["capture_configuration"] == {
-        "enabled": True, "mode": "personal", "configured_root_count": 1,
+        "enabled": True, "mode": "personal", "teacher_enabled": False, "configured_root_count": 1,
         "configured_code_root_count": 1, "effective_personal_root_count": None,
         "content_capture_configured": True, "content_capture_status": "not_assessed",
     }
@@ -251,6 +251,9 @@ def test_capture_configuration_fails_closed() -> None:
     capture = {"enabled": False, "mode": "personal", "personal_roots": ["private"],
                "personal_code_roots": []}
     assert helper({"training_capture": capture})["content_capture_configured"] is False
+    assert helper({"training_capture": capture})["teacher_enabled"] is False
+    capture["teacher"] = {"enabled": True}
+    assert helper({"training_capture": capture})["teacher_enabled"] is True
     capture.update(enabled=True, personal_roots=["private"])
     assert helper({"training_capture": capture})["content_capture_configured"] is False
     capture["personal_code_roots"] = ["private/src"]
