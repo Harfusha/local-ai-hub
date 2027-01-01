@@ -213,6 +213,37 @@ def test_split_dataset_keeps_projects_and_duplicate_sources_together(tmp_path: P
     assert all(len(row["messages"]) == 2 and "expected" in row for row in eval_rows)
 
 
+def test_split_dataset_keeps_transitive_source_hash_components_together_deterministically(tmp_path: Path) -> None:
+    from tools.model_training.dataset import split_dataset
+
+    source = tmp_path / "all.jsonl"
+    train = tmp_path / "train.jsonl"
+    evaluation = tmp_path / "eval.jsonl"
+    rows = [
+        _row("a-1", "repo-a", source_hash="a" * 64),
+        _row("b-1", "repo-b", source_hash="a" * 64),
+        _row("b-2", "repo-b", source_hash="b" * 64),
+        _row("c-1", "repo-c", source_hash="b" * 64),
+        _row("d-1", "repo-d", source_hash="d" * 64),
+        _row("e-1", "repo-e", source_hash="e" * 64),
+    ]
+    _write_jsonl(source, rows)
+
+    summary = split_dataset(source, train, evaluation, evaluation_fraction=0.34, seed=29)
+    first_train = train.read_bytes()
+    first_evaluation = evaluation.read_bytes()
+    split_dataset(source, train, evaluation, evaluation_fraction=0.34, seed=29)
+
+    assert train.read_bytes() == first_train
+    assert evaluation.read_bytes() == first_evaluation
+    assert summary["group_overlap"] == []
+    train_rows = [json.loads(line) for line in first_train.splitlines()]
+    eval_rows = [json.loads(line) for line in first_evaluation.splitlines()]
+    location = {row["id"]: "train" for row in train_rows}
+    location.update({row["id"]: "evaluation" for row in eval_rows})
+    assert location["a-1"] == location["b-1"] == location["b-2"] == location["c-1"]
+
+
 def test_split_dataset_keeps_full_multiturn_context_and_final_answer(tmp_path: Path) -> None:
     from tools.model_training.dataset import split_dataset
 
