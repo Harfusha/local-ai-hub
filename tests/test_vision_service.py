@@ -224,6 +224,31 @@ def test_prepare_vision_inputs_artifact_store_failure_is_retryable() -> None:
     }
 
 
+def test_reference_and_detail_survive_native_vision_message_conversion() -> None:
+    from local_ai_hub.llama_cpp import LlamaCppRouter
+
+    original = base64.b64encode(_png(80, 60)).decode("ascii")
+    detail = base64.b64encode(_png(24, 18)).decode("ascii")
+    prepared = prepare_vision_inputs(
+        args={"image": original, "comparison_image": detail},
+        image_path=original,
+        prompt="Read the reference and its detail.",
+        artifacts=MagicMock(),
+    )
+    assert isinstance(prepared, VisionInputs)
+    assert prepared.images == [original, detail]
+    plan = build_vision_request(
+        model="qwen3.5:9b-nvfp4-vision", images=prepared.images,
+        prompt="Read the reference and its detail.", bundle_context="", model_context=None,
+        max_tokens=512, schema={"type": "object"}, ollama_enabled=True,
+        image_size=prepared.image_size,
+    )
+    assert plan.error is None and plan.payload is not None
+    messages = LlamaCppRouter._messages("/api/generate", plan.payload)
+    parts = messages[-1]["content"]
+    assert [part["image_url"]["url"].split(",", 1)[1] for part in parts if part["type"] == "image_url"] == [original, detail]
+
+
 def test_prepare_vision_inputs_normalizes_data_url_and_reads_dimensions() -> None:
     encoded = base64.b64encode(_png()).decode("ascii")
     data_url = f"data:image/png;base64,{encoded}"
