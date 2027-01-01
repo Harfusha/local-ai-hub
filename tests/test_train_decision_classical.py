@@ -308,7 +308,7 @@ def test_manifest_digest_and_atomic_no_overwrite_output(tmp_path):
     digest = write_artifact(path, artifact)
     assert digest == hashlib.sha256(json.dumps(
         artifact, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
-    ).encode() + b"\n").hexdigest()
+    ).encode()).hexdigest()
     with pytest.raises(FileExistsError):
         write_artifact(path, artifact)
 
@@ -333,3 +333,36 @@ def test_runtime_artifact_limit_checked_before_file_creation(tmp_path):
     with pytest.raises(ValueError, match="serialized output exceeds"):
         write_artifact(path, oversized)
     assert not path.exists()
+
+
+def test_multiple_decision_roles_keep_distinct_orchestrator_trainers(tmp_path, monkeypatch):
+    def fake_adapter(manifest, *, role, trainer_id, **_kwargs):
+        def run(job):
+            return {"role": role, "trainer_id": job["recipe"]["trainer"]}
+        return run
+
+    monkeypatch.setattr(train_decision_classical, "orchestrator_adapter", fake_adapter)
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    orchestrator = TrainingOrchestrator(store)
+    manifests = []
+    for role in ("context_budget", "model_route"):
+        manifest = _manifest()
+        manifest["task_type"] = role
+        _resign(manifest)
+        manifests.append(manifest)
+        register_classical_decision_trainer(
+            orchestrator, manifest=manifest, role=role,
+            artifact_path=tmp_path / f"{role}.json",
+            report_path=tmp_path / f"{role}.report.json",
+            output_root=tmp_path,
+        )
+        enqueue_classical_decision(orchestrator, f"job-{role}", manifest, role=role)
+
+    results = [
+        run_classical_decision(orchestrator, f"job-{role}", admit=lambda _recipe: True)
+        for role in ("context_budget", "model_route")
+    ]
+    assert [result["role"] for result in results] == ["context_budget", "model_route"]
+    assert [result["trainer_id"] for result in results] == [
+        "decision_classical:context_budget", "decision_classical:model_route",
+    ]

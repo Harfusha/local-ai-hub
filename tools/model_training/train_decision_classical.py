@@ -427,7 +427,7 @@ def _grouped_regularization(rows: list[dict[str, Any]], options: list[str], seed
                       "epochs_per_fold": 80, "candidates": candidates, "selected_l2": selected}
 
 
-def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17) -> tuple[dict[str, Any], dict[str, Any]]:
+def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17, evaluate_test: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
     if not isinstance(role, str) or not role.strip():
         raise ValueError("role must be non-empty")
     if type(seed) is not int or seed < 0:
@@ -438,7 +438,7 @@ def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17) ->
     bias, weights = _fit([row for row in splits["train"] if row["label"] is not None], options, seed=seed, l2=l2)
     temperature, min_probability, dev = _dev_thresholds(splits["dev"], bias, weights, options)
     # Test data is touched only here, after every train/dev parameter is fixed.
-    test = _metrics(splits["test"], bias, weights, options, temperature, min_probability, dev["min_margin"])
+    test = _metrics(splits["test"], bias, weights, options, temperature, min_probability, dev["min_margin"]) if evaluate_test else None
     artifact = {
         "format": _FORMAT, "role": role, "options": options,
         "bias": bias, "weights": weights, "temperature": temperature,
@@ -452,7 +452,7 @@ def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17) ->
         "seed": seed, "split_counts": {key: len(value) for key, value in splits.items()},
         "group_counts": {key: len({row["group_id"] for row in value}) for key, value in splits.items()},
         "dev_tuning": {"temperature": temperature, **dev}, "test": test,
-        "test_calibration": _calibration_metrics(splits["test"], bias, weights, options, temperature),
+        "test_calibration": _calibration_metrics(splits["test"], bias, weights, options, temperature) if evaluate_test else None,
         "artifact_sha256": _sha256(_canonical(artifact)),
         "qualification": "training_only_not_qualified",
         "activation": "not_performed",
@@ -460,12 +460,12 @@ def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17) ->
     return artifact, report
 
 
-def _write_once(path: str | Path, value: Mapping[str, Any], *, max_bytes: int | None = None) -> str:
+def _write_once(path: str | Path, value: Mapping[str, Any], *, max_bytes: int | None = None, newline: bool = True) -> str:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() or target.is_symlink():
         raise FileExistsError(target)
-    raw = _canonical(dict(value)) + b"\n"
+    raw = _canonical(dict(value)) + (b"\n" if newline else b"")
     if max_bytes is not None and len(raw) > max_bytes:
         raise ValueError(f"serialized output exceeds {max_bytes}-byte limit")
     fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
@@ -487,7 +487,7 @@ def _write_once(path: str | Path, value: Mapping[str, Any], *, max_bytes: int | 
 
 def write_artifact(path: str | Path, artifact: Mapping[str, Any]) -> str:
     """Atomically create runtime JSON artifact once; return persisted-byte SHA-256."""
-    return _write_once(path, artifact, max_bytes=_MAX_RUNTIME_ARTIFACT_BYTES)
+    return _write_once(path, artifact, max_bytes=_MAX_RUNTIME_ARTIFACT_BYTES, newline=False)
 
 
 def write_report(path: str | Path, report: Mapping[str, Any]) -> str:
@@ -528,7 +528,7 @@ def orchestrator_adapter(
         raise ValueError("approved decision manifest needs its canonical sha256")
 
     def persist(path: Path, value: Mapping[str, Any], writer, max_bytes: int) -> str:
-        expected = _canonical(dict(value)) + b"\n"
+        expected = _canonical(dict(value)) + (b"" if writer is write_artifact else b"\n")
         if len(expected) > max_bytes:
             raise ValueError(f"serialized output exceeds {max_bytes}-byte limit")
         if path.is_symlink():

@@ -3,7 +3,16 @@
 `SharedTrainingService` composes the Decision, Nomic, Qwen and Gemma workers
 around the durable `TrainingOrchestrator`. Construct it with the local job
 database path and the operator's resource-admission callback. Registration
-does not load models or launch training. Nomic defaults to CPU.
+does not load models or launch training.
+
+For CPU Decision candidate selection, use
+`python -m tools.model_training.train_selected_decision --help`.
+Supply the approved manifest, role, explicit development limits and a new output
+directory. `--include-tfidf` also trains the text candidate and requires
+authorized text bound into each reviewed example. The command compares
+candidates on dev, evaluates only the selected candidate on test, and writes
+an inactive, unqualified artifact and report. If no candidate meets the dev
+limits, it writes no artifact. Independent qualification remains required. Nomic defaults to CPU.
 
 Use the existing Decision and Nomic enqueue helpers for those roles. For
 preprocessing, use `enqueue_shared_preprocessing` with the exact run manifest,

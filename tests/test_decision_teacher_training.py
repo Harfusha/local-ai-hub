@@ -12,7 +12,7 @@ from local_ai_hub.training_teacher_worker import TeacherQueueWorker
 from tools.model_training.train_decision_classical import train_manifest
 
 
-def _synthetic_manifest(tmp_path):
+def _synthetic_manifest(tmp_path, *, include_text=False):
     store = ModelPipelineStore(tmp_path / "synthetic.sqlite3")
     for index in range(48):
         group = hashlib.sha256(f"synthetic-repo-{index}".encode()).hexdigest()
@@ -25,6 +25,8 @@ def _synthetic_manifest(tmp_path):
             "input": {"features": {"tokens": 500 + index * 10,
                                     "pressure": "uncertain" if selected is None else selected}},
         }
+        if include_text:
+            sample["input"]["text"] = f"synthetic {selected or 'uncertain'} entry{index}"
         record = store.record(sample, capture_authorized=True)
         queue = store.enqueue_teacher(record["record_id"], "decision", capture_authorized=True)
 

@@ -59,7 +59,7 @@ def _text_fold(fit, held):
     return transform(fit), transform(held)
 
 
-def train(manifest, role, seed=17):
+def train(manifest, role, seed=17, *, evaluate_test=True):
     if type(seed) is not int or seed < 0:
         raise ValueError("seed must be non-negative")
     rows, options, digest = _validated_rows(manifest, role)
@@ -95,7 +95,7 @@ def train(manifest, role, seed=17):
               "seed": seed, "split_counts": {k: len(v) for k, v in splits.items()},
               "group_counts": {k: len({r["group_id"] for r in v}) for k, v in splits.items()},
               "dev_tuning": {"temperature": temperature, **dev},
-              "test": _test_metrics(splits["test"], bias, weights, options, temperature, minimum, dev["min_margin"]),
+              "test": _test_metrics(splits["test"], bias, weights, options, temperature, minimum, dev["min_margin"]) if evaluate_test else None,
               "artifact_sha256": _sha256(_canonical(artifact)),
               "qualification": "training_only_not_qualified", "activation": "not_performed"}
     return artifact, report
