@@ -36,7 +36,8 @@ grouped splits before training.
 
 Add `--decision-role context_budget` or repeat the option for other known
 Decision categories to check each role against the actual CPU trainer contract.
-The report gives closed-label, abstention and declared-group counts per
+The check requires forward-available time splits. The report gives
+closed-label, abstention and declared-group counts per
 split when trainable, or a bounded failure reason. It never includes examples
 and does not qualify or activate a model.
 

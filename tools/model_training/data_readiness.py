@@ -63,7 +63,7 @@ def decision_preflight(database: Path, role: str) -> dict:
     legal = allowed_decision_options(role)
     store = _ReadOnlyPipeline(database)
     try:
-        manifest = store.build_manifest(task_type=role)
+        manifest = store.build_manifest(task_type=role, split_policy="forward_available_v1")
         rows, _, digest = _validated_rows(manifest, role)
         if any(set(row["legal_options"]) - legal for row in rows):
             return {"status": "not_trainable", "reason": "unknown_role_options"}
@@ -85,7 +85,7 @@ def decision_preflight(database: Path, role: str) -> dict:
             "labels": counts,
             "abstentions": sum(row["label"] is None for row in selected),
         }
-    return {"status": "trainable", "manifest_sha256": digest, "splits": splits,
+    return {"status": "trainable", "manifest_sha256": digest, "split_policy": "forward_available_v1", "splits": splits,
             "qualification": "not_assessed"}
 
 

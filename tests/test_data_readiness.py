@@ -168,6 +168,7 @@ def test_decision_preflight_checks_trainer_and_reports_closed_labels(tmp_path):
             store.transition(row["record_id"], stage, event)
     result = decision_preflight(database, "context_budget")
     assert result["status"] == "trainable"
+    assert result["split_policy"] == "forward_available_v1"
     assert result["qualification"] == "not_assessed"
     assert sum(split["examples"] for split in result["splits"].values()) == 40
     assert sum(sum(split["labels"].values()) for split in result["splits"].values()) == 40
