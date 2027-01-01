@@ -774,6 +774,15 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
                 self, category, "unavailable", "runtime_unavailable" if unavailable else "invalid_suggestion",
             )
             return None
+        # The typed evaluator can return a successful deterministic fallback
+        # after an unavailable or abstaining model. Never cache or attribute it
+        # to the model as a fresh suggestion.
+        codes = decision.get("reason_codes")
+        if codes != ["EVIDENCE_SUFFICIENT"]:
+            reason = ("runtime_unavailable" if codes == ["MODEL_UNAVAILABLE"] else
+                      "quality_policy" if codes == ["LOW_SIGNAL"] else "invalid_suggestion")
+            record_laya_usage(self, category, "unavailable", reason)
+            return None
         # A receipt is only bound to an executed, fresh advisory. Cache reuse is
         # not a new inference and carries no fresh decision identity.
         if observation is not None:

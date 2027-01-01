@@ -24,7 +24,8 @@ def test_identical_validated_advisory_is_reused_and_scoped(tmp_path):
 
     def evaluate(operation, *, root, _server_baseline):
         calls.append((operation, root, _server_baseline))
-        return {"success": True, "decision": {"mode": "advisory", "status": "success", "suggestion": "a"}}
+        return {"success": True, "decision": {"mode": "advisory", "status": "success", "suggestion": "a",
+                                               "reason_codes": ["EVIDENCE_SUFFICIENT"]}}
 
     services.set_laya_decision_evaluator(evaluate)
     _, evidence_id = _stored_evidence(services, tmp_path)
@@ -42,6 +43,28 @@ def test_identical_validated_advisory_is_reused_and_scoped(tmp_path):
     services.set_laya_decision_evaluator(evaluate)
     assert services.evaluate_laya_advisory(operation, root=root, baseline=baseline) == "a"
     assert len(calls) == 5
+
+
+def test_successful_baseline_fallback_is_not_a_model_suggestion(tmp_path):
+    services = LocalAIServices.__new__(LocalAIServices)
+    services.config = {"laya": {"enabled": True}}
+    services.laya_advisory_available = lambda: True
+    calls = []
+    operation = {"decision": {"category": "context_budget", "options": ["standard", "compact"]}}
+    for reason in ("MODEL_UNAVAILABLE", "LOW_SIGNAL", "INVALID_OUTPUT", None):
+        def evaluate(*args, **kwargs):
+            calls.append(reason)
+            decision = {"mode": "advisory", "status": "success", "suggestion": "standard"}
+            if reason is not None:
+                decision["reason_codes"] = [reason]
+            return {"success": True, "decision": decision}
+        services.set_laya_decision_evaluator(evaluate)
+        observation = {}
+        for _ in range(2):
+            assert services.evaluate_laya_advisory(operation, root=str(tmp_path), baseline={},
+                                                   observation=observation) is None
+            assert observation == {}
+    assert len(calls) == 8
 
 
 def test_failed_or_unavailable_advisory_is_not_cached(tmp_path):
@@ -71,7 +94,8 @@ def test_fresh_advisory_identity_not_reused_for_cache_hit(tmp_path):
     decision_id = "laya_" + "b" * 32
     services.set_laya_decision_evaluator(lambda *args, **kwargs: {
         "success": True, "decision": {"decision_id": decision_id, "mode": "advisory", "status": "success",
-                                        "category": "retrieval_strategy", "suggestion": "lexical_bm25"},
+                                        "category": "retrieval_strategy", "suggestion": "lexical_bm25",
+                                        "reason_codes": ["EVIDENCE_SUFFICIENT"]},
     })
     _, evidence_id = _stored_evidence(services, tmp_path)
     operation = {"decision": {"category": "retrieval_strategy", "options": ["lexical_bm25", "hybrid"],
@@ -102,7 +126,8 @@ def test_advisory_cache_hit_rechecks_current_evidence_once_and_rejects_stale(tmp
             operation["decision"], evidence_store=services.evidence_store, canonical_root=root,
         )
         model_calls.append(1)
-        return {"success": True, "decision": {"mode": "advisory", "status": "success", "suggestion": "run_test"}}
+        return {"success": True, "decision": {"mode": "advisory", "status": "success", "suggestion": "run_test",
+                                               "reason_codes": ["EVIDENCE_SUFFICIENT"]}}
 
     services.set_laya_decision_evaluator(evaluate)
     operation = {"action": "evaluate_decision", "decision": {"category": "next_step",
