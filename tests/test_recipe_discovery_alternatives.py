@@ -169,9 +169,16 @@ def test_unmatched_guidance_exposes_only_declared_safe_optimization_options(tmp_
     }
     source = tmp_path / "request.json"
     source.write_text(json.dumps(payload), encoding="utf-8")
-    cli = _read_input(str(source))["fallback_guidance"]
-    api = build_recipe_discovery_response(payload, config={})["fallback_guidance"]
+    cli_plan = _read_input(str(source))
+    api_plan = build_recipe_discovery_response(payload, config={})
+    cli = cli_plan["fallback_guidance"]
+    api = api_plan["fallback_guidance"]
     assert cli == api
+    assert api_plan.get("discovery_next_steps") is None
+    next_steps = cli_plan["discovery_next_steps"]
+    assert next_steps["execution_authorized"] is False
+    assert next_steps["installation_authorized"] is False
+    assert next_steps["excluded"][0]["candidate_id"] == "cpu"
     row = cli["candidates"][0]
     assert row["portable_requirements"]["isa_features"] == ["avx2"]
     assert [option["option_id"] for option in row["optimization_options"]] == ["threads", "flash"]

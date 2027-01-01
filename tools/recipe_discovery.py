@@ -106,6 +106,7 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         priority=priority,
         attempted_experiment_ids=attempted_experiment_ids,
         schedule_candidate_id=value.get("schedule_candidate_id"),
+        include_discovery_next_steps=True,
     )
     if "embedding_comparison_plan" in value:
         from local_ai_hub.recipe_embedding_benchmark import attach_scheduled_embedding_comparison
@@ -410,7 +411,7 @@ def _stage_bundle_qualified_stock_recipe(input_path: str, config_path: str, stat
     from local_ai_hub.model_release_bundle import current_hardware_fingerprint
     from local_ai_hub.model_release_bundle_staging import load_local_model_release_bundle
     from local_ai_hub.model_release_bundle_stock_adapter import (
-        current_preprocessing_bundle_route, stage_bound_preprocessing_bundle,
+        current_stock_bundle_route, stage_bound_stock_bundle,
     )
 
     bundle = load_local_model_release_bundle(
@@ -418,10 +419,10 @@ def _stage_bundle_qualified_stock_recipe(input_path: str, config_path: str, stat
         manifest_sha256=request["bundle_manifest_sha256"],
     )
     config = load_config(config_path)
-    preset, current_route = current_preprocessing_bundle_route(
+    preset, current_route = current_stock_bundle_route(
         config, bundle, request["bundle_preset_id"],
     )
-    return stage_bound_preprocessing_bundle(
+    return stage_bound_stock_bundle(
         bundle, preset_id=preset.preset_id,
         hardware_fingerprint=current_hardware_fingerprint(config), current_route=current_route,
         expected_plan_sha256=request["expected_plan_sha256"], state=Path(state_dir),
@@ -452,12 +453,13 @@ def _prepare_bundle_qualified_stock_recipe(input_path: str, config_path: str, st
         raise ValueError("bundle_stock_preparation_request_too_large")
     request = json.loads(raw)
     required = {
-        "bundle_manifest_path", "bundle_manifest_sha256", "bundle_preset_id", "expected_plan_sha256",
+        "bundle_manifest_path", "bundle_manifest_sha256", "bundle_preset_id", "role", "expected_plan_sha256",
         "artifact_store_root", "model_root", "runtime_root",
     }
     optional = {"artifact_paths", "selection_policy", "expected_config_revision"}
     if (type(request) is not dict or not required <= set(request) or set(request) - required - optional
             or any(type(request.get(key)) is not str or not request[key] for key in required)
+            or request["role"] not in {"preprocessing", "embedding", "vision"}
             or ("artifact_paths" in request and type(request["artifact_paths"]) is not dict)
             or ("selection_policy" in request and type(request["selection_policy"]) is not dict)
             or ("expected_config_revision" in request
@@ -479,7 +481,7 @@ def _prepare_bundle_qualified_stock_recipe(input_path: str, config_path: str, st
         "confirm": True,
         "run_id": uuid4().hex,
         "valid_until": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
-        "role": "preprocessing",
+        "role": request["role"],
         "expected_plan_sha256": request["expected_plan_sha256"],
         "artifact_store_root": request["artifact_store_root"],
         "model_root": request["model_root"],

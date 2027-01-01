@@ -619,6 +619,7 @@ def build_recipe_discovery_plan(
     trusted_measurements: bool = False,
     attempted_experiment_ids: Sequence[str] = (),
     schedule_candidate_id: str | None = None,
+    include_discovery_next_steps: bool = False,
 ) -> dict[str, Any]:
     """Return a serializable qualification plan. Never executes or activates a recipe.
 
@@ -646,6 +647,8 @@ def build_recipe_discovery_plan(
         raise ValueError("benchmark_suite must be a mapping")
     if type(trusted_measurements) is not bool:
         raise ValueError("trusted_measurements must be boolean")
+    if type(include_discovery_next_steps) is not bool:
+        raise ValueError("include_discovery_next_steps must be boolean")
     if (not isinstance(attempted_experiment_ids, Sequence)
             or isinstance(attempted_experiment_ids, (str, bytes))
             or any(not _text(item) for item in attempted_experiment_ids)):
@@ -1089,6 +1092,11 @@ def build_recipe_discovery_plan(
         if chosen is not None and chosen["id"] in versions:
             result["baseline"].update(status="signed_portable_compatible_runtime_unverified",
                                       qualified_version=versions[chosen["id"]])
+    if chosen is None and include_discovery_next_steps:
+        from .recipe_discovery_alternatives import plan_discovery_alternatives
+
+        discovery_candidates = [dict(candidate) for candidate in candidates if _text(candidate.get("id"))]
+        result["discovery_next_steps"] = plan_discovery_alternatives(result, discovery_candidates)
     return result
 
 
