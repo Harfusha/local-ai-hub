@@ -43,6 +43,30 @@ def _virtual_accelerator_inventory(monkeypatch):
     monkeypatch.setattr(accelerators, "_torch_gpu_route_for_hardware", lambda _gpus: None)
 
 
+def test_numbered_npu_never_selects_an_unrelated_family_provider(monkeypatch):
+    from local_ai_hub import embeddings
+
+    _virtual_accelerator_inventory(monkeypatch)
+    vitis = ("onnx-vitisai", "VitisAIExecutionProvider")
+    monkeypatch.setattr(accelerators, "automatic_embedding_candidates", lambda _: [vitis])
+    monkeypatch.setattr(embeddings, "automatic_embedding_candidates", lambda _: [vitis])
+    monkeypatch.setattr(accelerators, "openvino_runtime", lambda: {"devices": ["NPU.0"]})
+    for target, expected in (("NPU.0", [("openvino", "NPU.0")]), ("npu.1", []), ("NPU.2", [])):
+        config = _notebook_config("intfloat/e5-small-v2", "auto", target)
+        model = object.__new__(embeddings.EmbeddingModel)
+        model.config = config
+        model.model_name, model.backend, model.device = "intfloat/e5-small-v2", "auto", target
+        assert accelerators.accelerator_status(config)["embedding"]["candidates"] == expected
+        assert model._candidate_specs() == expected
+
+    # A family-level request may still use the available NPU provider.
+    monkeypatch.setattr(accelerators, "openvino_runtime", lambda: {"devices": []})
+    model.config = _notebook_config(model.model_name, "auto", "NPU")
+    model.device = "NPU"
+    assert accelerators.accelerator_status(model.config)["embedding"]["candidates"] == [vitis]
+    assert model._candidate_specs() == [vitis]
+
+
 def test_native_nomic_is_not_an_ordinary_notebook_embedding_route(monkeypatch):
     from local_ai_hub.features import FeatureSet
     from local_ai_hub.model_capability_matrix import current_embedding_retrieval_route
@@ -71,7 +95,7 @@ def test_native_nomic_is_not_an_ordinary_notebook_embedding_route(monkeypatch):
             assert status["candidates"] == []
 
 
-def test_notebook_ordinary_embedding_routes_keep_existing_candidates(monkeypatch):
+def test_notebook_provider_candidates_do_not_authorize_production_retrieval(monkeypatch):
     from local_ai_hub.features import FeatureSet
     from local_ai_hub.model_capability_matrix import current_embedding_retrieval_route
     from local_ai_hub.rag_index import RAGIndexMixin
@@ -86,15 +110,16 @@ def test_notebook_ordinary_embedding_routes_keep_existing_candidates(monkeypatch
     ):
         config = _notebook_config(model, backend, device)
         feature = FeatureSet(config)
-        assert feature.embedding_retrieval_enabled is True
-        assert feature.embedding_disabled_reason is None
+        assert feature.embedding_retrieval_enabled is False
+        assert feature.embedding_disabled_reason == (
+            "nomic_embedding_route_unavailable" if model.startswith("nomic-ai/")
+            else "nomic_only_embedding_required")
+        assert feature.model_task_available("embedding") is False
         index = RAGIndexMixin()
         index.config = config
-        assert not index._embedding_route_disabled()
         for operation in ("query", "document"):
-            route = current_embedding_retrieval_route(config, operation=operation)
-            assert route and route["model"] == model and route["backend"] == backend
-            assert index._embedding_retrieval_route(operation) == route
+            assert current_embedding_retrieval_route(config, operation=operation) is None
+            assert index._embedding_retrieval_route(operation) is None
         assert accelerators.accelerator_status(config)["embedding"]["candidates"] == candidates
 
 
@@ -114,7 +139,10 @@ def test_static_notebook_surface_cannot_advertise_candidate_only_native_nomic():
     assert restored.embedding_retrieval_enabled is False
     # The old server projected this ordinary availability from an identical
     # config revision even for candidate-only native Nomic.
-    old_status, stale = build_static_capability_surface(ordinary)
-    assert old_status == 200 and stale["feature_flags"]["embedding_retrieval_enabled"] is True
+    ordinary_status, unqualified = build_static_capability_surface(ordinary)
+    assert ordinary_status == 200 and unqualified["feature_flags"]["embedding_retrieval_enabled"] is False
+    assert apply_static_capability_surface(ordinary, FeatureSet(ordinary), unqualified) is not None
+    stale = {**unqualified, "feature_flags": {**unqualified["feature_flags"],
+                                              "embedding_retrieval_enabled": True}}
     assert apply_static_capability_surface(native, FeatureSet(native), stale) is None
-    assert apply_static_capability_surface(ordinary, FeatureSet(ordinary), stale) is not None
+    assert apply_static_capability_surface(ordinary, FeatureSet(ordinary), stale) is None

@@ -460,7 +460,13 @@ def test_bounded_assistance_status_explains_disabled_model_tasks():
     assert status["evaluation_failures"] == []
 
 
-def test_embedding_retrieval_evaluation_does_not_gate_runtime_availability():
+def test_embedding_retrieval_evaluation_does_not_gate_runtime_availability(monkeypatch):
+    from local_ai_hub import model_capability_matrix
+
+    # A configured route and an advisory evaluation are independent inputs.
+    # An empty config alone cannot establish a qualified Nomic route.
+    monkeypatch.setattr(model_capability_matrix, "current_embedding_retrieval_route",
+                        lambda config, *, operation: {"operation": operation, "device": "cpu"})
     status = FeatureSet({
         "features": {"rag": True},
         "_execution_manifest": {

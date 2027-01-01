@@ -359,7 +359,7 @@ def _configured_candidates(
             return [(cpu_backend, "cpu")]
         if requested.upper().startswith(("NPU", "GPU")):
             selected = [("openvino", item) for item in openvino_device_candidates(config, requested)]
-            if requested.upper().startswith("NPU") and not selected:
+            if requested.upper() == "NPU" and not selected:
                 selected = [
                     ("onnx-vitisai", "VitisAIExecutionProvider")
                     for route, _target in automatic_embedding_candidates(config)

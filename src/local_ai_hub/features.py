@@ -266,7 +266,9 @@ class FeatureSet:
         # Cancellation remains reachable for an existing job after its
         # execution backend or new-job submission has been disabled.
         self.transcription_capability: dict[str, Any] = {"state": "grey", "routes": []}
-        embedding_value = mdl.get("embedding", "configured")
+        from .nomic_contract import NOMIC_V2_MOE_MODEL
+
+        embedding_value = mdl.get("embedding", NOMIC_V2_MOE_MODEL)
         embedding_configured = isinstance(embedding_value, str) and bool(embedding_value.strip()) and "\x00" not in embedding_value
         retrieval_disabled = None
         if not self.rag:
@@ -277,13 +279,14 @@ class FeatureSet:
         if not retrieval_disabled and not embedding_configured:
             self.embedding_disabled_reason = "embedding_model_unconfigured"
         elif not retrieval_disabled:
-            from .nomic_contract import is_nomic_v2_moe_model
+            # Provider inventory alone cannot authorize production retrieval.
+            # Match the public service selector, including its default model.
+            from .model_capability_matrix import current_embedding_retrieval_route
 
-            if is_nomic_v2_moe_model(embedding_value):
-                from .model_capability_matrix import current_embedding_retrieval_route
-
-                if current_embedding_retrieval_route(clean_cfg, operation="document") is None:
-                    self.embedding_disabled_reason = "nomic_embedding_route_unavailable"
+            if embedding_value.strip() != NOMIC_V2_MOE_MODEL:
+                self.embedding_disabled_reason = "nomic_only_embedding_required"
+            elif current_embedding_retrieval_route(clean_cfg, operation="document") is None:
+                self.embedding_disabled_reason = "nomic_embedding_route_unavailable"
         self.embedding_retrieval_enabled = self.embedding_disabled_reason is None
         self.embedding_retrieval_capability: dict[str, Any] = {"state": "grey", "routes": []}
         # This is an operator opt-out. The orchestrator's own enablement and
@@ -347,7 +350,7 @@ class FeatureSet:
         self.general_model = resolved_text["general"]
         self.background_model = router.model_for_role("background_code")
         self.vision_model: str = vision_model if self.vision and vision_model_is_valid else ""
-        self.embedding_model: str = _model_str(mdl.get("embedding"), "" if "embedding" in mdl else "BAAI/bge-small-en-v1.5")
+        self.embedding_model: str = embedding_value.strip() if embedding_configured else ""
         manifest_capabilities = self.assist_manifest.get("capabilities", {})
         manifest_capabilities = manifest_capabilities if isinstance(manifest_capabilities, dict) else {}
         semantic_cell = manifest_capabilities.get("semantic_analysis", {})

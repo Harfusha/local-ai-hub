@@ -1036,7 +1036,7 @@ class EmbeddingModel:
                     return [("sentence-transformers", "cpu")]
                 if requested.upper().startswith(("NPU", "GPU")):
                     selected = [("openvino", item) for item in openvino_device_candidates(self.config, requested)]
-                    if requested.upper().startswith("NPU") and not selected:
+                    if requested.upper() == "NPU" and not selected:
                         selected = [candidate for candidate in automatic_embedding_candidates(self.config)
                                     if candidate[0] == "onnx-vitisai"]
                     return selected
