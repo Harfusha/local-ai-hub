@@ -27,6 +27,12 @@ class BundleStockBindingError(ValueError):
     """The bundle does not bind to the exact local stock plan."""
 
 
+_STOCK_BUNDLE_ROLES = frozenset({
+    "preprocessing", "embedding", "vision", "primary", "background_code", "draft_code",
+    "fast_code", "heavy_code", "reasoning", "general", "opencode", "max",
+})
+
+
 @dataclass(frozen=True, slots=True)
 class BundleStockBinding:
     bundle_manifest_sha256: str
@@ -104,7 +110,7 @@ def bind_bundle_preset_to_stock_plan(
         raise BundleStockBindingError(str(exc)) from None
 
     role = preset.role
-    _fail(role in {"embedding", "preprocessing", "vision"} and stock_plan.get("role") == role,
+    _fail(role in _STOCK_BUNDLE_ROLES and stock_plan.get("role") == role,
           "bundle_stock_role_mismatch")
     _fail(stock_plan.get("profile_id") == stock_pack.profile_id
           and stock_plan.get("manifest_sha256") == stock_pack.manifest_sha256,
@@ -179,7 +185,7 @@ def current_stock_bundle_route(
     _fail(isinstance(config, Mapping) and isinstance(bundle, ModelReleaseBundle),
           "bundle_stock_current_route_unavailable")
     preset = next((item for item in bundle.presets if item.preset_id == preset_id), None)
-    if preset is None or preset.role not in {"preprocessing", "embedding", "vision"}:
+    if preset is None or preset.role not in _STOCK_BUNDLE_ROLES:
         raise BundleStockBindingError("bundle_stock_current_route_unavailable")
     roles = config.get("preprocessing" if preset.role == "preprocessing" else "models")
     configured_model = (roles.get("model") if preset.role == "preprocessing"

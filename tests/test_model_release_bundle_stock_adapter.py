@@ -182,6 +182,34 @@ class BundleStockAdapterTests(unittest.TestCase):
         self.assertFalse(result.activation_allowed)
         self.assertFalse(result.staging_authorized)
 
+    def test_selected_foreground_roles_resolve_their_exact_current_routes(self) -> None:
+        for role in ("fast_code", "general", "max"):
+            with self.subTest(role=role):
+                model_id = f"selected-{role}"
+                preset = replace(self.preset, role=role, model=model_id)
+                bundle = replace(self.bundle, presets=(preset,))
+                route = {**self.route, "model_filename": self.model.filename}
+                config = {
+                    "models": {role: model_id},
+                    "llama_cpp": {"mode": "on", "models": {model_id: route}},
+                }
+
+                actual_preset, actual_route = current_stock_bundle_route(config, bundle, preset.preset_id)
+
+                self.assertEqual(actual_preset, preset)
+                self.assertEqual(actual_route, route)
+
+    def test_foreground_bundle_route_cannot_borrow_another_role(self) -> None:
+        preset = replace(self.preset, role="fast_code", model="selected-fast")
+        bundle = replace(self.bundle, presets=(preset,))
+        config = {
+            "models": {"general": "selected-fast"},
+            "llama_cpp": {"mode": "on", "models": {"selected-fast": self.route}},
+        }
+
+        with self.assertRaisesRegex(BundleStockBindingError, "bundle_stock_current_route_unavailable"):
+            current_stock_bundle_route(config, bundle, preset.preset_id)
+
     def test_route_change_rejects_binding(self) -> None:
         changed = {**self.route, "context_length": 4096}
         with self.assertRaisesRegex(BundleStockBindingError, "bundle_stock_route_mismatch"):
