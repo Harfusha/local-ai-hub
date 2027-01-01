@@ -70,6 +70,19 @@ def test_passing_repeated_same_suite_receipts_are_promotion_ready():
     assert result["metrics"]["median_completion_speedup"] >= 1.1
 
 
+def test_unstable_baseline_blocks_promotion_even_with_fast_stable_candidate():
+    spec, baseline, candidate, thresholds = _inputs()
+    for row, duration in zip(baseline, (20, 120, 220), strict=True):
+        row["duration_ms"] = duration
+    result = evaluate_recipe_qualification(
+        baseline_spec=spec, candidate_spec=spec, baseline_measurements=baseline,
+        candidate_measurements=candidate, thresholds=thresholds, trusted_inputs=True,
+    )
+    assert result["promotion_ready"] is False
+    assert "baseline_duration_unstable" in result["reasons"]
+    assert result["metrics"]["baseline_duration_cv"] > thresholds["maximum_duration_cv"]
+
+
 def test_quality_floor_failure_blocks_promotion():
     spec, baseline, candidate, thresholds = _inputs()
     candidate[0]["quality_score"] = 0.80

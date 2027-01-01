@@ -171,6 +171,7 @@ def evaluate_recipe_qualification(
     candidate_duration = [float(row["duration_ms"]) for row in candidate]
     baseline_median_duration = median(baseline_duration)
     candidate_median_duration = median(candidate_duration)
+    baseline_duration_cv = pstdev(baseline_duration) / (sum(baseline_duration) / len(baseline_duration))
     duration_cv = pstdev(candidate_duration) / (sum(candidate_duration) / len(candidate_duration))
     speedup = baseline_median_duration / candidate_median_duration
     candidate_min_quality = min(candidate_quality)
@@ -183,6 +184,8 @@ def evaluate_recipe_qualification(
         reasons.append("candidate_quality_regression_exceeds_limit")
     if max(candidate_duration) > maximum_duration:
         reasons.append("candidate_completion_time_exceeds_limit")
+    if baseline_duration_cv > maximum_duration_cv:
+        reasons.append("baseline_duration_unstable")
     if duration_cv > maximum_duration_cv:
         reasons.append("candidate_duration_unstable")
     if speedup < minimum_speedup:
@@ -199,6 +202,7 @@ def evaluate_recipe_qualification(
             "candidate_min_quality_score": candidate_min_quality,
             "quality_drop": quality_drop,
             "baseline_median_completion_time_ms": baseline_median_duration,
+            "baseline_duration_cv": baseline_duration_cv,
             "candidate_median_completion_time_ms": candidate_median_duration,
             "candidate_max_completion_time_ms": max(candidate_duration),
             "candidate_duration_cv": duration_cv,
