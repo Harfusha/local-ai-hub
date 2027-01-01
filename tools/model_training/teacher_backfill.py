@@ -42,7 +42,8 @@ def enqueue_teacher_backfill(store, *, task: str, limit: int = 16, offset: int =
     queued, failed = [], []
     for entry in plan["entries"]:
         try:
-            result = store.enqueue_teacher(entry["record_id"], task, capture_authorized=True)
+            result = store.enqueue_teacher(entry["record_id"], task, capture_authorized=True,
+                                           expected_updated_at=entry["updated_at"])
             queued.append(result["queue_id"])
         except (KeyError, ValueError, PermissionError):
             failed.append(entry["record_id"])

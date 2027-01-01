@@ -59,3 +59,21 @@ def test_backfill_rejects_changed_records_and_invalid_bounds(tmp_path):
     for limit, offset in ((True, 0), (129, 0), (1, -1)):
         with pytest.raises(ValueError, match="bounds"):
             plan_teacher_backfill(store, task="embedding", limit=limit, offset=offset)
+
+
+def test_backfill_rejects_revision_changed_during_enqueue(tmp_path, monkeypatch):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    record = _record(store, 0)
+    plan = plan_teacher_backfill(store, task="embedding")
+    enqueue = store.enqueue_teacher
+
+    def change_then_enqueue(record_id, task, **kwargs):
+        store.transition(record_id, "normalized", {"normalizer": "fixture"})
+        return enqueue(record_id, task, **kwargs)
+
+    monkeypatch.setattr(store, "enqueue_teacher", change_then_enqueue)
+    result = enqueue_teacher_backfill(store, task="embedding", confirm_plan=plan["plan_sha256"],
+                                      capture_authorized=True)
+    assert result["failed_record_ids"] == [record]
+    assert result["queued_ids"] == []
+    assert len(plan_teacher_backfill(store, task="embedding")["entries"]) == 1

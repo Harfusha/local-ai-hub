@@ -1015,7 +1015,8 @@ class ModelPipelineStore:
         return {"job_id": job_id, "state": next_state, "revision": revision,
                 "control_request": next_request, "reused": False}
 
-    def enqueue_teacher(self, record_id: str, task: str, *, capture_authorized: bool) -> dict[str, Any]:
+    def enqueue_teacher(self, record_id: str, task: str, *, capture_authorized: bool,
+                        expected_updated_at: float | None = None) -> dict[str, Any]:
         """Idempotently queue one teacher proposal for an already captured record."""
         if capture_authorized is not True:
             raise PermissionError("explicit authorized local capture is required")
@@ -1025,9 +1026,11 @@ class ModelPipelineStore:
         queue_id = _sha256(f"{record_id}\0{task}".encode("utf-8"))[:32]
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            record = db.execute("SELECT stage, sample_json FROM examples WHERE record_id=?", (record_id,)).fetchone()
+            record = db.execute("SELECT stage, sample_json, updated_at FROM examples WHERE record_id=?", (record_id,)).fetchone()
             if record is None:
                 raise KeyError(record_id)
+            if expected_updated_at is not None and record["updated_at"] != expected_updated_at:
+                raise ValueError("teacher capture revision changed")
             if record["stage"] not in {"raw", "normalized"}:
                 raise ValueError("teacher queue accepts only unreviewed examples")
             sample = json.loads(record["sample_json"])
