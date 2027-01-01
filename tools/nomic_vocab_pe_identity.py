@@ -6,6 +6,7 @@ resolution cannot be established from these tables.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 import re
 import struct
 
@@ -24,13 +25,14 @@ _MAX_FILE = 128 * 1024 * 1024
 _MAX_ENTRIES = 65536
 
 
-def inspect_pe(data: bytes, *, allowed_imports, required_exports=()):
+def inspect_pe(data: bytes, *, allowed_imports: Iterable[str], required_exports: Iterable[str] = (),
+               require_dll: bool = False) -> dict[str, list[str]]:
     """Return import DLL names and required named exports, or raise ValueError.
 
     allowed_imports is an explicit caller-owned set of permitted basenames.
     Delay imports and forwarded required exports are rejected. No file I/O.
     """
-    def need(condition, reason):
+    def need(condition: object, reason: str) -> None:
         if not condition:
             raise ValueError(reason)
 
@@ -45,15 +47,15 @@ def inspect_pe(data: bytes, *, allowed_imports, required_exports=()):
     need(all(type(n) is str and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n)
              for n in required) and len(required) <= _MAX_ENTRIES, "invalid export requirements")
 
-    def unpack(fmt, offset):
+    def unpack(fmt: str, offset: int) -> tuple[int, ...]:
         size = struct.calcsize(fmt)
         need(0 <= offset <= len(data) - size, "truncated PE")
         return struct.unpack_from(fmt, data, offset)
 
-    def u16(offset):
+    def u16(offset: int) -> int:
         return unpack("<H", offset)[0]
 
-    def u32(offset):
+    def u32(offset: int) -> int:
         return unpack("<I", offset)[0]
 
     need(data[:2] == b"MZ", "missing DOS signature")
@@ -61,6 +63,8 @@ def inspect_pe(data: bytes, *, allowed_imports, required_exports=()):
     need(pe >= 64 and pe + 24 <= len(data) and data[pe:pe + 4] == b"PE\0\0",
          "missing PE signature")
     need(u16(pe + 4) == 0x8664, "not AMD64")
+    if require_dll:
+        need(u16(pe + 22) & 0x2002 == 0x2002, "expected executable DLL")
     count, opt_size = u16(pe + 6), u16(pe + 20)
     need(1 <= count <= 96 and opt_size >= 112 + 14 * 8, "invalid PE headers")
     opt = pe + 24
@@ -70,7 +74,7 @@ def inspect_pe(data: bytes, *, allowed_imports, required_exports=()):
     need(14 <= n_dirs <= 16 and 112 + n_dirs * 8 <= opt_size, "invalid data directories")
     header_size = u32(opt + 60)
     need(opt + opt_size + count * 40 <= header_size <= len(data), "invalid header size")
-    sections = []
+    sections: list[tuple[int, int, int, int, int]] = []
     for i in range(count):
         p = opt + opt_size + 40 * i
         virtual_size, rva, raw_size, raw = unpack("<IIII", p + 8)
@@ -86,7 +90,7 @@ def inspect_pe(data: bytes, *, allowed_imports, required_exports=()):
                 need(raw + raw_size <= sraw or sraw + ssize <= raw, "overlapping raw sections")
         sections.append((rva, span, raw, raw_size, flags))
 
-    def locate(rva, size):
+    def locate(rva: int, size: int) -> int:
         need(rva > 0 and size > 0 and rva + size <= 0x100000000, "invalid RVA")
         if rva < header_size and rva + size <= header_size:
             return rva
@@ -97,7 +101,7 @@ def inspect_pe(data: bytes, *, allowed_imports, required_exports=()):
                 return raw + delta
         raise ValueError("unmapped RVA")
 
-    def string(rva, limit=256):
+    def string(rva: int, limit: int = 256) -> str:
         out = bytearray()
         for i in range(limit):
             c = data[locate(rva + i, 1)]
@@ -108,7 +112,7 @@ def inspect_pe(data: bytes, *, allowed_imports, required_exports=()):
             out.append(c)
         raise ValueError("unterminated PE string")
 
-    def directory(index):
+    def directory(index: int) -> tuple[int, int]:
         if index >= n_dirs:
             return 0, 0
         rva, size = unpack("<II", opt + 112 + index * 8)

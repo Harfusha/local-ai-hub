@@ -53,14 +53,19 @@ def test_pinned_manifest_checks_authenticated_core_bytes(fixture_identity, monke
 
     monkeypatch.setattr(identity, "CUDA_MANIFEST_SHA", fixture_identity["pins"].manifest_sha256)
     seen = []
+    imports = []
+    monkeypatch.setattr(identity, "verify_core_imports", lambda name, data: imports.append((name, data)))
     monkeypatch.setattr(identity, "verify_core_exports", seen.append)
     result = verify_runtime_identity(**fixture_identity)
     assert seen == [b"core"]
     assert result["direct_exports_verified"] == 14
+    assert result["static_import_images_verified"] == 1
+    assert imports == [("llama.dll", b"core")]
     (fixture_identity["runtime_root"] / "llama.dll").write_bytes(b"fake")
     with pytest.raises(ValueError, match="digest mismatch"):
         verify_runtime_identity(**fixture_identity)
     assert seen == [b"core"]
+    assert imports == [("llama.dll", b"core")]
 
 
 def test_rejects_duplicate_json_even_with_matching_pin(fixture_identity):

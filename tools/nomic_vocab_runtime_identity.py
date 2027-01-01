@@ -5,6 +5,7 @@ not verify the ABI, runtime placement or permission to run the carrier.
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 import hashlib
@@ -13,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import stat
+from typing import Any, BinaryIO, Never
 
 from tools.nomic_vocab_preflight import CORE, CUDA_MANIFEST_SHA, ENGINE_SHA, MODEL_SHA
 
@@ -24,7 +26,7 @@ class Pins:
     model_sha256: str
     manifest_sha256: str
     engine_sha256: str
-    core: dict[str, list]
+    core: dict[str, list[object]]
     runtime_files: int
     runtime_bytes: int
 
@@ -35,7 +37,7 @@ PRODUCTION_PINS = Pins(
 )
 
 
-def _require(ok, reason):
+def _require(ok: object, reason: str) -> None:
     if not ok:
         raise ValueError(reason)
 
@@ -52,9 +54,10 @@ REQUIRED_EXPORTS = frozenset({
 
 def verify_core_exports(image: bytes) -> None:
     """Inspect authenticated PE bytes without executing or mapping the DLL."""
-    _require(type(image) is bytes and 0 < len(image) <= CORE["llama.dll"][0], "invalid DLL size")
+    limit = CORE["llama.dll"][0]
+    _require(type(limit) is int and type(image) is bytes and 0 < len(image) <= limit, "invalid DLL size")
     try:
-        import pefile
+        import pefile  # type: ignore[import-untyped]  # Optional PE reader has no type metadata.
     except ImportError as exc:
         raise ValueError("PE inspection unavailable") from exc
 
@@ -81,12 +84,41 @@ def verify_core_exports(image: bytes) -> None:
         raise ValueError("invalid carrier PE exports") from exc
 
 
-def _stamp(st):
+# Exact static imports of the four b13584 core images. This cannot attest
+# system DLL resolution or dynamic loads in a future carrier process.
+_COMMON = {"kernel32.dll", "msvcp140.dll", "vcruntime140.dll"}
+_CRT = {"environment", "heap", "runtime", "string"}
+
+
+def _crt_imports(*extra: str) -> set[str]:
+    return {f"api-ms-win-crt-{part}-l1-1-0.dll" for part in _CRT.union(extra)}
+
+
+_IMPORTS = {
+    "llama.dll": _COMMON | {"ggml.dll", "ggml-base.dll", "vcruntime140_1.dll"}
+                 | _crt_imports("convert", "filesystem", "locale", "math", "stdio"),
+    "ggml.dll": _COMMON | {"ggml-base.dll"} | _crt_imports("locale"),
+    "ggml-base.dll": _COMMON | {"libomp.dll"}
+                     | _crt_imports("convert", "math", "stdio", "time", "utility"),
+    "libomp.dll": {"kernel32.dll", "psapi.dll"},
+}
+
+
+def verify_core_imports(name: str, image: bytes) -> None:
+    from tools.nomic_vocab_pe_identity import inspect_pe
+
+    _require(name in _IMPORTS, "unknown core image")
+    expected = _IMPORTS[name]
+    observed = inspect_pe(image, allowed_imports=expected, require_dll=True)
+    _require(set(observed["imports"]) == expected, "incomplete core imports")
+
+
+def _stamp(st: os.stat_result) -> tuple[int, int, int, int]:
     # Windows path and handle stat may expose different ctime semantics.
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-def _ordinary(path: Path, directory=False):
+def _ordinary(path: Path, directory: bool = False) -> os.stat_result:
     st = path.lstat()
     _require(not stat.S_ISLNK(st.st_mode)
              and not (getattr(st, "st_file_attributes", 0) & 0x400)
@@ -96,7 +128,7 @@ def _ordinary(path: Path, directory=False):
     return st
 
 
-def _absolute(path):
+def _absolute(path: Path | str) -> Path:
     path = Path(path)
     _require(path.is_absolute() and ".." not in path.parts, "absolute ordinary path required")
     for parent in path.parents:
@@ -105,7 +137,7 @@ def _absolute(path):
 
 
 @contextmanager
-def _retained_reader(path):
+def _retained_reader(path: Path) -> Iterator[BinaryIO]:
     """Keep the exact file hashed open for shared reads only on Windows."""
     import _winapi
     import msvcrt
@@ -127,7 +159,8 @@ def _retained_reader(path):
         os.close(fd)
 
 
-def _file(path, size, sha, *, capture=False, retained=None):
+def _file(path: Path, size: int, sha: str, *, capture: bool = False,
+          retained: ExitStack | None = None) -> bytes | None:
     path = _absolute(path)
     before = _ordinary(path)
     _require(before.st_size == size, "file size mismatch")
@@ -147,21 +180,22 @@ def _file(path, size, sha, *, capture=False, retained=None):
     return bytes(data) if data is not None else None
 
 
-def _strict_json(raw):
-    def pairs(items):
+def _strict_json(raw: bytes) -> Any:
+    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
         result = {}
         for key, value in items:
             _require(key not in result, "duplicate manifest key")
             result[key] = value
         return result
 
-    def invalid(_):
+    def invalid(_: str) -> Never:
         raise ValueError("nonfinite manifest value")
 
     return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=invalid)
 
 
-def verify_runtime_identity(*, model_path, manifest_path, runtime_root, pins=PRODUCTION_PINS):
+def verify_runtime_identity(*, model_path: Path | str, manifest_path: Path | str,
+                            runtime_root: Path | str, pins: Pins = PRODUCTION_PINS) -> dict[str, Any]:
     """Hash explicit ordinary paths against pinned manifest and core identities.
 
     Inject pins only for isolated tests. No DLL imports, model loading or writes.
@@ -171,7 +205,8 @@ def verify_runtime_identity(*, model_path, manifest_path, runtime_root, pins=PRO
 
 
 @contextmanager
-def retain_runtime_identity(*, model_path, manifest_path, runtime_root, pins=PRODUCTION_PINS):
+def retain_runtime_identity(*, model_path: Path | str, manifest_path: Path | str,
+                            runtime_root: Path | str, pins: Pins = PRODUCTION_PINS) -> Iterator[dict[str, Any]]:
     """Deny ordinary writes and deletion on each verified input during use.
 
     Only trust a successful scope exit. Recheck the directory on exit because
@@ -183,7 +218,8 @@ def retain_runtime_identity(*, model_path, manifest_path, runtime_root, pins=PRO
         yield _verify(model_path, manifest_path, runtime_root, pins, retained)
 
 
-def _verify(model_path, manifest_path, runtime_root, pins, retained):
+def _verify(model_path: Path | str, manifest_path: Path | str, runtime_root: Path | str,
+            pins: Pins, retained: ExitStack | None) -> dict[str, Any]:
     model = _absolute(model_path)
     manifest = _absolute(manifest_path)
     root = _absolute(runtime_root)
@@ -192,6 +228,8 @@ def _verify(model_path, manifest_path, runtime_root, pins, retained):
     mst = _ordinary(manifest)
     _require(0 < mst.st_size <= 1024 * 1024, "manifest size out of bounds")
     raw = _file(manifest, mst.st_size, pins.manifest_sha256, capture=True, retained=retained)
+    if raw is None:
+        raise ValueError("manifest bytes unavailable")
     data = _strict_json(raw)
     _require(type(data) is dict and type(data.get("root")) is str
              and Path(data["root"]) == root and type(data.get("files")) is list
@@ -216,7 +254,7 @@ def _verify(model_path, manifest_path, runtime_root, pins, retained):
         _require(row is not None and (row["bytes"], row["sha256"]) == (size, sha),
                  "core pin mismatch")
 
-    def check_roster():
+    def check_roster() -> None:
         _ordinary(root, directory=True)
         _require({p.name for p in root.iterdir()} == {r["name"] for r in rows.values()},
                  "runtime roster mismatch")
@@ -227,14 +265,19 @@ def _verify(model_path, manifest_path, runtime_root, pins, retained):
     check_roster()
     # Inspect exactly the bytes authenticated by _file. Never reopen the
     # pathname for the parser. Synthetic test pins may describe non-PE data.
-    export_count = 0
+    export_count = import_images = 0
     for name, row in rows.items():
-        inspect = name == "llama.dll" and pins.manifest_sha256 == CUDA_MANIFEST_SHA
+        inspect = name in pins.core and pins.manifest_sha256 == CUDA_MANIFEST_SHA
         image = _file(root / row["name"], row["bytes"], row["sha256"],
                       capture=inspect, retained=retained)
         if inspect:
-            verify_core_exports(image)
-            export_count = len(REQUIRED_EXPORTS)
+            if image is None:
+                raise ValueError("core bytes unavailable")
+            verify_core_imports(name, image)
+            import_images += 1
+            if name == "llama.dll":
+                verify_core_exports(image)
+                export_count = len(REQUIRED_EXPORTS)
     _file(model, pins.model_bytes, pins.model_sha256, retained=retained)
     check_roster()
     if retained is not None:
@@ -246,6 +289,7 @@ def _verify(model_path, manifest_path, runtime_root, pins, retained):
         "runtime_files_verified": len(rows),
         "core_files_verified": len(pins.core),
         "direct_exports_verified": export_count,
+        "static_import_images_verified": import_images,
         "snapshot_only": retained is None,
         **({"files_retained": len(rows) + 2} if retained is not None else {}),
     }
