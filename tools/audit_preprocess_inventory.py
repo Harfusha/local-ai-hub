@@ -8,18 +8,19 @@ import sys
 import time
 from contextlib import closing
 from pathlib import Path
+from typing import Any, BinaryIO, NoReturn, TypeGuard
 
 from local_ai_hub.preprocess_status import _metadata_only_worktree_alias, project_directory_available
 
 
-def reconcile_pages(project_pages: list[dict], rag_pages: list[dict]) -> dict:
+def reconcile_pages(project_pages: list[dict[str, Any]], rag_pages: list[dict[str, Any]]) -> dict[str, Any]:
     """Compare authorized registry pages with RAG metadata, without opening any listed root."""
     from local_ai_hub.preprocess_project_page import validate_preprocess_projects_page
 
-    def valid_id(value):
+    def valid_id(value: object) -> TypeGuard[str]:
         return type(value) is str and bool(value.strip()) and "\x00" not in value
 
-    def check_page(page):
+    def check_page(page: dict[str, Any]) -> None:
         if (type(page) is not dict or page.get("success") is not True
                 or any(page.get(key, False) is not False for key in
                        ("partial", "outcome_unknown", "in_progress", "cancelled", "timed_out"))):
@@ -27,7 +28,7 @@ def reconcile_pages(project_pages: list[dict], rag_pages: list[dict]) -> dict:
 
     if type(project_pages) is not list or not project_pages or type(rag_pages) is not list or not rag_pages:
         raise ValueError("Both inventory page sets are required")
-    registered = {}
+    registered: dict[str, dict[str, Any]] = {}
     roots = set()
     revision = total = None
     for page in project_pages:
@@ -57,7 +58,7 @@ def reconcile_pages(project_pages: list[dict], rag_pages: list[dict]) -> dict:
     if len(registered) != total:
         raise ValueError("Incomplete project inventory")
 
-    indexed = {}
+    indexed: dict[str, dict[str, Any]] = {}
     rag_total = None
     for page in rag_pages:
         check_page(page)
@@ -129,7 +130,7 @@ def reconcile_pages(project_pages: list[dict], rag_pages: list[dict]) -> dict:
     }
 
 
-def _unique_fields(pairs):
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result = {}
     for key, value in pairs:
         if key in result:
@@ -138,11 +139,11 @@ def _unique_fields(pairs):
     return result
 
 
-def _invalid_constant(_):
+def _invalid_constant(_: str) -> NoReturn:
     raise ValueError("Invalid JSON number")
 
 
-def _page_report(stream):
+def _page_report(stream: BinaryIO) -> dict[str, Any]:
     limit = 8 * 1024 * 1024
     raw = stream.read(limit + 1)
     if len(raw) > limit:
@@ -153,7 +154,7 @@ def _page_report(stream):
     return reconcile_pages(data["project_pages"], data["rag_pages"])
 
 
-def inventory(database: Path) -> list[dict]:
+def inventory(database: Path) -> list[dict[str, Any]]:
     uri = database.resolve(strict=True).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as connection:
         rows = connection.execute("""
@@ -174,7 +175,7 @@ def inventory(database: Path) -> list[dict]:
 
 def rag_coverage(database: Path, rag_database: Path, *, seconds: float = 15,
                  classify_declarative: bool = False, vector_metadata: bool = False,
-                 root: str | None = None) -> list[dict]:
+                 root: str | None = None) -> list[dict[str, Any]]:
     """Measure owned chunk presence for registered references without reading content.
 
     The supplied RAG database must be the selected store. Counts do not prove
@@ -276,7 +277,105 @@ def rag_coverage(database: Path, rag_database: Path, *, seconds: float = 15,
         return result
 
 
-def stored_vector_witness(database: Path, rag_database: Path, root: str, *, seconds: float = 5) -> dict:
+def standalone_inventory(database: Path, rag_database: Path, *, seconds: float = 2.0) -> dict[str, Any]:
+    """Compare standalone document keys with registrations, without reading payloads.
+
+    These are two observations, not a cutover snapshot. A matching receipt key
+    alone proves neither the original text nor the freshness of its hashes.
+    """
+    result = dict.fromkeys(("standalone_documents", "standalone_workspaces",
+                            "unregistered_documents", "unregistered_workspaces",
+                            "missing_origin_documents", "receipt_table_present"))
+    result.update(status="unknown", atomic_snapshot=False, source_payload_verified=False,
+                  coverage_verified=False, activation_allowed=False)
+    if type(seconds) not in (int, float) or not 0 < seconds <= 30:
+        return result
+    deadline = time.monotonic() + seconds
+
+    snapshots = {}
+
+    def stamp(path: Path) -> tuple[int, int, int, bytes]:
+        st = path.stat()
+        with path.open("rb") as stream:
+            header = stream.read(100)
+        return st.st_ino, st.st_size, st.st_mtime_ns, header
+
+    def sidecars(path: Path) -> tuple[bool, ...]:
+        return tuple(path.with_name(path.name + suffix).exists() for suffix in ("-wal", "-shm", "-journal"))
+
+    def connect(path: Path) -> sqlite3.Connection:
+        path = path.resolve(strict=True)
+        uri = path.as_uri() + "?mode=ro"
+        before = stamp(path)
+        wal, shm, journal = sidecars(path)
+        if journal or wal != shm:
+            raise ValueError("unconfirmed SQLite sidecars")
+        if not wal and before[-1][18:20] == b"\x02\x02":
+            # SQLite may create sidecars even for mode=ro. Only inspect a
+            # quiescent WAL-format main file this way. Discard any result on
+            # observed drift. An existing WAL must always be read by SQLite.
+            snapshots[path] = before
+            uri += "&immutable=1"
+        con = sqlite3.connect(uri, uri=True, timeout=0)
+        try:
+            con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            con.execute("PRAGMA query_only=ON")
+            con.execute("PRAGMA trusted_schema=OFF")
+            con.execute("PRAGMA temp_store=MEMORY")
+            con.execute("BEGIN")
+            return con
+        except BaseException:
+            con.close()
+            raise
+
+    def valid(value: object) -> bool:
+        return type(value) is str and bool(value.strip()) and "\x00" not in value
+
+    try:
+        with closing(connect(database)) as projects:
+            if not projects.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='projects'").fetchone():
+                return result
+            registered: set[str] = set()
+            for (workspace,) in projects.execute("SELECT workspace FROM projects LIMIT 10001"):
+                if not valid(workspace) or workspace in registered or len(registered) >= 10000:
+                    return result
+                registered.add(workspace)
+        with closing(connect(rag_database)) as rag:
+            tables = {name for (name,) in rag.execute(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name IN "
+                "('rag_documents','project_file_owners','rag_original_sources')")}
+            if not {"rag_documents", "project_file_owners"} <= tables:
+                return result
+            has_receipts = "rag_original_sources" in tables
+            receipt_count = ("(SELECT COUNT(*) FROM rag_original_sources s "
+                             "WHERE s.workspace=d.workspace AND s.path=d.path)" if has_receipts else "0")
+            workspaces = set()
+            count = missing = unregistered = 0
+            for ws, path, copies, receipts in rag.execute(f"""
+                    SELECT d.workspace,d.path,COUNT(*),{receipt_count}
+                      FROM rag_documents d
+                     WHERE NOT EXISTS (SELECT 1 FROM project_file_owners o
+                                        WHERE o.workspace=d.workspace AND o.path=d.path)
+                     GROUP BY d.workspace,d.path LIMIT 10001"""):
+                if (not valid(ws) or not valid(path) or copies != 1
+                        or receipts not in (0, 1) or count >= 10000):
+                    return result
+                count += 1
+                workspaces.add(ws)
+                missing += receipts == 0
+                unregistered += ws not in registered
+        if time.monotonic() >= deadline or any(
+                any(sidecars(path)) or stamp(path) != before for path, before in snapshots.items()):
+            return result
+        return {**result, "status": "observed", "standalone_documents": count,
+                "standalone_workspaces": len(workspaces), "unregistered_documents": unregistered,
+                "unregistered_workspaces": len(workspaces - registered),
+                "missing_origin_documents": missing, "receipt_table_present": has_receipts}
+    except (OSError, sqlite3.Error, ValueError, RuntimeError):
+        return result
+
+
+def stored_vector_witness(database: Path, rag_database: Path, root: str, *, seconds: float = 5) -> dict[str, Any]:
     """Score at most 32 stored vectors in one registered workspace and space.
 
     The query is a stored vector, not an embedding generated by the active
@@ -339,9 +438,20 @@ def main() -> None:
     parser.add_argument("--vector-metadata", action="store_true",
                         help="Inspect stored chunk vector presence and space labels without loading models")
     parser.add_argument("--root", help="Limit the RAG audit to one exact registered root")
+    parser.add_argument("--standalone-inventory", action="store_true",
+                        help="Count standalone documents and missing receipt keys across all workspaces")
     parser.add_argument("--stored-vector-witness", action="store_true",
                         help="Score a bounded stored-vector sample; requires --rag-database and --root")
     args = parser.parse_args()
+    if args.standalone_inventory:
+        if (not args.database or not args.rag_database or args.root is not None or args.reconcile_pages
+                or args.stored_vector_witness or args.classify_declarative or args.vector_metadata):
+            parser.error("--standalone-inventory requires only the registry and --rag-database")
+        report = standalone_inventory(args.database, args.rag_database)
+        print(json.dumps(report, indent=2))
+        if report["status"] != "observed":
+            raise SystemExit(2)
+        return
     if args.reconcile_pages:
         if (args.database or args.rag_database or args.root is not None or args.stored_vector_witness
                 or args.classify_declarative or args.vector_metadata):
