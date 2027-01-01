@@ -171,6 +171,13 @@ from executable sections. Missing parser support or a forwarded, duplicate or
 missing required export stops verification. A successful export check cannot
 establish the parameter layout, loaded dependency set or available resources.
 
+The static import check covers four pinned AMD64 images. The expected
+import counts are 15 for `llama.dll`, 9 for `ggml.dll`, 13 for
+`ggml-base.dll` and 2 for `libomp.dll`. The checker compares names as well
+as counts and rejects duplicate or delayed imports. The result field
+`static_import_images_verified` counts images checked. Even four matching
+images cannot prove how Windows resolves DLLs at execution time.
+
 Counts from the helper are positional. `project_count_output` accepts exactly
 80 counts against the pinned row order, including each input's ID, role,
 language and wire digest. The limit includes the role prefix and special
@@ -260,6 +267,13 @@ counts with the finalizer result. An unreadable inventory or expired request
 prevents owner admission. Inventory, retained-index checks and route
 queueing share the original timeout.
 
+After owner cleanup the service checks for cancellation and expiry between
+workspaces. If the owner already confirmed completion, a stopped recheck can
+retain the private candidate reference for inspection. The HTTP response
+exposes only the artifact digest for that reference. If cleanup is uncertain,
+cancellation preserves `outcome_unknown: true` and `terminal: false`.
+Do not retry or use the candidate until the owner reconciles the outcome.
+
 The shadow producer checks the owner's stop signal between source reads,
 before replaying each submission, while waiting for workspace locks and
 during SQLite integrity and roster checks. A yielded RAG scan can report
@@ -315,6 +329,46 @@ source text, raw receipts, vectors and other owner internals. The action always
 returns candidate-only state: `qualified: false`, `production_authorized:
 false` and `activation_allowed: false`. It does not claim full coverage or
 run a production cutover. The HTTP summary alone cannot verify the artifact.
+
+### Focused regression checks
+
+| Revision | Scope | Observed result |
+| --- | --- | --- |
+| `669ad2b54` | Legacy document migration | 16 passed |
+| `8263eed6b` | Candidate preparation and cancellation | 102 passed, 82 subtests passed |
+| `68163a3f6` | Vocabulary input and runtime checks | 67 passed |
+
+The first two runs used the committed RAG workspace, storage and indexing
+modules to exclude unrelated local edits. To reproduce from a clean checkout
+with the test dependencies installed, run the matching command in a POSIX
+shell.
+
+```sh
+python -B -m pytest -n 0 -q \
+  tests/test_desktop_document_migration.py \
+  tests/test_rag_document_migration_route.py \
+  tests/test_rag_document_migration_fences.py
+
+python -B -m pytest -n 0 -q \
+  tests/test_nomic_shadow_post_cleanup_stop.py \
+  tests/test_nomic_shadow_api.py \
+  tests/test_nomic_retained_roster.py \
+  tests/test_nomic_shadow_runner_callback.py \
+  tests/test_nomic_shadow_projection.py \
+  tests/test_nomic_project_only_stage.py
+
+python -B -m pytest -n 0 -q \
+  tests/test_nomic_vocab_core_exports.py \
+  tests/test_nomic_vocab_core_imports.py \
+  tests/test_nomic_vocab_pe_identity.py \
+  tests/test_nomic_vocab_preflight.py \
+  tests/test_nomic_vocab_runtime_identity.py \
+  tests/test_nomic_vocab_runtime_retention.py \
+  tests/test_nomic_vocab_safe_contract.py
+```
+
+These checks do not run the native tokenizer, embed the held-out set or
+verify a production index.
 
 ### Verifying a closed staging database
 

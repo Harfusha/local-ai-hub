@@ -112,6 +112,14 @@ requires a separate check of the original text, generation and hashes.
 Unknown counts are null with exit code 2. Exit 0 means the counts were
 observed. Neither result authorizes a migration or reconstruction from chunks.
 
+Background migration of legacy document vectors runs in single-language
+batches. It skips project-owned documents and stops if ownership, chunk
+numbering or model identity changes during embedding. An incomplete document
+or a vector of the wrong dimension leaves the target pending. For Nomic, use
+the [separate candidate index](NOMIC_HELDOUT_CANDIDATE.md#preparing-a-separate-nomic-candidate-index).
+Recover missing original submissions from their owners before staging. Stored
+fragments can lose whitespace and cannot prove the original bytes.
+
 ## Oversized files during preprocessing
 
 If an oversized file prevents a safe inventory update, the Hub keeps the previous file references and reports `inventory_incomplete:oversized_file`. The project waits for a change or an explicit scan. At startup, the Hub schedules one check for changes made while it was offline. That check is immediate with filesystem watching disabled. Otherwise a new watcher attachment can resume work before the five-minute fallback. Reduce the file size or adjust the project limits, then refresh the project. A filesystem notification can also trigger a new scan. When a partial scan is safe, eligible files can still be indexed. During this work, `inventory_size_gap=true` marks the partial project. The `files` count describes retained references. The coverage summary reports `inventory_state=unknown` and excludes that count from `observed_inventory_files`. Project synthesis waits for a complete inventory. After the eligible files are processed, the Hub schedules a new scan in five minutes. A relevant watcher event or a newer inventory request can start that scan sooner. If the watcher is unavailable, refresh the project after correcting the file size and check that the size gap clears.
