@@ -150,6 +150,9 @@ runtime fingerprints, one retained-owner peak, cold-load time, and terminal
 cleanup digests, plus rankings and retrieval metrics. It contains no vectors
 or source text. The service submits the entire request set through one
 registered-owner workload and validates its observation and terminal receipt.
+Scoring normalizes each document vector once per evaluation and reuses it
+for every query in that evaluation. The normalized pool stays local to the
+call. The service never shares it between candidate runs.
 The HTTP handler checks both devices against the original operator ID,
 attestation digest and ordered document and query inputs. It requires each
 ranking to cover the full document pool and recomputes overall, language

@@ -5,6 +5,8 @@ import math
 import hashlib
 import json
 import re
+from collections.abc import Iterable, Iterator
+from operator import mul
 from typing import Any
 
 
@@ -107,43 +109,49 @@ def parse_heldout_retrieval_dataset(raw: bytes) -> tuple[dict[str, Any], str]:
     return dataset, hashlib.sha256(raw).hexdigest()
 
 
-def rank_embedding_vectors(query_vector: Any, documents: list[dict[str, Any]],
-                           document_vectors: list[Any]) -> list[tuple[float, str]]:
-    """Rank one query against already verified vectors from any candidate owner."""
-    if (type(documents) is not list or not documents or type(document_vectors) is not list
-            or len(documents) != len(document_vectors) or type(query_vector) is not list
-            or not query_vector or len(query_vector) > 4096):
-        raise ValueError("embedding result is incomplete")
-    dimension = len(query_vector)
-
-    def valid_vector(vector: Any) -> bool:
-        return (type(vector) is list and len(vector) == dimension
-                and all(_finite_number(value) for value in vector))
-
-    if not valid_vector(query_vector) or any(not valid_vector(row) for row in document_vectors):
+def _unit_vector(vector: Any, role: str) -> list[float]:
+    if (type(vector) is not list or not vector or len(vector) > 4096
+            or not all(_finite_number(value) for value in vector)):
         raise ValueError("query and document embedding dimensions or values are invalid")
-    query_values = [float(value) for value in query_vector]
-    query_norm = math.hypot(*query_values)
-    if not math.isfinite(query_norm) or query_norm == 0:
-        raise ValueError("query embedding output is invalid")
-    scored: list[tuple[float, str]] = []
+    values = [float(value) for value in vector]
+    norm = math.hypot(*values)
+    if not math.isfinite(norm) or norm == 0:
+        raise ValueError(f"{role} embedding output is invalid")
+    return [value / norm for value in values]
+
+
+def _unit_documents(documents: list[dict[str, Any]], document_vectors: list[Any]
+                    ) -> Iterator[tuple[str, list[float]]]:
+    if (type(documents) is not list or not documents or type(document_vectors) is not list
+            or len(documents) != len(document_vectors)):
+        raise ValueError("embedding result is incomplete")
     seen: set[str] = set()
     for doc, candidate in zip(documents, document_vectors, strict=True):
         document_id = doc.get("document_id") if type(doc) is dict else None
         if type(document_id) is not str or not document_id or document_id in seen:
             raise ValueError("candidate document identity is invalid")
         seen.add(document_id)
-        document_values = [float(value) for value in candidate]
-        document_norm = math.hypot(*document_values)
-        if not math.isfinite(document_norm) or document_norm == 0:
-            raise ValueError("document embedding output is invalid")
-        score = math.fsum((a / query_norm) * (b / document_norm)
-                          for a, b in zip(query_values, document_values, strict=True))
+        yield document_id, _unit_vector(candidate, "document")
+
+
+def _rank_documents(query_vector: Any, documents: Iterable[tuple[str, list[float]]]) -> list[tuple[float, str]]:
+    query = _unit_vector(query_vector, "query")
+    scored: list[tuple[float, str]] = []
+    for document_id, vector in documents:
+        if len(query) != len(vector):
+            raise ValueError("query and document embedding dimensions or values are invalid")
+        score = math.fsum(map(mul, query, vector))
         if not math.isfinite(score):
             raise ValueError("embedding output contains invalid values")
         scored.append((score, document_id))
     scored.sort(key=lambda item: (-item[0], item[1]))
     return scored
+
+
+def rank_embedding_vectors(query_vector: Any, documents: list[dict[str, Any]],
+                           document_vectors: list[Any]) -> list[tuple[float, str]]:
+    """Rank one query without retaining the normalized document pool."""
+    return _rank_documents(query_vector, _unit_documents(documents, document_vectors))
 
 
 def retrieval_metrics(cases: list[dict[str, Any]], ranked: dict[str, list[str]], *,
@@ -208,14 +216,17 @@ def retrieval_metrics(cases: list[dict[str, Any]], ranked: dict[str, list[str]],
 
 def retrieval_metrics_by_language(cases: list[dict[str, Any]], ranked: dict[str, list[str]], *,
                                   full_relevance: bool) -> dict[str, dict[str, float]]:
-    languages = sorted({case.get("language") for case in cases})
-    case_ids = {case.get("case_id") for case in cases if type(case) is dict}
-    if (any(type(language) is not str or not language for language in languages)
-            or len(case_ids) != len(cases) or set(ranked) != case_ids):
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for case in cases:
+        language = case.get("language") if type(case) is dict else None
+        if type(language) is not str or not language:
+            raise ValueError("retrieval case or ranking set is invalid")
+        groups.setdefault(language, []).append(case)
+    case_ids = {case.get("case_id") for case in cases}
+    if len(case_ids) != len(cases) or set(ranked) != case_ids:
         raise ValueError("retrieval case or ranking set is invalid")
     result = {}
-    for language in languages:
-        selected = [case for case in cases if case["language"] == language]
+    for language, selected in sorted(groups.items()):
         selected_ranked = {case["case_id"]: ranked[case["case_id"]] for case in selected}
         result[language] = retrieval_metrics(selected, selected_ranked, full_relevance=full_relevance)
     return result
@@ -249,14 +260,19 @@ def evaluate_retrieval_vectors(documents: list[dict[str, Any]], document_vectors
     if (type(cases) is not list or type(query_vectors) is not dict
             or any(type(case) is not dict for case in cases)):
         raise ValueError("retrieval evaluation inputs are invalid")
-    case_ids = [case.get("case_id") for case in cases]
-    if (any(type(case_id) is not str or not case_id for case_id in case_ids)
-            or len(set(case_ids)) != len(case_ids) or set(query_vectors) != set(case_ids)):
+    case_ids: list[str] = []
+    for case in cases:
+        case_id = case.get("case_id")
+        if type(case_id) is not str or not case_id:
+            raise ValueError("retrieval query vector identity is invalid")
+        case_ids.append(case_id)
+    if len(set(case_ids)) != len(case_ids) or set(query_vectors) != set(case_ids):
         raise ValueError("retrieval query vector identity is invalid")
+    # Reuse only within this evaluation. Never cache vectors across owners or runs.
+    pool = list(_unit_documents(documents, document_vectors))
     ranked = {
-        case["case_id"]: [document_id for _, document_id in rank_embedding_vectors(
-            query_vectors[case["case_id"]], documents, document_vectors)]
-        for case in cases
+        case_id: [document_id for _, document_id in _rank_documents(query_vectors[case_id], pool)]
+        for case_id in case_ids
     }
     return evaluate_retrieval_rankings(cases, ranked, full_relevance=full_relevance)
 
