@@ -505,6 +505,53 @@ def test_existing_card_export_lists_metadata_then_exports_local_rows(tmp_path: P
     assert "messages" not in rows[0]
 
 
+def test_existing_card_export_serializes_each_row_once_without_losing_benchmark_paths(tmp_path: Path, monkeypatch) -> None:
+    from tools.model_training import existing_cards
+
+    state, project = _write_existing_card_index(tmp_path)
+    with closing(sqlite3.connect(state / "preprocess.sqlite3")) as connection:
+        connection.execute("INSERT INTO module_cards VALUES (?, ?, ?, ?)",
+                           (str(project), "src", "rev1", json.dumps({"summary": "modul žluťoučký"})))
+        connection.execute("INSERT INTO project_cards VALUES (?, ?, ?)",
+                           (str(project), "rev2", json.dumps({"summary": "project fixture"})))
+        connection.commit()
+    cases = project / "cases.json"
+    cases.write_text(json.dumps({
+        "schema_version": 1, "case_set": "fixture",
+        "cases": [
+            {"id": "hit", "query": "find example", "expected_paths": ["src/example.py"]},
+            {"id": "missing", "query": "find missing", "expected_paths": ["src/missing.py"]},
+        ],
+    }), encoding="utf-8")
+    original = existing_cards._canonical
+    row_calls = []
+
+    def track(value):
+        if isinstance(value, dict) and {"id", "group_id", "text", "provenance"} <= value.keys():
+            row_calls.append(value["id"])
+        return original(value)
+
+    monkeypatch.setattr(existing_cards, "_canonical", track)
+    output = state / "cards.jsonl"
+    result = existing_cards.export_existing_cards(
+        state_dir=state, output_path=output, format="embedding-corpus",
+        benchmark_cases_file=cases, benchmark_root=project,
+    )
+    raw = output.read_bytes()
+    rows = [json.loads(line) for line in raw.splitlines()]
+    assert len(rows) == result["row_count"] == 3
+    assert row_calls == [row["id"] for row in rows]
+    assert raw == "".join(original(row) + "\n" for row in rows).encode("utf-8")
+    assert hashlib.sha256(raw).hexdigest() == result["dataset_sha256"]
+    manifest = json.loads(Path(result["manifest_path"]).read_text(encoding="utf-8"))
+    report = manifest["benchmark_inputs"]["retrieval_evaluation"]
+    assert report["prepared"] is True and report["status"] == "prepared_subset"
+    assert report["fully_resolved_case_count"] == 1
+    assert report["excluded_case_ids"] == ["missing"]
+    subset = json.loads((state / report["prepared_cases"]).read_text(encoding="utf-8"))
+    assert [case["id"] for case in subset["cases"]] == ["hit"]
+
+
 def test_existing_card_export_resume_drops_rows_missing_from_current_index(tmp_path: Path) -> None:
     from tools.model_training.existing_cards import export_existing_cards, list_existing_card_candidates
 

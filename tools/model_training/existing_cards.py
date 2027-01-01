@@ -608,17 +608,27 @@ def _export_existing_cards_locked(
         _validate_resume_output(output, manifest_path, format)
     staging = _prepare_staging(output)
 
-    rows: list[dict[str, Any]] = []
+    chunks: list[bytes] = []
+    group_ids: set[str] = set()
+    benchmark_rows: list[dict[str, Any]] = []
     output_bytes = 0
     counts = {"file_cards": 0, "module_cards": 0, "project_cards": 0, "missing_source_pairs": 0,
              "deterministic_cards_skipped": 0}
 
     def append_row(row: dict[str, Any]) -> None:
         nonlocal output_bytes
-        output_bytes += len(_canonical(row).encode("utf-8")) + 1
-        if len(rows) >= _MAX_EXPORT_ROWS or output_bytes > _MAX_EXPORT_BYTES:
+        encoded = (_canonical(row) + "\n").encode("utf-8")
+        output_bytes += len(encoded)
+        if len(chunks) >= _MAX_EXPORT_ROWS or output_bytes > _MAX_EXPORT_BYTES:
             raise ValueError("existing card export exceeds configured row or byte limit")
-        rows.append(row)
+        chunks.append(encoded)
+        group_ids.add(row["group_id"])
+        # The benchmark needs only already-exported path membership, not card text.
+        provenance = row["provenance"]
+        if benchmark_cases_file is not None and provenance.get("relative_path"):
+            benchmark_rows.append({"provenance": {
+                "root_id": provenance["root_id"], "relative_path": provenance["relative_path"],
+            }})
 
     with closing(_index_connection(database)) as connection:
         connection.execute("BEGIN")
@@ -681,9 +691,8 @@ def _export_existing_cards_locked(
                 append_row(exported)
                 counts["project_cards"] += 1
 
-    if not rows and not (resume and output.is_file()):
+    if not chunks and not (resume and output.is_file()):
         raise ValueError("no eligible existing Hub cards were found for this export format")
-    chunks = ((_canonical(row) + "\n").encode("utf-8") for row in rows)
     dataset_file = staging / "dataset.tmp"
     manifest_file = staging / "manifest.tmp"
     with _stage_bytes(dataset_file, chunks) as dataset_sha256:
@@ -694,15 +703,15 @@ def _export_existing_cards_locked(
             "data_class": "existing_local",
             "source": "already_indexed_preprocess_cards",
             "project_count": root_count,
-            "row_count": len(rows),
-            "group_count": len({row["group_id"] for row in rows}),
+            "row_count": len(chunks),
+            "group_count": len(group_ids),
             "counts": counts,
             "dataset_sha256": dataset_sha256,
             "model_calls": 0,
             "preprocessing_started": False,
             "benchmark_inputs": _benchmark_inputs(
                 staging=staging, state_root=state_root,
-                benchmark_cases_file=benchmark_cases_file, benchmark_root=benchmark_root, rows=rows,
+                benchmark_cases_file=benchmark_cases_file, benchmark_root=benchmark_root, rows=benchmark_rows,
             ),
         }
         with _stage_bytes(manifest_file, (_json_bytes(manifest),)):
@@ -712,7 +721,7 @@ def _export_existing_cards_locked(
         "success": True,
         "format": format,
         "output_path": str(output),
-        "row_count": len(rows),
+        "row_count": len(chunks),
         "project_count": root_count,
         "counts": counts,
         "manifest_path": str(manifest_path),
