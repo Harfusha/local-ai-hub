@@ -11,7 +11,8 @@ from tools.model_training.nomic_training_runner import _load_inputs
 from tools.model_training.pipeline_nomic_export import export_nomic_triplets, write_nomic_run
 
 
-def fixture_manifest(tmp_path, *, negative_first=False, rank_known=True):
+def fixture_manifest(tmp_path, *, negative_first=False, rank_known=True,
+                    group_id_scheme="project-id-sha256-v1"):
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
     cases = [
         ("Find arithmetic addition", "def add(a,b): return a+b", "class Garden: flowers = []"),
@@ -22,6 +23,7 @@ def fixture_manifest(tmp_path, *, negative_first=False, rank_known=True):
         group = hashlib.sha256(f"fixture-repo-{index}".encode()).hexdigest()
         sample = {"task_types": ["embedding"], "contract_version": "nomic-retrieval-observation-v1",
                   "group_id": group, "provenance": {"source": "synthetic-fixture", "repository_sha256": group,
+                      "group_id_scheme": group_id_scheme,
                       **({"candidate_order": "retrieval_observed_not_judged"} if rank_known else {})},
                   "input": {"query": query, "candidate_ids": ["n", "p"] if negative_first else ["p", "n"],
                             "candidate_texts": [negative, positive] if negative_first else [positive, negative]}}
@@ -70,6 +72,12 @@ def test_unrecorded_rank_cannot_establish_hard_negative(tmp_path):
     rows = export_nomic_triplets(fixture_manifest(tmp_path, negative_first=True, rank_known=False),
                                  synthetic_fixture=True)
     assert all(row["hard_negative"] is False and row["hard_negative_basis"] == "unassessed" for row in rows)
+
+
+def test_checkout_local_group_cannot_enter_nomic_split_export(tmp_path):
+    manifest = fixture_manifest(tmp_path, group_id_scheme="checkout-path-train-only-v1")
+    with pytest.raises(ValueError, match="repository-bound authorized source"):
+        export_nomic_triplets(manifest, synthetic_fixture=True)
 
 
 def test_synthetic_export_is_sealed_and_cannot_be_mistaken_for_real_data(tmp_path):
@@ -132,6 +140,7 @@ def test_direct_human_retrieval_labels_export_without_teacher_claim(tmp_path):
             "provenance": {
                 "source": "authorized-local-rag",
                 "repository_sha256": group,
+                "group_id_scheme": "project-id-sha256-v1",
                 "candidate_order": "retrieval_observed_not_judged",
                 "source_sha256": {
                     positive_id: hashlib.sha256(positive.encode()).hexdigest(),

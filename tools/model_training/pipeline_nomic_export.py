@@ -14,6 +14,8 @@ from .train_nomic_v2_moe import (
     _seal_manifest, _write_manifest_once, build_training_manifest, validate_disjoint_partitions,
 )
 
+GROUP_ID_SCHEME = "project-id-sha256-v1"
+
 
 def export_nomic_triplets(manifest: Mapping, *, synthetic_fixture: bool = False) -> list[dict]:
     if type(synthetic_fixture) is not bool:
@@ -27,6 +29,7 @@ def export_nomic_triplets(manifest: Mapping, *, synthetic_fixture: bool = False)
         expected_source = "synthetic-fixture" if synthetic_fixture else "authorized-local-rag"
         group = example["group_id"]
         if (source != expected_source or provenance.get("repository_sha256") != group
+                or provenance.get("group_id_scheme") != GROUP_ID_SCHEME
                 or len(group) != 64 or any(c not in "0123456789abcdef" for c in group)
                 or sample.get("contract_version") != "nomic-retrieval-observation-v1"):
             raise ValueError("embedding export requires a repository-bound authorized source")
