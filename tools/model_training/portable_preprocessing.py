@@ -85,6 +85,34 @@ def train_synthetic_preprocessing(manifest: Mapping) -> dict:
             "qualification": "not_assessed", "deployable": False}
 
 
+def orchestrator_adapter(manifest: Mapping):
+    """Bind a synthetic smoke job to a private snapshot of its manifest."""
+    from copy import deepcopy
+
+    snapshot = deepcopy(dict(manifest))
+    validate_preprocessing_data_class(snapshot, "synthetic-fixture")
+    expected = snapshot["sha256"]
+
+    def run(job: Mapping):
+        if job.get("manifest_sha256") != expected:
+            raise ValueError("job manifest digest differs from bound synthetic fixture")
+        if job.get("recipe") != {"trainer": "portable_preprocessing_smoke"}:
+            raise ValueError("job recipe does not select portable preprocessing smoke")
+        result = train_synthetic_preprocessing(snapshot)
+        return {
+            "trainer": "portable_preprocessing_smoke",
+            "dataset_manifest_sha256": expected,
+            "recipe_sha256": _digest(_RECIPE),
+            "output_sha256": result["artifact_sha256"],
+            "metrics": result["metrics"],
+            "qualification": "not_assessed",
+            "runtime_eligible": False,
+            "synthetic_only": True,
+        }
+
+    return run
+
+
 def main(argv=None):
     import argparse
     from pathlib import Path

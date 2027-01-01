@@ -77,6 +77,26 @@ def test_grounded_capture_review_and_preprocessing_export(tmp_path, monkeypatch,
     assert trained["deployable"] is False and trained["qualification"] == "not_assessed"
     assert trained["metrics"]["test"]["count"] == 1
     assert len(trained["artifact_sha256"]) == 64
+    from local_ai_hub.training_orchestrator import TrainingOrchestrator
+    from tools.model_training.portable_preprocessing import orchestrator_adapter
+
+    bound_manifest = deepcopy(manifest)
+    adapter = orchestrator_adapter(bound_manifest)
+    bound_manifest["examples"].clear()
+    with pytest.raises(ValueError, match="digest"):
+        adapter({"manifest_sha256": "0" * 64, "recipe": {"trainer": "portable_preprocessing_smoke"}})
+    with pytest.raises(ValueError, match="recipe"):
+        adapter({"manifest_sha256": manifest["sha256"], "recipe": {"trainer": "other"}})
+    orchestrator = TrainingOrchestrator(pipeline)
+    orchestrator.enqueue("portable-preprocess", {"trainer": "portable_preprocessing_smoke"}, manifest["sha256"])
+    restarted = TrainingOrchestrator(ModelPipelineStore(tmp_path / "pipeline.sqlite3"))
+    restarted.register("portable_preprocessing_smoke", adapter)
+    with pytest.raises(ValueError, match="resource admission denied"):
+        restarted.run("portable-preprocess", admit=lambda _: False)
+    receipt = restarted.run("portable-preprocess", admit=lambda _: True)
+    assert receipt["state"] == "complete", receipt
+    assert receipt["output_sha256"] == trained["artifact_sha256"]
+    assert receipt["runtime_eligible"] is False
     manifest_file = tmp_path / "synthetic-manifest.json"
     manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
     digest = hashlib.sha256(manifest_file.read_bytes()).hexdigest()
