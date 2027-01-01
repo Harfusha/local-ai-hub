@@ -18,8 +18,12 @@ def fresh_stock_staging_request(config: dict, install_dir: Path, *, allow_downlo
     if config.get("features", {}).get("pull_models_during_setup") is not True:
         return None
     policy = config.get("recipe_discovery", {})
-    keys = policy.get("trusted_public_keys") if isinstance(policy, dict) else None
-    if not isinstance(keys, (list, tuple)) or not keys or any(type(key) is not str for key in keys):
+    keys = policy.get("trusted_public_keys", ()) if isinstance(policy, dict) else ()
+    if not isinstance(keys, (list, tuple)) or any(type(key) is not str for key in keys):
+        return None
+    from .recipe_release_catalog import effective_recipe_keys
+    keys = effective_recipe_keys(tuple(keys))
+    if not keys:
         return None
     raw = policy.get("models_root") or os.environ.get("LOCAL_AI_HUB_MODELS_ROOT")
     if raw is None and sys.platform == "win32":

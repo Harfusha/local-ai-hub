@@ -139,7 +139,8 @@ def verify_recipe_record(state: Path, record: dict, *, trusted_public_keys: tupl
         if path.resolve() != path or not path.is_file() or path.stat().st_size > 4096:
             return False
         envelope = json.loads(path.read_bytes())
-        trusted = set(trusted_public_keys)
+        from .recipe_release_catalog import effective_recipe_keys
+        trusted = set(effective_recipe_keys(trusted_public_keys))
         try:
             local = _key(state, create=False).public_key().public_bytes(
                 serialization.Encoding.Raw, serialization.PublicFormat.Raw)
@@ -167,9 +168,11 @@ def validate_signed_recipe_bundle(bundle: dict, *, trusted_public_keys: tuple[st
             or bundle["schema"] != "hub-signed-recipe-bundle/1"
             or type(bundle["record"]) is not dict or type(bundle["signature"]) is not dict):
         raise ValueError("recipe_signed_bundle_invalid")
+    from .recipe_release_catalog import effective_recipe_keys
+
     record, envelope = bundle["record"], bundle["signature"]
     review = record.get("qualification_review")
-    if (not _verify_envelope(record, envelope, set(trusted_public_keys))
+    if (not _verify_envelope(record, envelope, set(effective_recipe_keys(trusted_public_keys)))
             or record.get("schema_version") != 1 or record.get("qualification_status") != "qualified"
             or not isinstance(record.get("candidate_id"), str) or not record["candidate_id"]
             or not isinstance(review, dict) or review.get("activation_authorized") is not False
@@ -196,6 +199,9 @@ def validate_signed_recipe_bundle(bundle: dict, *, trusted_public_keys: tuple[st
 
 def bundled_signed_recipes(*, trusted_public_keys: tuple[str, ...], directory=None) -> list[dict]:
     """Read bounded, explicitly trusted release bundles from installed package data."""
+    from .recipe_release_catalog import effective_recipe_keys
+
+    trusted_public_keys = effective_recipe_keys(trusted_public_keys)
     if not trusted_public_keys:
         return []
     if directory is None:

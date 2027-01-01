@@ -249,6 +249,17 @@ implied by a settings receipt.
 
 ## Fresh setup staging
 
+Release maintainers can prepare package data from already signed, qualified
+stock bundles with `python tools/build_qualified_recipe_catalog.py`. Supply
+each bundle with `--bundle`, each approved Ed25519 public key with
+`--trusted-public-key`, and a new absolute directory with `--output`.
+Review the generated `qualified_recipe_trust.json` and `qualified_recipes/`
+before including them under `src/local_ai_hub/data/` in a release.
+The builder verifies signatures and exact stock identities. Installed
+packages trust these reviewed public keys automatically. No private keys,
+weights, or activation authority are included. Without a released catalog
+or explicitly configured trusted keys, fresh setup cannot stage recipes.
+
 Fresh setup stages compatible signed stock recipes when model provisioning is
 enabled and `recipe_discovery.trusted_public_keys` contains approved release
 signers. Existing installations and explicit Ollama-only selections are left
