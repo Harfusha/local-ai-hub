@@ -13,7 +13,8 @@ import uuid
 
 def prepare_request(args: dict, *, root: Path) -> dict:
     required = {"action", "confirmed", "request_path", "request_sha256"}
-    if (type(args) is not dict or set(args) not in (required, required | {"comparison_kind"})
+    if (type(args) is not dict or not required <= set(args) or set(args) - required - {"comparison_kind", "campaign_confirmed"}
+            or ("campaign_confirmed" in args and args["campaign_confirmed"] is not True)
             or args["action"] not in {"evaluate_cpu_preprocessing_recipes", "evaluate_cpu_embedding_recipes",
                 "evaluate_cuda_preprocessing_recipes", "smoke_staged_cpu_preprocessing", "smoke_staged_cuda_preprocessing",
                 "preview_qualified_cpu_preprocessing_settings", "apply_qualified_cpu_preprocessing_settings",
@@ -59,6 +60,8 @@ def prepare_request(args: dict, *, root: Path) -> dict:
     if selected_action in {"evaluate_cuda_preprocessing_recipes", "smoke_staged_cuda_preprocessing"}:
         fields |= {"gpu_identity", "gpu_limit_mib"}
     campaign = {"campaign_id", "repetitions"}
+    if campaign <= set(data) and args.get("campaign_confirmed") is not True:
+        raise ValueError("Explicit confirmation of repeated campaign execution is required.")
     allowed = (fields, fields | campaign) if selected_action in {
         "evaluate_cpu_preprocessing_recipes", "evaluate_cuda_preprocessing_recipes", "evaluate_cpu_embedding_recipes"
     } else (fields,)

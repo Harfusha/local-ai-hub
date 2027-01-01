@@ -47,6 +47,15 @@ def test_embedding_request_requires_its_own_fields(tmp_path):
     assert payload["action"] == args["action"] and payload["confirm"] is True
     desktop_args = {**args, "action": "evaluate_cpu_preprocessing_recipes", "comparison_kind": "embedding"}
     assert m.prepare_request(desktop_args, root=tmp_path)["action"] == "evaluate_cpu_embedding_recipes"
+    data.update(campaign_id="d" * 64, repetitions=3)
+    raw = json.dumps(data).encode()
+    path.write_bytes(raw)
+    campaign_args = {**desktop_args, "request_sha256": hashlib.sha256(raw).hexdigest()}
+    with pytest.raises(ValueError, match="repeated campaign"):
+        m.prepare_request(campaign_args, root=tmp_path)
+    assert m.prepare_request({**campaign_args, "campaign_confirmed": True}, root=tmp_path)["repetitions"] == 3
+    with pytest.raises(ValueError):
+        m.prepare_request({**campaign_args, "campaign_confirmed": False}, root=tmp_path)
     with pytest.raises(ValueError):
         m.prepare_request({**desktop_args, "comparison_kind": "unknown"}, root=tmp_path)
     with pytest.raises(ValueError):

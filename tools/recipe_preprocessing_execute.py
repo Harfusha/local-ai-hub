@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
                    "smoke_staged_cpu_preprocessing" if args.smoke_staged else
                    "evaluate_cpu_embedding_recipes" if args.embedding else
                    "evaluate_cuda_preprocessing_recipes" if args.cuda else "evaluate_cpu_preprocessing_recipes"),
-        "confirmed": True,
+        "confirmed": True, "campaign_confirmed": True,
         "request_path": args.request, "request_sha256": args.sha256,
     })
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))

@@ -6,6 +6,7 @@ struct Inputs {
     path: String,
     sha256: String,
     confirmed: bool,
+    campaign_confirmed: bool,
     mode: u8,
 }
 
@@ -85,6 +86,7 @@ pub(super) fn controls(
             });
             if previous_mode != inputs.mode {
                 inputs.confirmed = false;
+                inputs.campaign_confirmed = false;
             }
             ui.label(label(
                 locale,
@@ -96,6 +98,12 @@ pub(super) fn controls(
             let changed_hash = ui.text_edit_singleline(&mut inputs.sha256).changed();
             if changed_path || changed_hash {
                 inputs.confirmed = false;
+                inputs.campaign_confirmed = false;
+            }
+            if matches!(inputs.mode, 0 | 5 | 6) {
+                ui.checkbox(&mut inputs.campaign_confirmed, label(locale,
+                    "Authorize all repetitions if this request contains a campaign.",
+                    "Schvaluji všechna opakování, pokud požadavek obsahuje kampaň."));
             }
             ui.checkbox(
                 &mut inputs.confirmed,
@@ -171,6 +179,10 @@ pub(super) fn controls(
                 if inputs.mode == 5 {
                     args["comparison_kind"] = json!("embedding");
                 }
+                if inputs.campaign_confirmed && matches!(inputs.mode, 0 | 5 | 6) {
+                    args["campaign_confirmed"] = json!(true);
+                }
+                inputs.campaign_confirmed = false;
                 request = Some(super::request("model_manage", args));
             }
         },

@@ -118,6 +118,7 @@ def test_native_embedding_campaign_signs_reviews_and_publishes_only_exact_eviden
     encoded = json.dumps(dispatch).encode()
     request_path.write_bytes(encoded)
     prepared = prepare_request({"action": "evaluate_cpu_embedding_recipes", "confirmed": True,
+        "campaign_confirmed": True,
         "request_path": str(request_path), "request_sha256": hashlib.sha256(encoded).hexdigest()}, root=tmp_path)
     assert prepared["campaign_id"] == plan["campaign_id"] and prepared["repetitions"] == 3
     with pytest.raises(ValueError, match="authorization_required"):
