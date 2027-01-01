@@ -329,10 +329,20 @@ class DeterministicAnalysisMixin(DeterministicState):
                     exact_items = get_many([eid for _ev, eid in evidence_batch], verify=True)
                 else:
                     exact_items = [self.evidence.get(eid, verify=True) for _ev, eid in evidence_batch]
-                for (_ev, eid), exact in zip(evidence_batch, exact_items):
+                for (ev, eid), exact in zip(evidence_batch, exact_items):
                     if raw_count >= max_raw_evidence:
                         break
                     if not exact.get("success", True) or exact.get("stale"):
+                        # The original pointer remains available, but explicitly
+                        # distinguish failed source verification from a budget omission.
+                        omitted_evidence.append({
+                            "evidence_id": eid, "path": ev.get("path"),
+                            "start_line": ev.get("start_line"), "end_line": ev.get("end_line"),
+                            "reason": (
+                                "evidence_unavailable" if not exact.get("success", True)
+                                else "evidence_source_stale"
+                            ),
+                        })
                         continue
                     text = str(exact.get("text", ""))
                     block = f"\n--- {eid} {exact.get('path')}:{exact.get('start_line')}-{exact.get('end_line')} ---\n{text}"

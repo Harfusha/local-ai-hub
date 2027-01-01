@@ -183,3 +183,61 @@ def test_context_pack_keeps_optional_symbol_failure_nonfatal():
     assert result["success"] is True
     assert result["context"] == "DETERMINISTIC FACTS:\nfacts"
     assert result["truncated"] is False
+
+
+def test_context_pack_names_stale_and_unavailable_exact_evidence():
+    refs = [
+        {"evidence_id": name, "path": f"{name}.py", "start_line": 2, "end_line": 4}
+        for name in ("stale", "missing", "ready", "huge")
+    ]
+    failed = {"success": False, "error": "evidence not found"}
+    receipts = {
+        "stale": {**refs[0], "success": True, "stale": True,
+                  "source_verified": False, "text": "STALE_TEXT"},
+        "missing": failed,
+        "ready": {**refs[2], "success": True, "stale": False,
+                  "source_verified": True, "text": "CURRENT_TEXT"},
+        "huge": {**refs[3], "success": True, "stale": False,
+                 "source_verified": True, "text": "too large" * 100},
+    }
+
+    class SingleEvidence:
+        def get(self, eid, *, verify):
+            assert verify is True
+            return receipts[eid]
+
+    class BatchEvidence(SingleEvidence):
+        def get_many(self, ids, *, verify):
+            return [self.get(eid, verify=verify) for eid in ids]
+
+    for store in (SingleEvidence(), BatchEvidence()):
+        engine = object.__new__(DeterministicEngine)
+        engine.code_index = None
+        engine.evidence = store
+        engine.query = lambda *_args, **_kwargs: {"success": True, "evidence": refs}
+        engine.render_answer = lambda *_args, **_kwargs: "facts"
+        engine._root = lambda root: root
+
+        result = engine.context_pack("C:/repo", "run", max_chars=160, max_raw_evidence=4)
+        assert result["success"] is True
+        assert result["truncated"] is True  # only the oversized fresh block
+        assert result["evidence"] == refs
+        assert "CURRENT_TEXT" in result["context"]
+        assert "STALE_TEXT" not in result["context"]
+        assert "too large" not in result["context"]
+        assert result["omitted_evidence"] == [
+            {**refs[0], "reason": "evidence_source_stale"},
+            {**refs[1], "reason": "evidence_unavailable"},
+            {**refs[3], "reason": "complete_source_exceeds_context_budget"},
+        ]
+
+        # Missing/stale evidence is not a budget truncation, and does not
+        # consume the fresh-evidence count.
+        result = engine.context_pack("C:/repo", "run", max_chars=160, max_raw_evidence=1)
+        assert result["success"] is True
+        assert result["truncated"] is False
+        assert "CURRENT_TEXT" in result["context"]
+        assert result["omitted_evidence"] == [
+            {**refs[0], "reason": "evidence_source_stale"},
+            {**refs[1], "reason": "evidence_unavailable"},
+        ]
