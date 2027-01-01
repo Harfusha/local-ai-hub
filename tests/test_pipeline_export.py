@@ -81,6 +81,20 @@ def test_preprocessing_export_rejects_other_or_missing_teacher_task(task):
         export_preprocessing_sft_rows({"task_type": "preprocessing", "examples": [example]})
 
 
+def test_file_card_normalization_reconstructs_exact_bytes():
+    import hashlib
+    from tools.model_training.pipeline_export import _source_matches_original
+
+    raw = b"first\r\nsecond\nthird\rfourth"
+    digest = hashlib.sha256(raw).hexdigest()
+    text = "first\nsecond\nthird\nfourth"
+    assert _source_matches_original(text, digest, "CLR")
+    assert not _source_matches_original(text.replace("second", "changed"), digest, "CLR")
+    assert not _source_matches_original(text, digest, "LCR")
+    assert not _source_matches_original(text, digest, None)
+    assert not _source_matches_original(text, "a" * 64, None)
+
+
 def test_file_card_capture_provenance_preserves_original_byte_hash():
     import hashlib
 

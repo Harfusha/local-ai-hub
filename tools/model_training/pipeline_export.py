@@ -11,6 +11,25 @@ from pathlib import Path
 from typing import Any, Mapping
 
 
+def _source_matches_original(text: str, original_hash: str, styles: Any) -> bool:
+    """Verify UTF-8 bytes before accepting a normalized file-card source."""
+    def digest(value: str) -> str:
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    if "\r" in text:
+        return False
+    if styles is None:
+        # Older captures can be verified when newline style was uniform.
+        return any(digest(text.replace("\n", ending)) == original_hash for ending in ("\n", "\r\n", "\r"))
+    if (type(styles) is not str or len(styles) != text.count("\n")
+            or any(style not in "LCR" for style in styles)):
+        return False
+    pieces = text.split("\n")
+    endings = {"L": "\n", "C": "\r\n", "R": "\r"}
+    original = "".join(piece + endings[style] for piece, style in zip(pieces, styles)) + pieces[-1]
+    return digest(original) == original_hash
+
+
 def validate_preprocessing_data_class(manifest: Mapping[str, Any], data_class: str) -> None:
     """Bind the declared data class to every sealed example's provenance."""
     from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
@@ -159,14 +178,17 @@ def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list
             raise ValueError(f"{prefix} conflicting model versions")
         provenance = dict(provenance)
         original_hash = provenance.get("source_sha256")
-        if original_hash is not None and original_hash != digest:
-            if (provenance.get("source") != "preprocess_file_card" or not isinstance(original_hash, str)
-                    or len(original_hash) != 64 or any(c not in "0123456789abcdef" for c in original_hash)):
+        if provenance.get("source") == "preprocess_file_card":
+            if (type(original_hash) is not str or len(original_hash) != 64
+                    or any(c not in "0123456789abcdef" for c in original_hash)
+                    or not _source_matches_original(source_text, original_hash, provenance.get("source_newline_styles"))):
                 raise ValueError(f"{prefix} source provenance hash differs from captured text")
-            # File-card capture hashes original bytes, then normalizes UTF-8 newlines.
-            provenance["original_source_sha256"] = original_hash
-            provenance["source_sha256"] = digest
-            provenance["source_normalization"] = "utf8_newlines_lf_v1"
+            if original_hash != digest:
+                provenance["original_source_sha256"] = original_hash
+                provenance["source_sha256"] = digest
+                provenance["source_normalization"] = "utf8_newlines_lf_v1"
+        elif original_hash is not None and original_hash != digest:
+            raise ValueError(f"{prefix} source provenance hash differs from captured text")
         if not isinstance(contract_version, str) or not contract_version.strip():
             raise ValueError(f"{prefix} has no contract version")
         if not isinstance(model_version, str) or not model_version.strip():

@@ -44,6 +44,8 @@ def test_authorized_current_file_card_enters_raw_pipeline_and_teacher_queue(tmp_
     assert record["sample"]["input"]["source"] == source_text
     assert record["sample"]["result"]["summary"] == "Defines reserve behavior."
     assert record["sample"]["quality"] == {"status": "unreviewed"}
+    newline_style = "C" if b"\r\n" in source_path.read_bytes() else "L"
+    assert record["sample"]["provenance"]["source_newline_styles"] == newline_style * source_text.count("\n")
     claim = pipeline.claim_teacher_job(captured["queue_id"], "fixture-teacher")
     assert claim["task"] == "preprocessing"
     assert claim["record_id"] == captured["record_id"]

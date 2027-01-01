@@ -773,7 +773,14 @@ class PreprocessCardStoreMixin(PreprocessState):
             if (len(raw_source) > 16_384
                     or hashlib.sha256(raw_source).hexdigest() != source_hash):
                 return None
-            source_text = raw_source.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            import re
+
+            original_text = raw_source.decode("utf-8")
+            newline_styles = "".join(
+                "C" if ending == "\r\n" else "R" if ending == "\r" else "L"
+                for ending in re.findall(r"\r\n|\r|\n", original_text)
+            )
+            source_text = original_text.replace("\r\n", "\n").replace("\r", "\n")
         except (OSError, UnicodeDecodeError, ValueError):
             return None
         source_id = hashlib.sha256((scope + "\\0" + relative.as_posix()).encode("utf-8")).hexdigest()
@@ -791,6 +798,7 @@ class PreprocessCardStoreMixin(PreprocessState):
                 "source": "preprocess_file_card",
                 "source_id": source_id,
                 "source_sha256": source_hash,
+                "source_newline_styles": newline_styles,
                 "card_key": card_key,
                 "model_version": model,
             },
