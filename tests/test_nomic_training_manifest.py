@@ -108,3 +108,26 @@ def test_nomic_recipe_rejects_other_model_families_and_invalid_parameters():
         build_training_manifest(epochs=0)
     with pytest.raises(ValueError, match="temperature"):
         build_training_manifest(temperature=float("nan"))
+
+
+def test_nomic_split_normalizes_each_text_once_for_pairwise_comparisons(monkeypatch):
+    from tools.model_training import train_nomic_v2_moe as trainer
+
+    original = trainer._norm_text
+    calls = []
+
+    def track(text):
+        calls.append(text)
+        return original(text)
+
+    rows = _rows()
+    monkeypatch.setattr(trainer, "_norm_text", track)
+    result = validate_disjoint_partitions(rows)
+    assert result["counts"] == {"train": 1, "validation": 1, "holdout": 1}
+    # Triplet hashes, exact comparison keys, and shingle preparation remain.
+    # No extra normalization may occur per cross-partition comparison.
+    assert len(calls) <= 11 * len(rows)
+
+    rows[2]["negative"] = rows[0]["query"].upper()
+    with pytest.raises(ValueError, match="exact text"):
+        validate_disjoint_partitions(rows)

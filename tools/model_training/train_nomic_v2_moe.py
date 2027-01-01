@@ -219,15 +219,16 @@ def validate_disjoint_partitions(rows: Sequence[Mapping[str, Any]]) -> dict[str,
         raise ValueError("Nomic split duplicate scan exceeds bounded comparison budget")
     if sum(len(text) for split in splits for text in raw_texts[split]) > _MAX_TOTAL_SPLIT_TEXT_CHARS:
         raise ValueError("Nomic split duplicate scan exceeds bounded total text budget")
+    # Normalize each bounded immutable text once for repeated exact comparisons.
     text_rows = {
-        split: [(text, _char_shingles(text)) for text in raw_texts[split]]
+        split: [(_norm_text(text), _char_shingles(text)) for text in raw_texts[split]]
         for split in splits
     }
     for index, left in enumerate(splits):
         for right in splits[index + 1:]:
             for left_text, left_shingles in text_rows[left]:
                 for right_text, right_shingles in text_rows[right]:
-                    if _norm_text(left_text) == _norm_text(right_text):
+                    if left_text == right_text:
                         raise ValueError(f"partition leakage detected between {left} and {right} on exact text")
                     if left_shingles and right_shingles:
                         overlap = len(left_shingles & right_shingles) / len(left_shingles | right_shingles)
