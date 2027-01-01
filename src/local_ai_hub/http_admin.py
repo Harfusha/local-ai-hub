@@ -1070,8 +1070,19 @@ class HTTPAdminMixin:
                 return held("nomic_shadow_cleanup_unconfirmed", 503, unknown=True)
             if result.get("success") is not True:
                 code = result.get("error_code")
-                return held(code if type(code) is str and re.fullmatch(r"[a-z0-9_]{1,96}", code)
-                            else "nomic_shadow_candidate_held", 409)
+                code = code if type(code) is str and re.fullmatch(r"[a-z0-9_]{1,96}", code) else "nomic_shadow_candidate_held"
+                response = {"success": False, "error_code": code, "status_code": 409,
+                            "candidate_only": True, "production_authorized": False, "qualified": False,
+                            "activation_allowed": False, "terminal": True, "retryable": False,
+                            "request_dispatched": True}
+                if result.get("cancelled") is True:
+                    response["cancelled"] = True
+                binding = result.get("artifact_binding")
+                if (result.get("stale_candidate_retained") is True and type(binding) is dict
+                        and type(binding.get("artifact_sha256")) is str
+                        and re.fullmatch(r"[a-f0-9]{64}", binding["artifact_sha256"])):
+                    response.update(stale_candidate_retained=True, artifact_sha256=binding["artifact_sha256"])
+                return response
             if (result.get("candidate_only") is not True or result.get("production_authorized") is not False
                     or result.get("qualified") is not False or result.get("activation_allowed") is not False
                     or result.get("owner_receipt_verified") is not True):

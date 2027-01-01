@@ -100,6 +100,22 @@ class ShadowApiTests(unittest.TestCase):
         self.assertNotIn("index_path", result)
         self.assertNotIn("raw_receipts", result)
 
+    def test_dispatched_hold_does_not_claim_not_sent_and_keeps_safe_receipt(self):
+        result, calls = self._call_admin(payload(), {
+            "success": False, "error_code": "nomic_shadow_cancelled", "cancelled": True,
+            "stale_candidate_retained": True, "index_path": "private/path.sqlite3",
+            "artifact_binding": {"artifact_sha256": "a" * 64, "raw": "private"},
+        })
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(result["request_dispatched"])
+        self.assertTrue(result["cancelled"])
+        self.assertTrue(result["stale_candidate_retained"])
+        self.assertEqual(result["artifact_sha256"], "a" * 64)
+        self.assertNotIn("operation_not_started", result)
+        self.assertNotIn("request_not_sent", result)
+        self.assertNotIn("index_path", result)
+        self.assertNotIn("artifact_binding", result)
+
     def test_auth_schema_journal_and_expiry_fail_before_service(self):
         valid = payload()
         cases = [
