@@ -85,3 +85,29 @@ def test_telemetry_resolve_errors_clears_failures_crashes_and_errors(tmp_path):
     finally:
         store.close()
 
+
+
+def test_duration_quantiles_sort_each_cohort_sample_once(monkeypatch):
+    import builtins
+    from local_ai_hub import telemetry
+    from local_ai_hub.telemetry_aggregates import TelemetryAggregateMixin
+
+    sorts = []
+
+    def counted(values, *args, **kwargs):
+        result = builtins.sorted(values, *args, **kwargs)
+        sorts.append(len(result))
+        return result
+
+    monkeypatch.setattr(telemetry, "sorted", counted, raising=False)
+    rows = [
+        ("inference", "", value, 1, 0, 0, 0, 1, 1)
+        for value in (8.0, 1.0, 4.0, 2.0, None)
+    ] + [("http", "", 15.0, 1, 0, 0, 0, 1, 1)]
+    cohorts = TelemetryAggregateMixin._cohort_summary(rows)
+    inference = cohorts["inference"]
+    assert (inference["p50_duration_ms"], inference["p95_duration_ms"], inference["p99_duration_ms"]) == (3.0, 8.0, 8.0)
+    assert inference["duration_unknown_events"] == 1
+    assert cohorts["agent_http"]["p50_duration_ms"] == 15.0
+    assert cohorts["internal"]["p95_duration_ms"] is None
+    assert sorts == [1, 4]

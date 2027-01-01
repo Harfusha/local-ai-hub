@@ -19,6 +19,7 @@ from .telemetry import (
     _encode_error_page_cursor,
     _laya_decision_report,
     _percentile,
+    _duration_percentiles,
     _tail_latency,
 )
 from . import telemetry as services_module
@@ -372,6 +373,7 @@ class TelemetryAggregateMixin:
         for name, values in cohorts.items():
             events = int(values["events"])
             durations = values["durations"]
+            p50, p95, p99 = _duration_percentiles(durations)
             result[name] = {
                 "events": events,
                 "failures": int(values["failures"]),
@@ -381,9 +383,9 @@ class TelemetryAggregateMixin:
                     round(values["failures"] / values["outcomes_observed"], 4)
                     if values["outcomes_observed"] else None
                 ),
-                "p50_duration_ms": _percentile(durations, 0.50) if durations else None,
-                "p95_duration_ms": _percentile(durations, 0.95) if durations else None,
-                "p99_duration_ms": _percentile(durations, 0.99) if durations else None,
+                "p50_duration_ms": p50,
+                "p95_duration_ms": p95,
+                "p99_duration_ms": p99,
                 "duration_observed_events": len(durations),
                 "duration_unknown_events": events - len(durations),
                 "retry_count": int(values["retry_count"]) if values["retry_count_observed_events"] else None,
@@ -462,6 +464,9 @@ class TelemetryAggregateMixin:
         queue_ages = [float(row[0] or 0) for row in queue_rows[:1000]]
         queue_age_observed = int(metrics[13] or 0)
         queue_age_unknown = max(0, int(metrics[14] or 0) - queue_age_observed)
+        avg_age = round(sum(queue_ages) / len(queue_ages), 1) if queue_ages else None
+        p95_age = _percentile(queue_ages, 0.95) if queue_ages else None
+        max_age = round(max(queue_ages), 1) if queue_ages else None
         routes = [
             {"route": str(row[0]), "events": int(row[1]), "failures": int(row[2]),
              "outcomes_observed": int(row[3]), "outcomes_unknown": int(row[4]),
@@ -503,12 +508,12 @@ class TelemetryAggregateMixin:
                 "sampled_events": len(queue_ages),
                 "sample_limit": 1000,
                 "sample_truncated": queue_age_observed > len(queue_ages),
-                "avg_age_ms": round(sum(queue_ages) / len(queue_ages), 1) if queue_ages else None,
-                "p95_age_ms": _percentile(queue_ages, 0.95) if queue_ages else None,
-                "max_age_ms": round(max(queue_ages), 1) if queue_ages else None,
-                "avg_queue_age_ms": round(sum(queue_ages) / len(queue_ages), 1) if queue_ages else None,
-                "p95_queue_age_ms": _percentile(queue_ages, 0.95) if queue_ages else None,
-                "max_queue_age_ms": round(max(queue_ages), 1) if queue_ages else None,
+                "avg_age_ms": avg_age,
+                "p95_age_ms": p95_age,
+                "max_age_ms": max_age,
+                "avg_queue_age_ms": avg_age,
+                "p95_queue_age_ms": p95_age,
+                "max_queue_age_ms": max_age,
             },
             "outcomes": {
                 "terminal": int(outcome[0]), "retryable": int(outcome[1]),
@@ -1040,6 +1045,7 @@ class TelemetryAggregateMixin:
                 "cache_read": self.cloud_cache_read_token_cost_usd_per_million,
                 "cache_write": self.cloud_cache_write_token_cost_usd_per_million,
             })
+        p50, p95, p99 = _duration_percentiles(durations)
         res = {
             "enabled": True, "window_days": bounded_days, "scope": scope,
             "process_started_at": self.process_started_at if scope == "process" else None, "events": total,
@@ -1088,9 +1094,9 @@ class TelemetryAggregateMixin:
             "estimated_savings_pricing_mode": pricing_mode,
             "estimated_savings_usd": estimated_savings_usd,
             "avg_duration_ms": round(float(row[6]), 1) if row[6] is not None else None,
-            "p50_duration_ms": _percentile(durations, 0.50) if durations else None,
-            "p95_duration_ms": _percentile(durations, 0.95) if durations else None,
-            "p99_duration_ms": _percentile(durations, 0.99) if durations else None,
+            "p50_duration_ms": p50,
+            "p95_duration_ms": p95,
+            "p99_duration_ms": p99,
             "aggregate_duration_scope": "inference_only", "cohorts": cohorts,
             "failures": int(row[7]),
             "outcomes_observed": int(row[8]), "outcomes_unknown": int(row[9]),

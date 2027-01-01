@@ -340,12 +340,26 @@ def _clean_savings_breakdown(value: Any) -> str:
 def _percentile(values: list[float], pct: float) -> float:
     if not values:
         return 0.0
-    ordered = sorted(float(x) for x in values)
+    return _ordered_percentile(sorted(float(x) for x in values), pct)
+
+
+def _ordered_percentile(ordered: list[float], pct: float) -> float:
+    if not ordered:
+        return 0.0
     if pct == 0.50 and len(ordered) % 2 == 0:
         middle = len(ordered) // 2
         return round((ordered[middle - 1] + ordered[middle]) / 2, 1)
     idx = max(0, min(len(ordered) - 1, int(round((len(ordered) - 1) * pct))))
     return round(ordered[idx], 1)
+
+
+def _duration_percentiles(values: list[float]) -> tuple[float | None, float | None, float | None]:
+    """Compute the three duration quantiles from one identical sample order."""
+    if not values:
+        return None, None, None
+    ordered = sorted(float(x) for x in values)
+    return (_ordered_percentile(ordered, 0.50), _ordered_percentile(ordered, 0.95),
+            _ordered_percentile(ordered, 0.99))
 
 
 def _tail_latency(rows: list[tuple[Any, ...]], key_name: str) -> list[dict[str, Any]]:
