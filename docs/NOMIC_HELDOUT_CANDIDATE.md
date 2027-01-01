@@ -361,6 +361,13 @@ false even when the stored digests agree. Never derive this mapping from
 paths in the databases. Each project file must have exactly one owner matching
 the resolved root. Standalone documents must have no project file owner.
 
+The standalone inventory recomputes each source ID from the root digest,
+workspace and original path. A repeated but inconsistent ID leaves the
+inventory unknown even when the candidate map and payload agree. For a
+direct, isolated standalone candidate, every mapped path must have exactly
+the declared number of chunks with consecutive integer ordinals from zero.
+Residual chunks in any workspace also invalidate an empty candidate.
+
 For frozen projects indexed by the full RAG scanner, explicitly pass
 `scan_full_projects=True` with `workspace_roots=` and the complete candidate
 configuration. This reads the authorized directories using the full indexer's

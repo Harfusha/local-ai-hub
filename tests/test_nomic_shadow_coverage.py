@@ -73,6 +73,7 @@ def _source_db(*, with_receipts=True):
 
 def _candidate_db():
     con = _source_db(with_receipts=False)
+    con.execute("CREATE TABLE chunks(workspace TEXT, path TEXT, chunk_no INTEGER)")
     con.execute("""
         CREATE TABLE nomic_shadow_source_map(
             candidate_workspace TEXT NOT NULL, candidate_path TEXT NOT NULL,
@@ -109,7 +110,9 @@ def _insert_original(con, content="original source", *, generation=1, raw_digest
         INSERT INTO rag_original_sources VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
     """, (
         "standalone", "note.md", hashlib.sha256(b"root").hexdigest(),
-        "ragdoc:" + hashlib.sha256(b"source-id").hexdigest(), generation, raw_digest,
+        "ragdoc:" + hashlib.sha256(
+            (hashlib.sha256(b"root").hexdigest() + "\0standalone\0note.md").encode()
+        ).hexdigest(), generation, raw_digest,
         hashlib.sha256(indexed_input.encode("utf-8")).hexdigest(), content, "title", "{}",
         len(content.encode("utf-8")), 100 + generation,
     ))
@@ -133,7 +136,9 @@ def _insert_candidate(con, original, *, generation=None, candidate_hash=None):
     candidate_hash = candidate_hash or input_hash
     candidate_workspace = "candidate-workspace"
     candidate_path = "source-00000.txt"
-    con.execute("INSERT INTO files VALUES (?,?,?)", (
+    con.execute("ALTER TABLE files ADD COLUMN chunk_count INTEGER NOT NULL DEFAULT 1")
+    con.execute("INSERT INTO chunks VALUES (?,?,0)", (candidate_workspace, candidate_path))
+    con.execute("INSERT INTO files(workspace,path,source_hash) VALUES (?,?,?)", (
         candidate_workspace, candidate_path, hashlib.sha1(indexed, usedforsecurity=False).hexdigest()))
     con.execute("INSERT INTO rag_documents VALUES (?,?)", (candidate_workspace, candidate_path))
     con.execute("INSERT INTO project_file_owners VALUES (?,?,?)", (candidate_workspace, candidate_path, "C:/stage"))
@@ -191,6 +196,33 @@ def test_malformed_receipt_and_source_hash_mismatch_cannot_claim_coverage(source
     result = _standalone_candidate_coverage(
         original, candidate, {("standalone", "note.md"): "different payload"})
     assert result["status"] == "unknown_source_payload_not_reverified"
+
+
+@pytest.mark.parametrize("changed", ["root", "workspace", "path", "id"])
+def test_matching_maps_cannot_relabel_a_standalone_source(source_db_factory, changed):
+    original = source_db_factory()
+    candidate = source_db_factory(candidate=True)
+    source = _insert_original(original)
+    if changed == "root":
+        original.execute("UPDATE rag_original_sources SET root_path_sha256=?", ("b" * 64,))
+    elif changed == "workspace":
+        original.execute("UPDATE rag_original_sources SET workspace='other'")
+        original.execute("UPDATE rag_documents SET workspace='other'")
+    elif changed == "path":
+        original.execute("UPDATE rag_original_sources SET path='renamed.md'")
+        original.execute("UPDATE rag_documents SET path='renamed.md'")
+    else:
+        original.execute("UPDATE rag_original_sources SET source_id=?", ("ragdoc:" + "a" * 64,))
+    # Both sides repeat the same inconsistent ID. Text and all payload digests still match.
+    _insert_candidate(candidate, original)
+    key = original.execute("SELECT workspace,path FROM rag_documents").fetchone()
+    snapshot = {key: source}
+    coverage = _standalone_candidate_coverage(original, candidate, snapshot)
+    assert coverage == {"status": "unknown_original_inventory", "source_count": None,
+                        "candidate_count": None}
+    inventory = _standalone_source_inventory(original, snapshot)
+    assert inventory["status"] == "unknown_source_receipt_malformed"
+    assert inventory["count"] is None and inventory["inventory_sha256"] is None
 
 
 def test_stale_standalone_generation_is_not_candidate_coverage(source_db_factory):
@@ -287,6 +319,37 @@ def test_final_candidate_coverage_ignores_project_owned_documents(source_db_fact
     assert coverage == {"status": "mismatch", "source_count": 1, "candidate_count": 1}
 
 
+@pytest.mark.parametrize("damage", ["orphan", "missing", "duplicate", "hole", "fraction", "count", "schema"])
+def test_direct_candidate_requires_exact_chunk_roster(source_db_factory, damage):
+    original = source_db_factory()
+    candidate = source_db_factory(candidate=True)
+    source = _insert_original(original)
+    _insert_candidate(candidate, original)
+    candidate.execute("UPDATE files SET chunk_count=2")
+    candidate.execute("INSERT INTO chunks SELECT workspace,path,1 FROM files")
+    snapshot = {("standalone", "note.md"): source}
+    assert _standalone_candidate_coverage(original, candidate, snapshot)["status"] == "verified"
+
+    candidate.execute({
+        "orphan": "INSERT INTO chunks VALUES ('other','residual.md',0)",
+        "missing": "DELETE FROM chunks",
+        "duplicate": "UPDATE chunks SET chunk_no=0",
+        "hole": "UPDATE chunks SET chunk_no=2 WHERE chunk_no=1",
+        "fraction": "UPDATE chunks SET chunk_no=0.5 WHERE chunk_no=1",
+        "count": "UPDATE files SET chunk_count=3",
+        "schema": "DROP TABLE chunks",
+    }[damage])
+    result = _standalone_candidate_coverage(original, candidate, snapshot)
+    assert result["status"] == ("unknown_candidate_rows_unreadable" if damage == "schema" else "mismatch")
+
+
+def test_empty_direct_map_with_orphan_chunk_is_not_verified_zero(source_db_factory):
+    original = source_db_factory()
+    candidate = source_db_factory(candidate=True)
+    candidate.execute("INSERT INTO chunks VALUES ('other','residual.md',0)")
+    assert _standalone_candidate_coverage(original, candidate, {})["status"] == "mismatch"
+
+
 def test_final_candidate_coverage_rejects_residual_in_other_workspace(source_db_factory):
     original = source_db_factory()
     candidate = source_db_factory(candidate=True)
@@ -297,7 +360,7 @@ def test_final_candidate_coverage_rejects_residual_in_other_workspace(source_db_
         original, candidate, {("standalone", "note.md"): source.encode("utf-8")})
     assert coverage == {"status": "verified", "source_count": 1, "candidate_count": 1}
 
-    candidate.execute("INSERT INTO files VALUES (?,?,?)", (
+    candidate.execute("INSERT INTO files(workspace,path,source_hash) VALUES (?,?,?)", (
         "other-workspace", "residual.md", hashlib.sha1(b"residual", usedforsecurity=False).hexdigest()))
     candidate.execute("INSERT INTO rag_documents VALUES (?,?)", ("other-workspace", "residual.md"))
 

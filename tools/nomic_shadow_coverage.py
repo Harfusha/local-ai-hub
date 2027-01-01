@@ -31,6 +31,7 @@ from local_ai_hub.rag_constants import RAG_CHUNKER_VERSION
 from local_ai_hub.rag_storage import rag_index_fingerprint, _require_nomic_index_leaves_ordinary
 from local_ai_hub.rag_storage import RAGStorageMixin
 from local_ai_hub.rag_text import decode_rag_text
+from local_ai_hub.rag_workspaces import _original_document_source_id
 from tools.embedding_reset import RESET_VERSION, _connect
 
 
@@ -271,7 +272,7 @@ def _standalone_source_inventory(
                     or type(path) is not str or not path or "\x00" in path
                     or type(root_digest) is not str or re.fullmatch(r"[a-f0-9]{64}", root_digest) is None
                     or type(source_id) is not str
-                    or re.fullmatch(r"ragdoc:[a-f0-9]{64}", source_id) is None
+                    or source_id != _original_document_source_id(root_digest, workspace, path)
                     or type(generation) is not int or generation < 1
                     or type(raw_digest) is not str or re.fullmatch(r"[a-f0-9]{64}", raw_digest) is None
                     or type(input_digest) is not str or re.fullmatch(r"[a-f0-9]{64}", input_digest) is None
@@ -429,6 +430,24 @@ def _standalone_final_candidate_coverage(
             "source_count": source_count, "candidate_count": valid}
 
 
+def _direct_chunk_roster_matches(candidate: sqlite3.Connection, expected_pairs: list[tuple[str, str]]) -> bool:
+    """Every direct map entry needs a complete, dense chunk sequence and no residual rows."""
+    groups = candidate.execute("""
+        SELECT c.workspace,c.path,f.chunk_count,COUNT(*),COUNT(DISTINCT c.chunk_no),
+               MIN(c.chunk_no),MAX(c.chunk_no),SUM(typeof(c.chunk_no) <> 'integer')
+        FROM chunks c LEFT JOIN files f ON f.workspace=c.workspace AND f.path=c.path
+        GROUP BY c.workspace,c.path,f.chunk_count ORDER BY c.workspace,c.path
+    """)
+    for pair, row in zip_longest(expected_pairs, groups):
+        if pair is None or row is None or pair != (row[0], row[1]):
+            return False
+        declared, count, distinct, first, last, malformed = row[2:]
+        if (type(declared) is not int or declared != count or count != distinct
+                or first != 0 or last != count - 1 or malformed):
+            return False
+    return True
+
+
 def _standalone_candidate_coverage(
     legacy: sqlite3.Connection,
     candidate: sqlite3.Connection,
@@ -483,7 +502,7 @@ def _standalone_candidate_coverage(
         try:
             unpaired_candidate_rows = any(
                 candidate.execute(f"SELECT 1 FROM {table_name} LIMIT 1").fetchone() is not None
-                for table_name in ("files", "rag_documents", "project_file_owners")
+                for table_name in ("files", "rag_documents", "project_file_owners", "chunks")
             )
         except sqlite3.Error:
             return {"status": "unknown_candidate_rows_unreadable", "source_count": 0,
@@ -595,15 +614,23 @@ def _standalone_candidate_coverage(
         workspaces = {workspace for workspace, _path in candidate_keys}
         if len(workspaces) != 1:
             mismatch = True
-        expected_pairs = sorted(candidate_keys)
         # The direct candidate DB is an isolated artifact. Reject residual rows
         # in every workspace, including rows outside the mapped workspace.
-        for table_name in ("files", "rag_documents", "project_file_owners"):
-            pairs = candidate.execute(
-                f"SELECT workspace,path FROM {table_name} ORDER BY workspace,path"
-            ).fetchall()
-            if pairs != expected_pairs:
-                mismatch = True
+        if not mismatch:
+            expected_pairs = sorted(candidate_keys)
+            try:
+                for table_name in ("files", "rag_documents", "project_file_owners"):
+                    pairs = candidate.execute(
+                        f"SELECT workspace,path FROM {table_name} ORDER BY workspace,path"
+                    ).fetchall()
+                    if pairs != expected_pairs:
+                        mismatch = True
+                        break
+                if not mismatch and not _direct_chunk_roster_matches(candidate, expected_pairs):
+                    mismatch = True
+            except sqlite3.Error:
+                return {"status": "unknown_candidate_rows_unreadable", "source_count": original["count"],
+                        "candidate_count": None}
     if mismatch:
         return {"status": "mismatch", "source_count": original["count"], "candidate_count": valid_count}
     return {"status": "verified", "source_count": original["count"], "candidate_count": valid_count}
