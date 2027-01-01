@@ -5,6 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from .basalt_distribution import STQ3_REFERENCE
+from .basalt_profiles import MINICPM_MODEL, MINICPM_PACK_SHA, MINICPM_REVISION
+
 
 MAX_MODEL_ID = "magnitude:nemochonk-nano-95b-a7b-iq2-xxs"
 MAX_MODEL_REVISION = "b99721efdfe499cb2bd82ef70085ea26277194a2"
@@ -22,6 +25,9 @@ class ModelTierDefinition:
     hardware_profile: None
     intended_for: tuple[str, ...]
     qualification_required: bool
+    model_revision: str | None = None
+    artifact_kind: str | None = None
+    artifact_sha256: str | None = None
 
 
 MAX_TIER = ModelTierDefinition(
@@ -33,7 +39,44 @@ MAX_TIER = ModelTierDefinition(
     hardware_profile=None,
     intended_for=("hardest_tasks", "explicit_escalation", "opencode"),
     qualification_required=True,
+    model_revision=MAX_MODEL_REVISION,
+    artifact_kind="gguf",
+    artifact_sha256=MAX_MODEL_SHA256,
 )
+
+# Selected role identities stay candidates until a compatible backend and
+# current qualification evidence are available. None binds a machine profile.
+FAST_TIER = ModelTierDefinition(
+    tier_id="fast",
+    model_role="fast_code",
+    provider="basalt",
+    model_id=MINICPM_MODEL,
+    is_default=False,
+    hardware_profile=None,
+    intended_for=("fast_code", "flexible_gpu_or_ram_admission"),
+    qualification_required=True,
+    model_revision=MINICPM_REVISION,
+    artifact_kind="basalt_pack",
+    artifact_sha256=MINICPM_PACK_SHA,
+)
+MAIN_TIER = ModelTierDefinition(
+    tier_id="main",
+    model_role="primary",
+    provider="basalt",
+    model_id=STQ3_REFERENCE["logical_model"],
+    is_default=False,
+    hardware_profile=None,
+    intended_for=("primary", "general_reasoning"),
+    qualification_required=True,
+    model_revision=STQ3_REFERENCE["revision"],
+    artifact_kind="basalt_model_pack",
+    artifact_sha256=STQ3_REFERENCE["sha256"],
+)
+SELECTED_ROLE_CANDIDATES: Mapping[str, ModelTierDefinition] = {
+    "fast_code": FAST_TIER,
+    "primary": MAIN_TIER,
+    "max": MAX_TIER,
+}
 
 # `max` is a model role/tier. Hardware profile `max` remains a separate
 # capability class in hardware.py and operation_contracts.py.
