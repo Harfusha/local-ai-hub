@@ -113,7 +113,7 @@ class _SourceStore:
         if self.snapshot is None or receipt != self.snapshot["receipt"]:
             return None
         return {**{key: self.snapshot[key] for key in (
-            "path", "raw_content", "title", "metadata_json", "indexed_input")},
+            "raw_content", "title", "metadata_json", "indexed_input")},
                 "receipt": dict(receipt)}
 
     def list_original_document_source_receipts(self, workspace, *, standalone_only=True):

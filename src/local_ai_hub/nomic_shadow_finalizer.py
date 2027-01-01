@@ -406,9 +406,9 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                 reader = source_store._read_original_document_source
                 for row in rows:
                     current = reader(row["receipt"])
-                    if (type(current) is not dict or current.get("path") != row["path"]
-                            or current.get("raw_content") != row["raw_content"]
-                            or current.get("indexed_input") != row["indexed_input"]):
+                    expected = {key: row[key] for key in (
+                        "receipt", "raw_content", "title", "metadata_json", "indexed_input")}
+                    if type(current) is not dict or current != expected:
                         raise ValueError("Nomic original source changed during final index staging")
             with closing(sqlite3.connect(stage)) as con:
                 con.execute("""CREATE TABLE nomic_shadow_final_source_map(
