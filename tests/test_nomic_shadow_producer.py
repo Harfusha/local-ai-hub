@@ -8,6 +8,8 @@ import sqlite3
 import time
 import threading
 
+import pytest
+
 from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL
 from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
 from local_ai_hub.nomic_shadow_producer import produce_nomic_shadow_index
@@ -104,12 +106,22 @@ class Owner:
 
     def embed(self, texts, *, query, deadline, should_stop):
         assert self.active and query is False
-        return {"success": True, "vectors": [[0.0] * 256 for _ in texts]}
+        return {"success": True, **self._receipt, "embedding_backend": "llama_cpp",
+                "embedding_device": "cpu" if self.cpu_selected else "cuda:0",
+                "embeddings": [[1.0] + [0.0] * 255 for _ in texts]}
+
+
+def _split_fitted(values, fits, require_fit):
+    assert require_fit is True
+    if not all(fits(value) for value in values):
+        return []
+    return values
 
 
 class FakeStore:
-    def __init__(self, config, *, services, on_index=None):
+    def __init__(self, config, *, services, on_index=None, splitter=_split_fitted, observations=None):
         self.config, self.services, self.on_index = config, services, on_index
+        self.splitter, self.observations = splitter, observations
 
     def workspace_id(self, _root):
         return "candidate"
@@ -121,9 +133,16 @@ class FakeStore:
         paths = list(Path(root).glob("*.txt"))
         text = paths[0].read_text(encoding="utf-8")
         chunks = self.services.prepare_nomic_document_chunks(
-            [text], language="en", splitter=lambda values, fits, require_fit: values)
-        assert chunks["success"] is True
-        assert self.services.embed([text])["success"] is True
+            [text], language="en", splitter=self.splitter)
+        if self.observations is not None:
+            self.observations.append(chunks)
+        if chunks["success"] is not True:
+            return chunks
+        embedding = self.services.embed([text])
+        if self.observations is not None:
+            self.observations.append(embedding)
+        if embedding["success"] is not True:
+            return embedding
         with closing(sqlite3.connect(shadow["staging_db_path"])) as con:
             con.execute("CREATE TABLE source_text(value TEXT NOT NULL)")
             con.execute("INSERT INTO source_text VALUES(?)", (text,))
@@ -137,12 +156,13 @@ class FakeStore:
         return {"success": True, "candidate_only": True, "production_authorized": False}
 
 
-def _run(tmp_path, store, receipt, owner=None, on_index=None):
+def _run(tmp_path, store, receipt, owner=None, on_index=None, splitter=_split_fitted, observations=None):
     config = {"server": {"state_dir": str(tmp_path)}, "models": {}, "rag": {}}
     return produce_nomic_shadow_index(
         config, store, [receipt], owner=owner or Owner(), deadline=time.monotonic() + 30,
         store_factory=lambda config, services: FakeStore(config, services=services,
-                                                         on_index=on_index))
+                                                         on_index=on_index, splitter=splitter,
+                                                         observations=observations))
 
 
 def test_original_standalone_source_is_bound_and_published_under_lock(tmp_path):
@@ -196,6 +216,99 @@ def test_same_id_source_update_during_staging_blocks_publication(tmp_path):
                   on_index=lambda: source.update("new generation for same id"))
     assert result["success"] is False
     assert "source changed" in result["error"]
+    assert not list(Path(tmp_path).rglob("*.sqlite3"))
+
+
+@pytest.mark.parametrize("kind", ["untested", "unrelated", "empty", "over_budget"])
+def test_splitter_must_return_only_tested_original_fitting_parts(tmp_path, kind):
+    receipt, snapshot = _snapshot("original standalone submission")
+    source = SourceStore(receipt, snapshot)
+    observed = []
+
+    def invalid_splitter(values, fits, require_fit):
+        assert require_fit is True
+        if kind == "untested":
+            return values
+        if kind == "unrelated":
+            assert fits(values[0])
+            return ["unrelated content"]
+        if kind == "empty":
+            return []
+        return ["word " * 513] if not fits("word " * 513) else values
+
+    result = _run(tmp_path, source, receipt, splitter=invalid_splitter, observations=observed)
+    assert observed and observed[0]["success"] is False
+    assert result["success"] is False
+    assert not list(Path(tmp_path).rglob("*.sqlite3"))
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+@pytest.mark.parametrize("fault", [
+    "zero", "partial", "missing_model", "wrong_model", "wrong_digest", "wrong_device",
+    "wrong_backend", "wrong_process", "wrong_session", "wrong_runtime", "too_few", "too_many",
+    "short", "not_unit", "nonfinite", "huge", "partial_success", "fallback", "wrong_space",
+    "wrong_candidate", "session_drift", "uncertain",
+])
+def test_owner_embedding_envelope_must_bind_complete_valid_vectors(tmp_path, device, fault):
+    class FaultyOwner(Owner):
+        def embed(self, texts, **kwargs):
+            result = super().embed(texts, **kwargs)
+            if fault == "zero":
+                result["embeddings"] = [[0.0] * 256 for _ in texts]
+            elif fault == "partial":
+                result.update(success=False, partial=True)
+            elif fault == "short":
+                result["embeddings"][0].pop()
+            elif fault == "not_unit":
+                result["embeddings"][0][0] = 0.5
+            elif fault == "nonfinite":
+                result["embeddings"][0][0] = float("nan")
+            elif fault == "huge":
+                result["embeddings"][0][0] = 10 ** 400
+            elif fault == "partial_success":
+                result["partial"] = True
+            elif fault == "fallback":
+                result["fallback"] = True
+            elif fault == "wrong_space":
+                result["embedding_space_id"] = "another-space"
+            elif fault == "wrong_candidate":
+                result["candidate_identity_sha256"] = "e" * 64
+            elif fault == "session_drift":
+                self._receipt["candidate_shadow_session_id"] = "d" * 32
+            elif fault == "uncertain":
+                result.update(success=False, outcome_unknown=True, retryable=False)
+            elif fault == "missing_model":
+                del result["model"]
+            elif fault == "wrong_model":
+                result["model"] = "other-model"
+            elif fault == "wrong_digest":
+                result["model_digest"] = "d" * 64
+            elif fault == "wrong_device":
+                result["embedding_device"] = "cuda:0" if device == "cpu" else "cpu"
+            elif fault == "wrong_backend":
+                result["embedding_backend"] = "sentence_transformers"
+            elif fault == "wrong_process":
+                result["native_process_identity"] = (9999, 123)
+            elif fault == "wrong_session":
+                result["candidate_shadow_session_id"] = "e" * 32
+            elif fault == "wrong_runtime":
+                result["runtime_fingerprint"] = "f" * 64
+            elif fault == "too_few":
+                result["embeddings"] = []
+            elif fault == "too_many":
+                result["embeddings"].append([1.0] + [0.0] * 255)
+            return result
+
+    receipt, snapshot = _snapshot("original standalone submission")
+    observed = []
+    result = _run(tmp_path, SourceStore(receipt, snapshot), receipt,
+                  owner=FaultyOwner(device), observations=observed)
+    assert len(observed) == 2 and observed[0]["success"] is True
+    assert observed[1]["success"] is False
+    assert "embeddings" not in observed[1]
+    if fault == "uncertain":
+        assert observed[1]["outcome_unknown"] is True
+    assert result["success"] is False
     assert not list(Path(tmp_path).rglob("*.sqlite3"))
 
 

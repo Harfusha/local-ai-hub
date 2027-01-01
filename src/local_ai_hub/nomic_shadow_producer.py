@@ -9,6 +9,7 @@ from contextlib import closing
 from dataclasses import asdict
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -47,27 +48,30 @@ def _route(identity: dict[str, Any], language: str) -> dict[str, Any]:
 
 
 class _CandidateServices:
-    def __init__(self, owner: Any, identity: dict[str, Any], source_store: Any):
+    def __init__(self, owner: Any, identity: dict[str, Any], source_store: Any,
+                 startup_receipt: dict[str, Any]):
+        self._startup_sha = _owner_receipt_sha256(startup_receipt)
+        self._startup_keys = tuple(startup_receipt)
         self.owner = owner
         self.identity = identity
         self.source_store = source_store
 
     def prepare_nomic_document_chunks(self, texts: list[str], *, language: str,
                                       splitter: Any, **_kwargs: Any) -> dict[str, Any]:
-        route = _route(self.identity, language)
-        groups = []
-        for text in texts:
-            if type(text) is not str or not text.strip() or "\0" in text:
-                return {"success": False, "error_code": "nomic_candidate_input_invalid",
-                        "terminal": True, "retryable": False}
-            def fits(part: str) -> bool:
-                count = self.owner.document_token_count(part, route=route)
-                return type(count) is int and 0 < count <= 512
-            parts = splitter([text], fits, require_fit=True)
-            if type(parts) is not list or not parts or any(type(part) is not str or not part.strip() for part in parts):
-                return {"success": False, "error_code": "nomic_candidate_chunk_fit_failed",
-                        "terminal": True, "retryable": False}
-            groups.append(parts)
+        from .nomic_candidate_execution import _certified_nomic_document_chunks
+        from .nomic_managed_owner import NomicOwnerError
+
+        if (type(texts) is not list or not texts or not callable(splitter)
+                or any(type(text) is not str or not text.strip() or "\0" in text for text in texts)):
+            return {"success": False, "error_code": "nomic_candidate_input_invalid",
+                    "terminal": True, "retryable": False}
+        try:
+            groups = _certified_nomic_document_chunks(
+                self.owner, texts, splitter, _route(self.identity, language),
+                self.owner._session_should_stop or (lambda: False))
+        except NomicOwnerError:
+            return {"success": False, "error_code": "nomic_candidate_chunk_fit_failed",
+                    "terminal": True, "retryable": False}
         return {"success": True, "chunks": groups,
                 "runtime_fingerprint": self.identity["runtime_fingerprint"],
                 "embedding_space_id": self.identity["embedding_space_id"],
@@ -75,14 +79,47 @@ class _CandidateServices:
                 "candidate_only": True, "production_authorized": False}
 
     def embed(self, texts: list[str], *, query: bool = False, language: str = "en", **_kwargs: Any) -> dict[str, Any]:
-        if query is not False or type(texts) is not list or not texts:
+        if (query is not False or type(texts) is not list or not texts
+                or any(type(text) is not str or not text.strip() or "\0" in text for text in texts)):
             return {"success": False, "error_code": "nomic_candidate_operation_invalid",
                     "terminal": True, "retryable": False}
+        from .nomic_candidate_execution import _positive_vectors
+
+        invalid = {"success": False, "error_code": "nomic_candidate_embedding_unavailable",
+                   "terminal": True, "retryable": False}
+        receipt = getattr(self.owner, "_receipt", None)
+        try:
+            if type(receipt) is not dict or _owner_receipt_sha256(receipt) != self._startup_sha:
+                return invalid
+        except (TypeError, ValueError, OverflowError):
+            return invalid
+        count = len(texts)
         result = self.owner.embed(texts, query=False, deadline=self.owner._session_deadline,
                                   should_stop=self.owner._session_should_stop)
         if type(result) is not dict or result.get("success") is not True:
-            return result if type(result) is dict else {"success": False,
-                "error_code": "nomic_candidate_embedding_unavailable", "terminal": True, "retryable": False}
+            if type(result) is dict and result.get("success") is False:
+                return {k: v for k, v in result.items() if k not in ("embeddings", "vectors")}
+            return invalid
+        # The managed owner returns its startup fields with every batch.
+        # Check the detached snapshot before projecting device and space names.
+        try:
+            echoed = {key: result[key] for key in self._startup_keys}
+            if (_owner_receipt_sha256(getattr(self.owner, "_receipt", None)) != self._startup_sha
+                    or _owner_receipt_sha256(echoed) != self._startup_sha
+                    or not _positive_vectors(result, receipt, count, device=self.identity["device"])
+                    or result.get("candidate_only", True) is not True
+                    or result.get("backend", "llama_cpp") != "llama_cpp"
+                    or result.get("embedding_space_id", self.identity["embedding_space_id"])
+                    != self.identity["embedding_space_id"]
+                    or result.get("candidate_identity_sha256", self.identity["identity_sha256"])
+                    != self.identity["identity_sha256"]
+                    or any(result.get(key, False) is not False for key in (
+                        "degraded", "fallback", "production_authorized", "activation_allowed"))
+                    or any(not math.isclose(math.hypot(*vector), 1.0, abs_tol=1e-5)
+                           for vector in result["embeddings"])):
+                return invalid
+        except (KeyError, OverflowError, TypeError, ValueError):
+            return invalid
         return {**result, "model": NOMIC_V2_MOE_MODEL, "backend": "llama_cpp",
                 "device": self.identity["device"], "model_digest": NOMIC_Q5_SHA256,
                 "embedding_space_id": self.identity["embedding_space_id"],
@@ -342,7 +379,7 @@ def produce_nomic_shadow_final_index(
             startup_receipt = json.loads(json.dumps(
                 active, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False))
             owner_identity = _shadow_identity_from_startup(startup_receipt)
-            services_factory = lambda identity: _CandidateServices(owner, identity, source_store)
+            services_factory = lambda identity: _CandidateServices(owner, identity, source_store, startup_receipt)
             built = build_final_nomic_candidate_index(
                 config=config, root=root, workspace=workspace, source_store=source_store,
                 source_snapshots=snapshots, owner_identity=owner_identity,
@@ -451,7 +488,8 @@ def produce_nomic_shadow_final_index_set(
             startup_receipt = json.loads(json.dumps(
                 active, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False))
             owner_identity = _shadow_identity_from_startup(startup_receipt)
-            services_factory = lambda identity: _CandidateServices(owner, identity, entries[0]["source_store"])
+            services_factory = lambda identity: _CandidateServices(
+                owner, identity, entries[0]["source_store"], startup_receipt)
             built = build_final_nomic_candidate_index_set(
                 config=config, workspace_entries=entries, owner_identity=owner_identity,
                 services=services_factory, store_factory=store_factory,
@@ -562,7 +600,7 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
                 "staging_db_path": str(stage), "candidate_only": True,
                 "production_authorized": False}
             shadow_identity = shadow_config["nomic_candidate_shadow"]["identity"]
-            service = _CandidateServices(owner, shadow_identity, source_store)
+            service = _CandidateServices(owner, shadow_identity, source_store, startup_receipt)
             store = store_factory(shadow_config, services=service)
             candidate_workspace = store.workspace_id(str(materialized_root))
             session_result = store.index(str(materialized_root), workspace=candidate_workspace)
