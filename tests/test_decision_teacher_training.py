@@ -68,3 +68,23 @@ def test_resealed_changed_proposal_is_rejected(tmp_path):
     _resign(manifest)
     with pytest.raises(ValueError, match="review receipt"):
         train_manifest(manifest, role="context_budget")
+
+
+def test_text_decision_teacher_and_training_bind_same_input(tmp_path):
+    from tools.model_training.train_decision_classical import _approved_decision_label, _canonical, _sha256
+
+    manifest = _synthetic_manifest(tmp_path)
+    row = manifest["examples"][0]
+    sample = copy.deepcopy(row["sample"])
+    approval = copy.deepcopy(row["events"][-1])
+    sample["input"]["text"] = "Synthetic request about repository context."
+    expected = TeacherQueueWorker._captured_input("decision", sample)
+    assert json.loads(expected["request"])["text"] == sample["input"]["text"]
+    approval["approved_proposal"]["input"] = expected
+    index = 0 if approval["decision"] == "primary" else 1
+    approval["review_receipt"]["proposal_sha256"][index] = _sha256(_canonical(approval["approved_proposal"]))
+    args = (approval, row, sample, sample["input"]["features"], sample["allowed_options"], "context_budget")
+    assert _approved_decision_label(*args) == approval["approved_proposal"]["label"]["selected"]
+    sample["input"]["text"] = "Different synthetic request."
+    with pytest.raises(ValueError, match="does not match captured input"):
+        _approved_decision_label(*args)

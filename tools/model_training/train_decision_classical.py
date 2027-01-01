@@ -69,12 +69,11 @@ def _approved_decision_label(approval: Mapping[str, Any], row: Mapping[str, Any]
         return approval["label"]
     if not isinstance(proposal, Mapping) or not validate_teacher_proposal(proposal).verified:
         raise ValueError("invalid approved decision proposal")
-    request = sample["input"].get("request")
-    if not isinstance(request, str) or not request.strip():
-        request = json.dumps({"role": role, "features": dict(features)}, ensure_ascii=False, sort_keys=True)
+    from local_ai_hub.training_teacher_worker import TeacherQueueWorker
+
+    expected_input = TeacherQueueWorker._captured_input("decision", sample)
     if (proposal["task"] != "decision" or proposal["example_id"] != row["record_id"]
-            or proposal["input"] != {"request": request, "options": options,
-                                     "contract_version": sample["contract_version"]}):
+            or proposal["input"] != expected_input):
         raise ValueError("approved decision proposal does not match captured input")
     if (approval.get("human_approved") is not True
             or approval["label"] != _canonical(proposal["label"]).decode("utf-8")):

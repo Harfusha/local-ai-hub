@@ -96,6 +96,14 @@ class TeacherQueueWorker:
                     or any(not isinstance(item, str) or not item.strip() for item in options)):
                 raise ValueError("decision capture needs non-empty allowed_options")
             request = captured.get("request")
+            if "text" in captured:
+                text, features, role = captured["text"], captured.get("features"), sample.get("role")
+                if (not isinstance(text, str) or not text.strip() or not isinstance(features, Mapping)
+                        or not isinstance(role, str) or not role.strip()
+                        or (request is not None and not isinstance(request, str))):
+                    raise ValueError("text decision capture needs typed role, features and non-empty text")
+                request = json.dumps({"role": role, "features": dict(features), "text": text,
+                                      "request": request}, ensure_ascii=False, sort_keys=True)
             if not isinstance(request, str) or not request.strip():
                 features = captured.get("features")
                 role = sample.get("role")
