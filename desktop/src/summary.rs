@@ -55,7 +55,9 @@ mod training_pipeline_status_ui_tests {
             "teacher_queue_count": 2,
             "teacher_queue_by_status": {"queued": 1, "running": 1, "paused": 0, "verified": 0, "abstained": 0, "cancelled": 0},
             "training_job_count": 3,
-            "training_jobs_by_status": {"queued": 1, "running": 1, "paused": 0, "failed": 0, "complete": 1, "cancelled": 0}
+            "training_jobs_by_status": {"queued": 1, "running": 1, "paused": 0, "failed": 0, "complete": 1, "cancelled": 0},
+            "teacher_route": {"status": "configured", "tasks": ["embedding"]},
+            "capture_configuration": {"enabled": true, "mode": "metadata", "personal_root_count": 0, "personal_code_root_count": 0}
         }});
         let rendered = labels(&snapshot, Locale::English);
         for expected in [
@@ -66,6 +68,8 @@ mod training_pipeline_status_ui_tests {
             "Training jobs: 3",
             "Queued: 1",
             "Complete: 1",
+            "Teacher route: configured · tasks: 1",
+            "Capture: enabled · mode: metadata · personal roots: 0",
         ] {
             assert!(rendered.iter().any(|label| label == expected), "missing {expected:?} in {rendered:?}");
         }
@@ -3635,6 +3639,30 @@ fn render_training_pipeline(ui: &mut egui::Ui, snapshot: &Value, locale: crate::
             for (key, label) in statuses.iter().filter(|(key, _)| !matches!(*key, "verified" | "abstained")) {
                 ui.label(format!("{label}: {}", count(&pipeline["training_jobs_by_status"], key)));
             }
+        });
+        let route_status = match pipeline["teacher_route"]["status"].as_str() {
+            Some("configured") => if czech { "nastavena" } else { "configured" },
+            Some("disabled") => if czech { "vypnuta" } else { "disabled" },
+            Some("missing") => if czech { "chybí" } else { "missing" },
+            _ => if czech { "neznámý stav" } else { "unknown" },
+        };
+        let route_count = pipeline["teacher_route"]["tasks"].as_array().map_or(0, Vec::len);
+        ui.label(if czech {
+            format!("Routa učitele: {route_status} · úlohy: {route_count}")
+        } else {
+            format!("Teacher route: {route_status} · tasks: {route_count}")
+        });
+        let capture = &pipeline["capture_configuration"];
+        let capture_enabled = capture["enabled"].as_bool().unwrap_or(false);
+        let mode = capture["mode"].as_str().unwrap_or("unknown");
+        ui.label(if czech {
+            format!("Sběr: {} · režim: {mode} · osobní kořeny: {}",
+                if capture_enabled { "zapnut" } else { "vypnut" },
+                count(capture, "personal_root_count"))
+        } else {
+            format!("Capture: {} · mode: {mode} · personal roots: {}",
+                if capture_enabled { "enabled" } else { "disabled" },
+                count(capture, "personal_root_count"))
         });
     });
 }

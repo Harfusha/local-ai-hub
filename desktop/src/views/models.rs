@@ -1201,14 +1201,15 @@ impl Desktop {
             }
         });
         ui.add_space(10.0);
-        let snapshot = self
+        let snapshot_value = self
             .snapshot
-            .as_ref()
+            .clone()
             .filter(|_| {
                 self.snapshot_view == "Models & search"
                     && self.response_error.is_none()
                     && self.service != Some(false)
             });
+        let snapshot = snapshot_value.as_ref();
         if let Some(training) = snapshot.and_then(|data| data.get("model_training_status")) {
             ui.group(|ui| {
                 ui.label(translations::text(self.locale, "Model training"));
