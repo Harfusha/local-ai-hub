@@ -152,6 +152,12 @@ Run `python -m tools.nomic_vocab_preflight --recipe <recipe.json> --archive <han
 to validate the pinned recipe, archive and ordered wire inputs offline. The
 command returns a plan with status `HOLD`. It never starts the native helper.
 The bundled helper lacks the required device and allocation restrictions.
+The planner uses the managed owner's `NomicHoldoutInputs` for role prefixes,
+line endings and duplicate detection. The same normalized body cannot count
+twice for one role by changing its language tag. Normalization affects only
+the duplicate check. The tokenizer still receives the original spelling
+with normalized CRLF and one role prefix. Manifest booleans and byte counts
+must have their exact JSON types.
 
 The separate `tools/nomic_vocab_only_safe.cpp` source requests vocabulary only,
 an empty device list and no tensor allocation. Before execution, verify the

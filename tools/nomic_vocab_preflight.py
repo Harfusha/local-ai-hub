@@ -56,46 +56,47 @@ def canonical(data):
 
 def _validated_role_frame(role, manifest):
     """Validate ordered role-only inputs and return metadata plus private frame."""
+    from local_ai_hub.nomic_managed_preset import NomicHoldoutInputs
+
+    require(type(role) is dict and set(role) == {"documents", "cases"}, "role roster")
     require(digest(canonical(role)) == ROLE_CANONICAL, "role canonical identity")
-    require(set(role) == {"documents", "cases"}, "role roster")
-    require(manifest["schema"] == "nomic_frozen_blind_wire_manifest.v3"
-            and manifest["model_sha256"] == MODEL_SHA
-            and manifest["runtime_expected_tag"] == "b13584"
-            and manifest["context_limit_tokens"] == 512
-            and manifest["flags"] == {"add_special": True, "parse_special": True, "with_pieces": False}
-            and manifest["role_only_projection_raw_sha256"] == ROLE_SHA
-            and manifest["role_only_projection_canonical_sha256"] == ROLE_CANONICAL
-            and manifest["native_measured_token_count"] == 0
-            and manifest["native_token_fit"] == "UNKNOWN_NOT_RUN", "manifest contract")
+    require(type(manifest) is dict, "manifest contract")
+    flags = manifest.get("flags")
+    require(manifest.get("schema") == "nomic_frozen_blind_wire_manifest.v3"
+            and manifest.get("model_sha256") == MODEL_SHA
+            and manifest.get("runtime_expected_tag") == "b13584"
+            and type(manifest.get("context_limit_tokens")) is int and manifest["context_limit_tokens"] == 512
+            and type(flags) is dict and set(flags) == {"add_special", "parse_special", "with_pieces"}
+            and flags["add_special"] is True and flags["parse_special"] is True and flags["with_pieces"] is False
+            and manifest.get("role_only_projection_raw_sha256") == ROLE_SHA
+            and manifest.get("role_only_projection_canonical_sha256") == ROLE_CANONICAL
+            and type(manifest.get("native_measured_token_count")) is int and manifest["native_measured_token_count"] == 0
+            and manifest.get("native_token_fit") == "UNKNOWN_NOT_RUN", "manifest contract")
     rows = []
     framed = []
-    seen_ids, seen_text, seen_wire = set(), set(), set()
+    seen_ids = set()
+    inputs = NomicHoldoutInputs()
     counts = collections.Counter()
     for kind, key, idkey in (("document", "documents", "document_id"), ("query", "cases", "case_id")):
         items = role[key]
         require(type(items) is list and len(items) == 40, "role count")
-        require([item[idkey] for item in items] == sorted(item[idkey] for item in items), "role order")
+        require(all(type(item) is dict and set(item) == {idkey, "language", "text"}
+                    and type(item[idkey]) is str and item[idkey] for item in items), "role fields")
+        ids = [item[idkey] for item in items]
+        require(ids == sorted(ids), "role order")
         for ordinal, item in enumerate(items, 1):
-            require(set(item) == {idkey, "language", "text"}, "role fields")
             ident, language, text = item[idkey], item["language"], item["text"]
-            require(type(ident) is str and ident and language in {"cs", "en"}
+            require(type(language) is str and language in {"cs", "en"}
                     and type(text) is str and text.strip() and "\0" not in text, "invalid role input")
             raw = text.encode("utf-8")
             require(len(raw) <= 16384, "raw byte bound")
-            normalized = text.replace("\r\n", "\n")
-            prefix = "search_" + kind + ": "
-            opposite = "search_" + ("query" if kind == "document" else "document") + ": "
-            require(not normalized.startswith(opposite), "opposite role prefix")
-            wire = (normalized if normalized.startswith(prefix) else prefix + normalized).encode("utf-8")
+            # Keep original spelling on the wire. Only the managed duplicate
+            # key uses case folding and NFKC, independent of language tags.
+            wire = inputs.add(text, query=kind == "query", language=language).encode("utf-8")
             require(1 <= len(wire) <= 16401, "wire byte bound")
             idhash = digest(ident.encode("utf-8"))
             require(idhash not in seen_ids, "duplicate ID")
-            normalized_key = (kind, language, " ".join(text.split()))
-            wire_key = (kind, wire)
-            require(normalized_key not in seen_text and wire_key not in seen_wire, "duplicate input")
             seen_ids.add(idhash)
-            seen_text.add(normalized_key)
-            seen_wire.add(wire_key)
             rows.append({"row": f"{kind}:{ordinal}", "role": kind, "language": language,
                          "id_sha256": idhash, "raw_sha256": digest(raw), "raw_utf8_bytes": len(raw),
                          "wire_sha256": digest(wire), "wire_utf8_bytes": len(wire),
@@ -105,9 +106,11 @@ def _validated_role_frame(role, manifest):
             counts[kind, language] += 1
     require(counts == {(kind, lang): 20 for kind in ("document", "query") for lang in ("cs", "en")},
             "language counts")
-    require(rows == manifest["rows"], "ordered row mismatch")
+    require(type(manifest.get("rows")) is list and canonical(rows) == canonical(manifest["rows"]),
+            "ordered row mismatch")
     frame = struct.pack("<I", len(framed)) + b"".join(struct.pack("<I", len(w)) + w for w in framed)
-    require(len(frame) == manifest["frame_bytes"] and digest(frame) == manifest["frame_sha256"], "frame identity")
+    require(type(manifest.get("frame_bytes")) is int and len(frame) == manifest["frame_bytes"]
+            and digest(frame) == manifest.get("frame_sha256"), "frame identity")
     return rows, frame
 
 
