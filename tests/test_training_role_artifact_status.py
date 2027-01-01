@@ -41,6 +41,27 @@ def test_preprocessing_recorded_adapter_is_not_deployment(target, role):
     assert result["qualification_status"] == result["activation_status"] == "not_assessed"
 
 
+@pytest.mark.parametrize("trainer,role", [
+    ("preprocessing_qwen_shared", "qwen"),
+    ("preprocessing_gemma_qat", "gemma"),
+    ("preprocessing_shared:qwen35_4b_q4_dflash2", "qwen"),
+])
+def test_shared_preprocessing_recipes_without_target(trainer, role):
+    job = _job({"task_type": "preprocessing_sft", "trainer": trainer},
+               {"task_type": "preprocessing_sft", "adapter_sha256": SHA})
+    result = training_role_artifact_status(job)
+    assert result["role"] == role
+    assert result["artifact_status"] == "receipt_recorded"
+    assert result["activation_status"] == "not_assessed"
+
+
+def test_conflicting_preprocessing_recipe_identity_is_ignored():
+    job = _job({"task_type": "preprocessing_sft", "trainer": "preprocessing_qwen_shared",
+                "target": "gemma4_e2b_qat_q4"},
+               {"task_type": "preprocessing_sft", "adapter_sha256": SHA})
+    assert training_role_artifact_status(job)["artifact_status"] == "not_assessed"
+
+
 def test_incomplete_or_mismatched_receipt_fails_closed():
     job = _job({"task_type": "embedding_nomic_contrastive"}, {
         "task_type": "embedding_nomic_contrastive", "run_manifest_sha256": "b" * 64,

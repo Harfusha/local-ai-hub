@@ -7,6 +7,13 @@ from typing import Any
 
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _TARGETS = {"qwen35_4b_q4_dflash2": "qwen", "gemma4_e2b_qat_q4": "gemma"}
+_TRAINERS = {
+    "preprocessing_qwen_shared": "qwen",
+    "preprocessing_gemma_qat": "gemma",
+    "preprocessing_sft_qwen35": "qwen",
+    "preprocessing_shared:qwen35_4b_q4_dflash2": "qwen",
+    "preprocessing_shared:gemma4_e2b_qat_q4": "gemma",
+}
 
 
 def _digest(value: Any) -> str | None:
@@ -46,9 +53,13 @@ def training_role_artifact_status(job: Mapping[str, Any] | None) -> dict[str, An
     if task == "embedding_nomic_contrastive":
         role = "nomic"
     elif task == "preprocessing_sft":
-        role = _TARGETS.get(recipe.get("target")) if isinstance(recipe.get("target"), str) else None
-        if "target" not in recipe and recipe.get("trainer") == "preprocessing_sft_qwen35":
-            role = "qwen"
+        target = _TARGETS.get(recipe.get("target")) if isinstance(recipe.get("target"), str) else None
+        trainer = _TRAINERS.get(recipe.get("trainer")) if isinstance(recipe.get("trainer"), str) else None
+        if ("target" in recipe and target is None) or ("trainer" in recipe and trainer is None):
+            return result
+        if target and trainer and target != trainer:
+            return result
+        role = target or trainer
     elif recipe.get("kind") == "decision_selected" and isinstance(recipe.get("role"), str):
         role = "decision"
     else:

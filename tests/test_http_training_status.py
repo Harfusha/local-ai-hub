@@ -23,7 +23,7 @@ def test_training_status_projects_recent_receipts_without_runtime_claims(monkeyp
 
     job = {
         "job_id": "job-one", "state": "complete", "revision": 4, "manifest_sha256": "a" * 64,
-        "recipe": {"task_type": "preprocessing_sft", "target": "qwen35_4b_q4_dflash2",
+        "recipe": {"task_type": "preprocessing_sft", "trainer": "preprocessing_qwen_shared",
                    "private_path": "private-path"},
         "checkpoint": {"training_receipt": {"task_type": "preprocessing_sft",
                        "adapter_sha256": "b" * 64, "private_path": "private-path"}},
