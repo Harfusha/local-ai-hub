@@ -44,6 +44,39 @@ def test_disconnect_guard_accepts_asgi_futures():
     asyncio.run(run())
 
 
+def test_synchronous_receive_error_cleans_up_started_asgi_task():
+    async def run():
+        body = json.dumps({"jsonrpc": "2.0", "id": 10, "method": "tools/call"}).encode()
+        calls = 0
+        request = asyncio.get_running_loop().create_future()
+        request.set_result({"type": "http.request", "body": body, "more_body": False})
+
+        def receive():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return request
+            raise RuntimeError("receive failed")
+
+        async def sdk(scope, receive, send):
+            await asyncio.Future()
+
+        async def send(_message):
+            pass
+
+        scope = {"type": "http", "method": "POST", "path": "/mcp",
+                 "headers": [(b"mcp-session-id", b"fixture")]}
+        guard = _DisconnectCancellation(sdk)
+        with pytest.raises(RuntimeError, match="receive failed"):
+            await guard(scope, receive, send)
+        await asyncio.sleep(0)
+        pending = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+        assert not pending
+        assert not guard._active_requests
+
+    asyncio.run(run())
+
+
 def test_excessively_nested_json_is_rejected_without_dispatch():
     async def run():
         async def sdk(scope, receive, send):
