@@ -382,7 +382,11 @@ def stored_vector_witness(database: Path, rag_database: Path, root: str, *, seco
     model. This does not verify public search, route qualification or quality.
     """
     deadline = time.monotonic() + seconds
-    result = {"scope": "stored_vector_scoring_only", "status": "unknown"}
+    # Root selects a registered workspace. That workspace can also contain
+    # standalone submissions or paths belonging to a different project.
+    result = {"scope": "stored_vector_scoring_only", "status": "unknown",
+              "sample_scope": "workspace_and_embedding_space",
+              "project_coverage_verified": False, "source_ownership_verified": False}
     try:
         import numpy as np
         from local_ai_hub.rag_centroids import _decode_centroid_vector, _fine_cosine_scores
@@ -441,7 +445,8 @@ def main() -> None:
     parser.add_argument("--standalone-inventory", action="store_true",
                         help="Count standalone documents and missing receipt keys across all workspaces")
     parser.add_argument("--stored-vector-witness", action="store_true",
-                        help="Score a bounded stored-vector sample; requires --rag-database and --root")
+                        help="Score one stored space in the workspace selected by --root; "
+                             "project ownership and coverage remain unverified")
     args = parser.parse_args()
     if args.standalone_inventory:
         if (not args.database or not args.rag_database or args.root is not None or args.reconcile_pages

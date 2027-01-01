@@ -49,6 +49,12 @@ Saved inventory pages from an older registration or from a version that
 tracked only the policy are collected again. After a process restart,
 matching pages still require a fresh verification pass before publication.
 
+For `tools/audit_preprocess_inventory.py --stored-vector-witness`, the
+registered root selects a workspace. Scoring samples one stored embedding
+space there. Standalone documents and other roots can share that workspace.
+The result leaves project coverage and source ownership unverified even
+when all sampled vectors score successfully.
+
 The native Windows IOCP watcher can receive file events without the
 optional watchdog package. Other watcher configurations use watchdog
 handlers. After the watcher stops, the Hub clears its active coverage
