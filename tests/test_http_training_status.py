@@ -237,7 +237,8 @@ def test_capture_configuration_is_sanitized_and_not_a_collection_claim(monkeypat
     body = handler.sent[1]
     assert body["capture_configuration"] == {
         "enabled": True, "mode": "personal", "configured_root_count": 1,
-        "configured_code_root_count": 1, "content_capture_configured": True,
+        "configured_code_root_count": 1, "effective_personal_root_count": None,
+        "content_capture_configured": True, "content_capture_status": "not_assessed",
     }
     assert body["storage_status"] == "unavailable"
     assert "private" not in json.dumps(body)
@@ -250,5 +251,24 @@ def test_capture_configuration_fails_closed() -> None:
     capture = {"enabled": False, "mode": "personal", "personal_roots": ["private"],
                "personal_code_roots": []}
     assert helper({"training_capture": capture})["content_capture_configured"] is False
-    capture.update(enabled=True, personal_roots=[])
+    capture.update(enabled=True, personal_roots=["private"])
     assert helper({"training_capture": capture})["content_capture_configured"] is False
+    capture["personal_code_roots"] = ["private/src"]
+    assert helper({"training_capture": capture})["content_capture_configured"] is True
+    empty_collector = type("Collector", (), {
+        "enabled": True, "mode": "personal", "personal_roots": set(),
+    })()
+    active_store = type("Store", (), {"state_store": type("State", (), {"enabled": True})()})()
+    active_collector = type("Collector", (), {
+        "enabled": True, "mode": "personal", "personal_roots": {"C:/secret"},
+        "_retrieval_store": active_store,
+    })()
+    assert helper({"training_capture": capture}, empty_collector)["content_capture_status"] == "not_active"
+    active = helper({"training_capture": capture}, active_collector)
+    assert active["content_capture_status"] == "active"
+    assert active["effective_personal_root_count"] == 1
+    assert "secret" not in json.dumps(active)
+    unbound_collector = type("Collector", (), {
+        "enabled": True, "mode": "personal", "personal_roots": {"C:/secret"},
+    })()
+    assert helper({"training_capture": capture}, unbound_collector)["content_capture_status"] == "not_active"

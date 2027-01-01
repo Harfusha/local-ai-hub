@@ -222,8 +222,8 @@ def _training_model_lifecycle(decision_artifacts: dict[str, Any], recorded: dict
     return roles
 
 
-def _training_capture_configuration(config: object) -> dict | None:
-    """Expose configuration only, without disclosing authorized paths."""
+def _training_capture_configuration(config: object, collector: object | None = None) -> dict | None:
+    """Expose configured and effective scope counts without disclosing authorized paths."""
     if not isinstance(config, dict):
         return None
     capture = config.get("training_capture")
@@ -235,12 +235,27 @@ def _training_capture_configuration(config: object) -> dict | None:
             or not isinstance(roots, (list, tuple)) or not isinstance(code_roots, (list, tuple))
             or not all(isinstance(item, str) and item.strip() for item in (*roots, *code_roots))):
         return None
+    effective_roots = getattr(collector, "personal_roots", None)
+    effective_count = (
+        len(effective_roots) if isinstance(effective_roots, (set, frozenset, list, tuple)) else None
+    )
+    capture_configured = enabled and mode == "personal" and bool(roots) and bool(code_roots)
+    capture_active = (
+        capture_configured and getattr(collector, "enabled", None) is True
+        and getattr(collector, "mode", None) == "personal"
+        and getattr(getattr(getattr(collector, "_retrieval_store", None), "state_store", None), "enabled", None) is True
+        and effective_count is not None and effective_count > 0
+    )
     return {
         "enabled": enabled,
         "mode": mode,
         "configured_root_count": len(roots),
         "configured_code_root_count": len(code_roots),
-        "content_capture_configured": enabled and mode == "personal" and bool(roots),
+        "effective_personal_root_count": effective_count,
+        "content_capture_configured": capture_configured,
+        "content_capture_status": (
+            "active" if capture_active else "not_active" if effective_count is not None else "not_assessed"
+        ),
     }
 
 
@@ -254,7 +269,9 @@ class HttpGetMixin:
             return
 
         app = services_module.APP
-        capture_configuration = _training_capture_configuration(getattr(app, "config", None))
+        capture_configuration = _training_capture_configuration(
+            getattr(app, "config", None), getattr(app, "training_collector", None),
+        )
         status_reader = getattr(app, "_model_training_pipeline_status", None)
         decision_reader = getattr(app, "_decision_artifact_status", None)
         try:
