@@ -273,10 +273,22 @@ run a production cutover. The HTTP summary alone cannot verify the artifact.
 
 ### Verifying a closed staging database
 
-Use `tools.nomic_staged_shadow_coverage.verify_staged_nomic_shadow_coverage`
-with the original build configuration, the private producer result as
-`staged_result`, all registered `workspace_roots` in build order, and the
-original standalone payloads keyed by `(workspace, path)` as `source_snapshot`.
+Save the unmodified successful admin response independently of the stage.
+For new stages, call `verify_recorded_nomic_shadow_coverage` from
+`tools.nomic_staged_shadow_coverage` with the original build configuration,
+that response as `operator_summary`, the requested `device` (`cpu` or `cuda:0`)
+and the local `stage_name` basename (`final-<32 lowercase hex digits>.sqlite3`).
+Select the file under `state_dir/rag-nomic-shadow/{cpu|cuda0}/.staging` by
+matching the returned `artifact_sha256`. Never substitute a newly computed
+digest into the response. The verifier checks the file hash before reading
+the private terminal receipt and inventory inside it. The optional HTTP
+request ID carries no verification authority.
+
+For older stages without this evidence, use `verify_staged_nomic_shadow_coverage`
+with the original private producer result as `staged_result`. If it was lost,
+the stage cannot be verified from its metadata alone. Both functions require
+all registered `workspace_roots` in build order and the original standalone
+payloads keyed by `(workspace, path)` as `source_snapshot`.
 Keep the source directories and both databases quiescent throughout. This
 check requires the retained `rag.sqlite3` and the closed private staging file
 without SQLite sidecars. It compares all original payload fields across all

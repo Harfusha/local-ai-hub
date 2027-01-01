@@ -143,7 +143,10 @@ def _offline_incumbent(monkeypatch, device):
 @pytest.mark.parametrize("use_incumbent", [False, True])
 def test_admin_to_closed_stage_preserves_real_owner_receipt(tmp_path, monkeypatch, device, use_incumbent):
     """Use the actual handler, service, callback, finalizer and verifier offline."""
+    import json
+    from pathlib import Path
     from types import SimpleNamespace
+    from tools.nomic_staged_shadow_coverage import verify_recorded_nomic_shadow_coverage
     import threading
     import time
     from local_ai_hub import embeddings, http_server, nomic_candidate_execution, nomic_shadow_producer
@@ -208,6 +211,19 @@ def test_admin_to_closed_stage_preserves_real_owner_receipt(tmp_path, monkeypatc
         config, staged_result=staged[0], workspace_roots={"project-only": str(root)}, source_snapshot={})
     assert report["coverage_verified"] is True
     assert report["activation_allowed"] is False
+    status, body = http_server._api_result_http_response(response)
+    assert status == 200
+    projected = http_server.project_agent_response(body, enabled=False, include_response_budget=False)
+    wire = json.loads(http_server._json_bytes({**projected, "request_id": "test-stage"}))
+    recorded = verify_recorded_nomic_shadow_coverage(
+        config, operator_summary=wire, device=device, stage_name=Path(staged[0]["index_path"]).name,
+        workspace_roots={"project-only": str(root)}, source_snapshot={})
+    assert recorded["candidate_only"] is True
+    assert recorded["coverage_verified"] is True
+    assert recorded["production_authorized"] is False
+    assert recorded["activation_allowed"] is False
+    assert recorded["artifact_sha256"] == response["artifact_sha256"]
+    assert not ({"index_path", "owner_terminal_receipt", "artifact_binding"} & recorded.keys())
     assert hashlib.sha256(store.db_path.read_bytes()).hexdigest() == retained_sha
 
 

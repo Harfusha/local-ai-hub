@@ -18,6 +18,7 @@ from typing import Any
 from local_ai_hub.cache import stable_hash
 from local_ai_hub.nomic_retrieval_config import declared_nomic_device
 from local_ai_hub.nomic_shadow_finalizer import (
+    _INVENTORY_KEY, _MAX_OWNER_BYTES, _OWNER_EVIDENCE_KEY, _TERMINAL_FIELDS,
     _source_identity, _terminal_matches_owner, candidate_build_fingerprint,
 )
 from local_ai_hub.nomic_shadow_producer import _IDENTITY_META_KEY, _route
@@ -73,6 +74,85 @@ def _roster(con: sqlite3.Connection, workspace: str) -> str:
                         "project_owners": owners, "files": files, "standalone_receipts": sources})
 
 
+def _recorded_object(con: sqlite3.Connection, key: str) -> dict[str, Any]:
+    rows = con.execute(
+        "SELECT CASE WHEN typeof(value)='text' AND length(CAST(value AS BLOB)) <= ? "
+        "THEN value END FROM rag_meta WHERE key=? LIMIT 2", (_MAX_OWNER_BYTES, key),
+    ).fetchall()
+    if len(rows) != 1 or type(rows[0][0]) is not str:
+        raise ValueError("Nomic staged evidence unavailable")
+    raw = rows[0][0]
+    value = json.loads(raw)
+    if type(value) is not dict or raw != json.dumps(
+            value, sort_keys=True, separators=(",", ":"), allow_nan=False,
+            ensure_ascii=key != _OWNER_EVIDENCE_KEY):
+        raise ValueError("Nomic staged evidence is not canonical")
+    return value
+
+
+def _recorded_evidence(con: sqlite3.Connection, summary: dict[str, Any], device: str) -> dict[str, Any]:
+    identity = _recorded_object(con, _IDENTITY_META_KEY)
+    terminal = _recorded_object(con, _OWNER_EVIDENCE_KEY)
+    inventory = _recorded_object(con, _INVENTORY_KEY)
+    if (identity.get("identity_sha256") != summary["candidate_identity_sha256"]
+            or identity.get("device") != device
+            or set(terminal) != _TERMINAL_FIELDS or _sha(terminal) != summary["owner_receipt_sha256"]
+            or not _terminal_matches_owner(terminal, identity)):
+        raise ValueError("Nomic recorded owner or identity differs")
+    if (set(inventory) != {"standalone_inventory_verified", "standalone_receipt_count", "workspace_count"}
+            or inventory["standalone_inventory_verified"] is not True
+            or type(inventory["workspace_count"]) is not int
+            or type(inventory["standalone_receipt_count"]) is not int
+            or inventory["standalone_receipt_count"] != summary["source_count"]):
+        raise ValueError("Nomic recorded inventory differs")
+    roster = _meta(con, "nomic_shadow_final_source_roster_sha256")
+    return {**inventory, "identity": identity, "owner_terminal_receipt": terminal,
+            "source_roster_sha256": roster,
+            "build_fingerprint": _meta(con, "nomic_shadow_final_build_fingerprint"),
+            "artifact_binding": {
+                "source_roster_sha256": roster,
+                "terminal_receipt_sha256": summary["owner_receipt_sha256"],
+                "artifact_binding_sha256": _meta(con, "nomic_shadow_final_artifact_binding_sha256"),
+                "artifact_sha256": summary["artifact_sha256"],
+            }}
+
+
+def verify_recorded_nomic_shadow_coverage(
+    build_config: dict[str, Any], *, operator_summary: dict[str, Any], device: str, stage_name: str,
+    workspace_roots: Mapping[str, str], source_snapshot: Mapping[tuple[str, str], bytes | str],
+) -> dict[str, Any]:
+    """Verify a closed stage against the independently saved local admin response."""
+    summary = operator_summary
+    flags = {"success": True, "terminal": True, "retryable": False, "candidate_only": True,
+             "qualified": False, "activation_allowed": False, "production_authorized": False}
+    digests = {"artifact_sha256", "owner_receipt_sha256", "candidate_identity_sha256"}
+    # The transport may append a trace or journal request ID. It has no
+    # authority over the database selection or any of the three digests.
+    if (type(summary) is not dict
+            or set(summary) - {"request_id"} != flags.keys() | digests | {"status", "source_count"}
+            or ("request_id" in summary and (type(summary["request_id"]) is not str
+                or re.fullmatch(r"[!-~]{1,128}", summary["request_id"]) is None))
+            or any(summary[key] is not expected for key, expected in flags.items())
+            or summary["status"] != "candidate_index_prepared_unqualified"
+            or type(summary["source_count"]) is not int or summary["source_count"] < 0
+            or any(type(summary[key]) is not str or not re.fullmatch(r"[a-f0-9]{64}", summary[key])
+                   for key in digests)):
+        raise ValueError("Nomic operator summary invalid")
+    if (device not in ("cpu", "cuda:0") or type(stage_name) is not str
+            or not re.fullmatch(r"final-[0-9a-f]{32}\.sqlite3", stage_name)):
+        raise ValueError("Nomic recorded stage selector invalid")
+    parent = _stage_parent(build_config, device)
+    return _verify_closed_stage(
+        build_config, stage=parent / stage_name, device=device, artifact_sha=summary["artifact_sha256"],
+        workspace_roots=workspace_roots, source_snapshot=source_snapshot, operator_summary=summary.copy(),
+    )
+
+
+def _stage_parent(config: dict[str, Any], device: str) -> Path:
+    state = Path(config["server"]["state_dir"]).absolute()
+    return state / "rag-nomic-shadow" / ("cpu" if device == "cpu" else "cuda0") / ".staging"
+
+
 def verify_staged_nomic_shadow_coverage(
     build_config: dict[str, Any], *, staged_result: dict[str, Any],
     workspace_roots: Mapping[str, str], source_snapshot: Mapping[tuple[str, str], bytes | str],
@@ -82,9 +162,6 @@ def verify_staged_nomic_shadow_coverage(
     Roots must be the full registered workspace roster in original build order.
     Snapshot keys are standalone (workspace, path), with original raw payloads.
     """
-    if declared_nomic_device(build_config) is not None:
-        raise ValueError("Nomic staged build requires a retained non-Nomic config")
-    state = Path(build_config["server"]["state_dir"]).absolute()
     if (type(staged_result) is not dict or staged_result.get("success") is not True
             or staged_result.get("owner_receipt_verified") is not True
             or staged_result.get("standalone_inventory_verified") is not True
@@ -112,8 +189,21 @@ def verify_staged_nomic_shadow_coverage(
     path_value = staged_result.get("index_path")
     if type(path_value) is not str:
         raise ValueError("Nomic staged path invalid")
-    stage = Path(path_value)
-    parent = state / "rag-nomic-shadow" / ("cpu" if device == "cpu" else "cuda0") / ".staging"
+    return _verify_closed_stage(
+        build_config, stage=Path(path_value), device=device, artifact_sha=binding.get("artifact_sha256"),
+        workspace_roots=workspace_roots, source_snapshot=source_snapshot, staged_result=staged_result,
+    )
+
+
+def _verify_closed_stage(
+    build_config: dict[str, Any], *, stage: Path, device: str, artifact_sha: str,
+    workspace_roots: Mapping[str, str], source_snapshot: Mapping[tuple[str, str], bytes | str],
+    staged_result: dict[str, Any] | None = None, operator_summary: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if declared_nomic_device(build_config) is not None:
+        raise ValueError("Nomic staged build requires a retained non-Nomic config")
+    state = Path(build_config["server"]["state_dir"]).absolute()
+    parent = _stage_parent(build_config, device)
     if (not stage.is_absolute() or stage.parent != parent
             or re.fullmatch(r"final-[0-9a-f]{32}\.sqlite3", stage.name) is None
             or stage.resolve() != stage or parent.resolve() != parent):
@@ -124,17 +214,23 @@ def verify_staged_nomic_shadow_coverage(
     for path in (retained, stage):
         _closed_file(path)
     original_files = tuple(_file_identity(path) for path in (retained, stage))
-    if _file_sha(stage) != binding.get("artifact_sha256"):
+    if stage.stat().st_nlink != 1 or _file_sha(stage) != artifact_sha:
         raise ValueError("Nomic staged artifact digest differs")
     if (not isinstance(workspace_roots, Mapping) or not workspace_roots
-            or not isinstance(source_snapshot, Mapping)
-            or len(workspace_roots) != staged_result.get("workspace_count")):
+            or not isinstance(source_snapshot, Mapping)):
         raise ValueError("Nomic staged workspace roster unavailable")
     try:
         with closing(_connect_closed(retained)) as old, closing(_connect_closed(stage)) as new:
             for con in (old, new):
                 con.execute("PRAGMA query_only=ON")
                 con.execute("BEGIN")
+            if operator_summary is not None:
+                staged_result = _recorded_evidence(new, operator_summary, device)
+            if staged_result is None or len(workspace_roots) != staged_result.get("workspace_count"):
+                raise ValueError("Nomic staged workspace roster unavailable")
+            identity = staged_result["identity"]
+            terminal = staged_result["owner_terminal_receipt"]
+            binding = staged_result["artifact_binding"]
             # Compare the complete global roster, including original payloads.
             # Receipt hashes alone cannot detect a changed raw body or title.
             from itertools import zip_longest
@@ -221,7 +317,7 @@ def verify_staged_nomic_shadow_coverage(
                 parts.append(f"Content:\n{raw.strip()}")
                 seeds = chunker._text_chunks("\n".join(parts), size=1000, overlap=100)
                 _verify_partition(new, chunker, ws, path, seeds)
-    except (sqlite3.Error, TypeError, KeyError, json.JSONDecodeError) as exc:
+    except (sqlite3.Error, TypeError, KeyError, RecursionError, json.JSONDecodeError) as exc:
         raise ValueError("Nomic staged coverage evidence is unreadable") from exc
     for path in (retained, stage):
         _closed_file(path)

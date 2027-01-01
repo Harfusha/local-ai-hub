@@ -240,6 +240,15 @@ def _final_source_roster_digest(store: Any, workspace: str) -> str:
     })
 
 
+_TERMINAL_FIELDS = frozenset({
+    "schema", "session_id", "startup_receipt_sha256", "runtime_fingerprint", "model_digest",
+    "device", "native_process_identity", "terminal_ns", "cleanup_confirmed",
+})
+_OWNER_EVIDENCE_KEY = "nomic_shadow_final_owner_evidence"
+_INVENTORY_KEY = "nomic_shadow_final_inventory"
+_MAX_OWNER_BYTES = 16_384
+
+
 def _terminal_matches_owner(terminal: dict[str, Any], identity: dict[str, Any]) -> bool:
     # CUDA0 is the native startup label. The owner emits the normalized route
     # device in its terminal receipt, just as in the verified embedding space.
@@ -285,6 +294,10 @@ def bind_verified_nomic_terminal_receipt(index_path: str | Path, terminal_receip
                                ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (TypeError, ValueError):
         raise ValueError("Nomic final candidate terminal receipt is not canonicalizable") from None
+    # Persist only the closed schema. Never copy owner internals or source
+    # payloads into metadata. The independent HTTP digest covers the final DB.
+    if set(terminal_receipt) != _TERMINAL_FIELDS or len(canonical) > _MAX_OWNER_BYTES:
+        raise ValueError("Nomic final candidate terminal receipt schema differs")
     terminal_sha256 = hashlib.sha256(canonical).hexdigest()
     with closing(sqlite3.connect(path)) as con:
         row = con.execute(
@@ -302,6 +315,7 @@ def bind_verified_nomic_terminal_receipt(index_path: str | Path, terminal_receip
             "owner_startup_receipt_sha256": verified_owner_identity.get("owner_startup_receipt_sha256"),
         })
         con.executemany("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)", [
+            (_OWNER_EVIDENCE_KEY, canonical.decode("utf-8")),
             ("nomic_shadow_final_terminal_receipt_sha256", terminal_sha256),
             ("nomic_shadow_final_artifact_binding_sha256", binding_sha256),
         ])
@@ -549,7 +563,11 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                              for entry in entries]
             source_roster_sha256 = stable_hash({"schema": "hub-nomic-final-source-roster-set/1",
                                                 "workspaces": per_workspace})
+            inventory = {"workspace_count": len(entries), "standalone_receipt_count": len(all_rows),
+                         "standalone_inventory_verified": True}
             with closing(sqlite3.connect(stage)) as con:
+                con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
+                            (_INVENTORY_KEY, json.dumps(inventory, sort_keys=True, separators=(",", ":"))))
                 con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
                             ("nomic_shadow_final_source_roster_sha256", source_roster_sha256))
                 con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
@@ -560,10 +578,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                 "identity": identity, "index_path": str(stage),
                 "build_fingerprint": build_fingerprint,
                 "index_result": results[0] if len(results) == 1 else results,
-                "standalone_receipt_count": len(all_rows),
-                "standalone_inventory_verified": True,
-                "source_roster_sha256": source_roster_sha256,
-                "workspace_count": len(entries)}
+                "source_roster_sha256": source_roster_sha256, **inventory}
     except Exception as exc:
         if stage is not None:
             for suffix in ("", "-wal", "-shm", "-journal"):
