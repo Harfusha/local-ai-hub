@@ -1139,6 +1139,8 @@ def _unmatched_guidance(hardware, candidates, rejected, benchmark, role):
         rows.append({
             "candidate_id": cid, "model_id": candidate.get("model_id"),
             "backend_id": candidate.get("backend_id"), "rejection_reasons": reasons.get(cid, []),
+            "qualification_evidence": (candidate.get("qualification_evidence")
+                                        if _text(candidate.get("qualification_evidence")) else None),
             "recipe": dict(candidate["recipe"]) if isinstance(candidate.get("recipe"), Mapping) else {},
             "required_capabilities": {name: statuses.get(name, "unknown") for name in required},
             "forbidden_capabilities": {name: statuses.get(name, "unknown") for name in forbidden},
@@ -1169,7 +1171,7 @@ def _unmatched_guidance(hardware, candidates, rejected, benchmark, role):
          "backend_id": row["backend_id"], "recipe": row["recipe"],
          "differences": row["rejection_reasons"], "resource_gaps": row["resource_gaps"],
          "runtime_fingerprint": row["runtime_fingerprint"],
-         "qualification_evidence": "candidate_declared", "compatible_on_this_host": False}
+         "qualification_evidence": row["qualification_evidence"], "compatible_on_this_host": False}
         for row in rows if row["candidate_id"] in qualified_ids
         and "role_not_supported" not in row["rejection_reasons"]
         and not any(reason.startswith("malformed_") for reason in row["rejection_reasons"])

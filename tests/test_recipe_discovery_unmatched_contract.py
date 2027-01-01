@@ -100,7 +100,7 @@ def test_unmatched_cli_and_api_explain_inferred_backend_requirement(tmp_path, cu
         },
         "candidates": [{
             "id": "test-cuda", "model_id": "test-model", "backend_id": "llama_cpp:build:cuda",
-            "qualification_status": "qualified", "roles": ["fast_code"], "requires": ["avx2"],
+            "qualification_status": "qualified", "qualification_evidence": "receipt-v1", "roles": ["fast_code"], "requires": ["avx2"],
             "recipe": {"gpu_layers": 99, "context_tokens": 4096},
             "runtime_identity": {"id": "test-runtime"},
             "runtime_supported_parameters": ["context_tokens"],
@@ -116,6 +116,7 @@ def test_unmatched_cli_and_api_explain_inferred_backend_requirement(tmp_path, cu
     results = [cli_result, build_recipe_discovery_response(payload)]
     for result in results:
         guidance = result["fallback_guidance"]
+        assert guidance["nearest_qualified_recipes"][0]["qualification_evidence"] == "receipt-v1"
         row = guidance["candidates"][0]
         assert row["required_capabilities"] == {"avx2": "supported", "cuda": status}
         assert row["runtime_fingerprint"]["status"] == "not_observed"
