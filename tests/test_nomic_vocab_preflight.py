@@ -144,5 +144,7 @@ def test_pinned_helper_is_not_dispatch_authority(tmp_path, monkeypatch):
     assert result["status"] == "HOLD"
     assert result["pinned_helper_execution_allowed"] is False
     assert set(result["pinned_helper_blockers"]) == {
-        "backend_initialization", "explicit_empty_devices_missing", "no_alloc_not_explicit"}
+        "runtime_identity_not_bound_to_helper_launch",
+        "windows_loader_resolution_unverified",
+        "fresh_resource_admission_not_observed"}
     assert result["native_executed"] is False
