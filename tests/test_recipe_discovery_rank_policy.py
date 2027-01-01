@@ -88,6 +88,17 @@ def test_one_good_repeat_cannot_hide_a_quality_failure():
     assert {"candidate_id": "preferred", "reasons": ["measured_quality_below_floor"]} in result["rejected_candidates"]
 
 
+def test_ram_and_vram_priorities_use_measured_peaks():
+    first = {**measurement("preferred", 0.95, 100), "stable_repeated_runs": True,
+             "peak_memory_mib": 100, "peak_vram_mib": 700}
+    second = {**measurement("other", 0.95, 100), "stable_repeated_runs": True,
+              "peak_memory_mib": 200, "peak_vram_mib": 300}
+    for priority, expected in ((["ram", "quality"], "preferred"), (["vram", "quality"], "other")):
+        result = plan([first, second], priority=priority, benchmark_suite={"quality_floor": 0.9})
+        assert result["baseline"]["candidate_id"] == expected
+        assert result["benchmark"]["recommendation"]["measurement"]["candidate_id"] == expected
+
+
 def test_measured_priority_precedes_preferred_capabilities():
     result = plan([measurement("preferred", 0.8, 200), measurement("other", 0.95, 100)])
     assert result["baseline"]["candidate_id"] == "other"
@@ -117,3 +128,24 @@ def test_no_baseline_when_all_measured_candidates_fail_floor():
     result = plan([measurement("preferred", 0.7, 10), measurement("other", 0.8, 20)],
                   benchmark_suite={"quality_floor": 0.9})
     assert result["baseline"] is None
+
+
+def test_resource_recommendation_requires_measured_primary_metric():
+    result = plan([{**measurement("preferred", 0.95, 10), "stable_repeated_runs": True}],
+                  priority=["vram", "quality"], benchmark_suite={"quality_floor": 0.9})
+    assert result["benchmark"]["recommendation"]["state"] == "priority_evidence_required"
+    assert result["benchmark"]["recommendation"]["measurement"] is None
+
+
+def test_candidate_ranking_uses_best_floor_eligible_resource_measurement():
+    high_quality = {**measurement("preferred", 0.99, 100), "stable_repeated_runs": True, "peak_memory_mib": 300}
+    low_ram = {**measurement("preferred", 0.92, 100), "measurement_id": "preferred-low",
+               "experiment_id": "preferred-low", "receipt_sha256": "b" * 64,
+               "stable_repeated_runs": True, "peak_memory_mib": 100}
+    below_floor = {**low_ram, "measurement_id": "preferred-bad", "experiment_id": "preferred-bad",
+                   "receipt_sha256": "c" * 64, "quality_score": 0.8, "peak_memory_mib": 1}
+    other = {**measurement("other", 0.95, 100), "stable_repeated_runs": True, "peak_memory_mib": 150}
+    result = plan([high_quality, low_ram, below_floor, other], priority=["ram", "quality"],
+                  benchmark_suite={"quality_floor": 0.9})
+    assert result["baseline"]["candidate_id"] == "preferred"
+    assert result["benchmark"]["recommendation"]["measurement"]["measurement_id"] == "preferred-low"

@@ -7,7 +7,7 @@ from statistics import median
 from typing import Any
 
 from .recipe_candidate_store import RecipeCandidateStore, _resolve_experiment_role, canonical_experiment_identity
-from .recipe_metrics import aggregate_optional, dominates
+from .recipe_metrics import PRIORITY_METRICS, aggregate_optional, dominates, priority_metric_value
 
 _KNOBS = frozenset({"context_length", "threads", "threads_batch", "batch_size", "ubatch_size", "parallel"})
 _EMBEDDING_KNOBS = frozenset({"embedding_batch_size", "embedding_parallelism", "dimensions", "pooling", "transfer_compression"})
@@ -72,7 +72,7 @@ def plan_recipe_tuning(
 ) -> dict[str, Any]:
     """Propose baseline, single changes, then pairs of independently successful changes."""
     if (not isinstance(priorities, (list, tuple)) or not priorities
-            or any(type(p) is not str or p not in {"speed", "quality", "energy"} for p in priorities)
+            or any(type(p) is not str or p not in PRIORITY_METRICS for p in priorities)
             or len(set(priorities)) != len(priorities)):
         raise ValueError("recipe_tuning_policy_invalid")
     numbers = (quality_floor, maximum_quality_spread, maximum_duration_ratio)
@@ -165,13 +165,16 @@ def plan_recipe_tuning(
     measured = [base] if base["status"] == "verified_stable" else []
 
     def priority_values(row: dict) -> tuple:
-        values = {"quality": -row["quality"], "speed": row["duration_ms"],
-                  "energy": row["energy_j"] if row["energy_j"] is not None else math.inf}
-        return tuple(values[p] for p in priorities)
+        return tuple(priority_metric_value(row, p, quality_key="quality") for p in priorities)
 
     def improves_baseline(row: dict) -> bool:
-        # Missing energy cannot establish an energy improvement.
-        if "energy" in priorities and (row["energy_j"] is None) != (base["energy_j"] is None):
+        # Missing resource measurements cannot establish a resource improvement.
+        if (priorities[0] in {"ram", "vram", "energy"}
+                and (row.get(PRIORITY_METRICS[priorities[0]]) is None
+                     or base.get(PRIORITY_METRICS[priorities[0]]) is None)):
+            return False
+        if any((row.get(PRIORITY_METRICS[p]) is None) != (base.get(PRIORITY_METRICS[p]) is None)
+               for p in priorities if p in {"ram", "vram", "energy"}):
             return False
         return priority_values(row) < priority_values(base)
 
@@ -186,8 +189,11 @@ def plan_recipe_tuning(
             measured_dominates(other, row) for other in measured if other is not row
         )]
         frontier.sort(key=rank)
+        rankable = [row for row in frontier if priority_metric_value(row, priorities[0], quality_key="quality") != math.inf]
         return {"baseline": base, "proposals": proposals, "pareto_frontier": frontier,
-                "recommended_experiment_id": frontier[0]["id"] if frontier else None,
+                "recommended_experiment_id": rankable[0]["id"] if rankable else None,
+                "recommendation_state": "recommended" if rankable else
+                                        "priority_evidence_required" if frontier else "no_verified_frontier",
                 "activation_authorized": False}
 
     def propose(kind: str, spec: dict, proof: dict, components: list[str]) -> None:

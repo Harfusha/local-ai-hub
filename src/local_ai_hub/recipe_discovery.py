@@ -9,7 +9,9 @@ import math
 from typing import Any
 
 from .recipe_candidate_store import RecipeCandidateStoreError, canonical_experiment_identity
-from .recipe_metrics import METRIC_DIRECTIONS, OPTIONAL_METRICS, dominates
+from .recipe_metrics import (
+    METRIC_DIRECTIONS, OPTIONAL_METRICS, PRIORITY_METRICS, dominates, metric_number, priority_metric_value,
+)
 from .recipe_task_execution_adapter import RECIPE_EXECUTION_BLOCKERS
 
 
@@ -489,10 +491,10 @@ def build_recipe_discovery_plan(
         raise ValueError("benchmark_suite.max_experiments must be an integer from 1 through 100")
     if (
         not isinstance(priority, (list, tuple))
-        or any(not _text(key) or key not in {"quality", "speed", "energy"} for key in priority)
+        or any(not _text(key) or key not in PRIORITY_METRICS for key in priority)
         or len(set(priority)) != len(priority)
     ):
-        raise ValueError("priority must contain unique quality, speed, or energy values")
+        raise ValueError("priority must contain unique quality, speed, ram, vram, or energy values")
 
     features = _features(hardware.get("capabilities"))
     resources = hardware.get("available_resources", {})
@@ -540,14 +542,22 @@ def build_recipe_discovery_plan(
         ranking_group = None
         comparison_state = "incomparable_groups" if groups else "no_verified_measurements"
     measured = _aggregate_measurements(groups.get(ranking_group, [])) if ranking_group is not None else []
+    priority_keys = tuple(priority) or ("quality", "speed", "energy")
+    quality_floor = benchmark_suite.get("quality_floor") if isinstance(benchmark_suite, Mapping) else None
+    valid_floor = type(quality_floor) in (int, float) and math.isfinite(quality_floor) and 0 <= quality_floor <= 1
+
+    def measurement_rank(item: Mapping[str, Any]) -> tuple:
+        below_floor = valid_floor and item["quality_score"] < quality_floor
+        return (below_floor, *(priority_metric_value(item, key) for key in priority_keys),
+                -item["quality_score"], item["duration_ms"], item["measurement_id"])
+
     metric_by_candidate: dict[str, Mapping[str, Any]] = {}
     for item in measured:
         current = metric_by_candidate.get(item["candidate_id"])
-        if current is None or (item["quality_score"], -item["duration_ms"]) > (current["quality_score"], -current["duration_ms"]):
+        if current is None or measurement_rank(item) < measurement_rank(current):
             metric_by_candidate[item["candidate_id"]] = item
 
     # A measured quality failure cannot be rescued by speed or preferences.
-    quality_floor = benchmark_suite.get("quality_floor") if isinstance(benchmark_suite, Mapping) else None
     if type(quality_floor) in (int, float) and math.isfinite(quality_floor) and 0 <= quality_floor <= 1:
         eligible_candidates = []
         for candidate, preferred in compatible:
@@ -558,24 +568,10 @@ def build_recipe_discovery_plan(
                 eligible_candidates.append((candidate, preferred))
         compatible = eligible_candidates
 
-    priority_keys = tuple(priority)
-    if not priority_keys:
-        priority_keys = ("quality", "speed", "energy")
-
     def rank(entry: tuple[Mapping[str, Any], list[str]]) -> tuple[Any, ...]:
         candidate = entry[0]
         metric = metric_by_candidate.get(candidate["id"], {})
-        values: list[Any] = []
-        for key in priority_keys:
-            if key == "quality":
-                quality = metric.get("quality_score")
-                values.append(-quality if type(quality) in (int, float) and math.isfinite(quality) else math.inf)
-            elif key == "speed":
-                duration = metric.get("duration_ms")
-                values.append(duration if type(duration) in (int, float) and math.isfinite(duration) else math.inf)
-            else:
-                energy = metric.get("energy_j")
-                values.append(energy if type(energy) in (int, float) and math.isfinite(energy) else math.inf)
+        values = [priority_metric_value(metric, key) for key in priority_keys]
         return (*values, -len(entry[1]), candidate["id"])
 
     compatible.sort(key=rank)
@@ -608,13 +604,15 @@ def build_recipe_discovery_plan(
         other is not item and _dominates(other, item) for other in eligible
     )]
     def recommendation_rank(item: Mapping[str, Any]) -> tuple[Any, ...]:
-        values = {"quality": -item["quality_score"], "speed": item["duration_ms"],
-                  "energy": item.get("energy_j") if item.get("energy_j") is not None else math.inf}
-        return (*(values[key] for key in priority_keys), item["candidate_id"], item["measurement_id"])
-    recommended_metric = min(frontier, key=recommendation_rank) if frontier else None
+        return (*(priority_metric_value(item, key) for key in priority_keys),
+                item["candidate_id"], item["measurement_id"])
+    primary_metric = PRIORITY_METRICS[priority_keys[0]]
+    rankable = [item for item in frontier if metric_number(item.get(primary_metric))]
+    recommended_metric = min(rankable, key=recommendation_rank) if rankable else None
     recommendation = {
         "state": "qualified_advisory" if recommended_metric else
-                 "quality_floor_required" if not floor_valid else "no_eligible_measurement",
+                 "quality_floor_required" if not floor_valid else
+                 "priority_evidence_required" if frontier and not rankable else "no_eligible_measurement",
         "measurement": {key: recommended_metric.get(key) for key in (
             "candidate_id", "experiment_id", "measurement_id", "measurement_ids", "aggregation", *_METRICS
         )} if recommended_metric else None,

@@ -20,10 +20,23 @@ METRIC_DIRECTIONS = {
     "warm_start_ms": -1,
 }
 OPTIONAL_METRICS = tuple(key for key in METRIC_DIRECTIONS if key not in {"quality_score", "duration_ms"})
+PRIORITY_METRICS = {
+    "quality": "quality_score", "speed": "duration_ms", "ram": "peak_memory_mib",
+    "vram": "peak_vram_mib", "energy": "energy_j",
+}
 
 
 def metric_number(value: Any) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def priority_metric_value(row: Mapping[str, Any], priority: str, *, quality_key: str = "quality_score") -> float:
+    """Lower is better; absent or invalid measurements sort last."""
+    key = quality_key if priority == "quality" else PRIORITY_METRICS[priority]
+    value = row.get(key)
+    if not metric_number(value):
+        return math.inf
+    return -value if priority == "quality" else value
 
 
 def dominates(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:

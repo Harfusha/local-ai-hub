@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .recipe_discovery import _valid_measurement, build_recipe_discovery_plan
+from .recipe_metrics import PRIORITY_METRICS, metric_number
 from .recipe_nomic_publication import owned_qualified_stock_candidates
 from .selected_pack_installer import (
     PortablePackError, _capability_matches, _normalize_actual_capability,
@@ -26,7 +27,7 @@ def _selection_policy(value: Mapping[str, Any] | None) -> dict | None:
     floor = value.get("quality_floor")
     group = value.get("comparison_key")
     if (not isinstance(priority, (list, tuple)) or not priority
-            or any(type(p) is not str or p not in {"quality", "speed", "energy"} for p in priority)
+            or any(type(p) is not str or p not in PRIORITY_METRICS for p in priority)
             or len(set(priority)) != len(priority)
             or (floor is not None and (type(floor) not in (int, float) or not math.isfinite(floor) or not 0 <= floor <= 1))
             or (group is not None and (type(group) is not str or not group.strip()))):
@@ -75,8 +76,11 @@ def plan_qualified_stock_installation(
         groups = {m["comparison_key"] for m in measurements}
         if len(groups) != 1:
             raise PortablePackError("qualified_install_comparable_evidence_required")
-        if policy["priority"][0] == "energy" and not any(m.get("energy_j") is not None for m in measurements):
-            raise PortablePackError("qualified_install_energy_evidence_required")
+        primary = policy["priority"][0]
+        if primary in {"ram", "vram", "energy"} and not any(
+            metric_number(m.get(PRIORITY_METRICS[primary])) for m in measurements
+        ):
+            raise PortablePackError(f"qualified_install_{primary}_evidence_required")
         eligible_ids = {m["candidate_id"] for m in measurements}
         compatible = [c for c in compatible if c["id"] in eligible_ids]
     suite = ({key: value for key, value in policy.items()

@@ -97,7 +97,8 @@ def inputs(role="preprocessing"):
     return candidate, spec
 
 
-def record(store, candidate, spec, overrides, *, duration, quality=0.95, energy=None, retrieval_quality=None):
+def record(store, candidate, spec, overrides, *, duration, quality=0.95, energy=None, ram=None, vram=None,
+           retrieval_quality=None):
     spec = {**spec, "config": overrides}
     identity = canonical_experiment_identity(candidate, spec)
     measurements = [{"measurement_id": f"repeat-{i}", "experiment_id": identity, "candidate_id": candidate["id"],
@@ -107,6 +108,7 @@ def record(store, candidate, spec, overrides, *, duration, quality=0.95, energy=
                      "fallback_used": False, "synthetic": False, "native_execution": True,
                      "physical_device_placement": True, "cleanup_confirmed": True,
                      "quality_score": quality, "duration_ms": duration + i, "energy_j": energy,
+                     "peak_memory_mib": ram, "peak_vram_mib": vram,
                      **({"retrieval_quality": retrieval_quality} if retrieval_quality is not None else {})} for i in range(3)]
     store.record_experiment(candidate, spec, evidence=TrustedRecipeEvidence._from_trusted_caller(measurements))
     return identity
@@ -329,3 +331,26 @@ def test_discovery_tuning_reserves_budget_for_later_candidates(monkeypatch, tmp_
     assert allocations == [2, 2, 2]
     assert len(result["tuning_by_candidate"]) == 3
     assert result["tuning_deferred_candidate_ids"] == []
+
+
+def test_tuning_ranks_measured_ram_and_vram_without_inventing_missing_values(tmp_path):
+    candidate, spec = inputs()
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100, ram=100, vram=500)
+    ram = record(store, candidate, spec, {"threads": 2}, duration=90, ram=80, vram=700)
+    vram = record(store, candidate, spec, {"threads_batch": 2}, duration=90, ram=120, vram=300)
+    assert plan(store, candidate, spec, priorities=("ram", "quality"))["recommended_experiment_id"] == ram
+    assert plan(store, candidate, spec, priorities=("vram", "quality"))["recommended_experiment_id"] == vram
+    unknown = record(store, candidate, spec, {"batch_size": 256}, duration=50)
+    result = plan(store, candidate, spec, priorities=("ram", "speed"))
+    assert result["recommended_experiment_id"] != unknown
+
+
+def test_tuning_requires_primary_resource_evidence(tmp_path):
+    candidate, spec = inputs()
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100)
+    result = plan(store, candidate, spec, priorities=("ram", "speed"))
+    assert result["pareto_frontier"]
+    assert result["recommended_experiment_id"] is None
+    assert result["recommendation_state"] == "priority_evidence_required"
