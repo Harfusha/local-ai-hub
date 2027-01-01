@@ -234,3 +234,31 @@ def test_readiness_script_direct_entrypoint_resolves_role_imports(tmp_path, argu
         assert payload["teacher_backlog"] == {"decision": 0, "embedding": 0, "preprocessing": 0}
     else:
         assert payload["decision_preflight"]["context_budget"]["reason"] == "no_approved_examples"
+
+
+def test_readiness_does_not_count_blank_approved_group_as_independent(tmp_path):
+    database = tmp_path / "pipeline.sqlite3"
+    store = ModelPipelineStore(database)
+    record = store.record({
+        "task_types": ["embedding"],
+        "input": {"query": "synthetic fixture"},
+        "contract_version": "fixture-v1",
+        "group_id": "fixture-group",
+        "provenance": {"source": "synthetic-fixture"},
+    }, capture_authorized=True)
+    record_id = record["record_id"]
+    store.transition(record_id, "normalized", {"normalizer": "fixture"})
+    store.transition(record_id, "candidate", {
+        "task": "embedding", "teacher_verified": True,
+    })
+    store.transition(record_id, "approved", {
+        "reviewer": "fixture-reviewer", "reason": "synthetic check", "label": "positive",
+    })
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE examples SET group_id='' WHERE record_id=?", (record_id,))
+
+    report = readiness(database, {"embedding": 3})
+
+    assert report["roles"]["embedding"]["approved_groups"] == 0
+    assert report["roles"]["embedding"]["unbound_approved_examples"] == 1
+    assert report["roles"]["embedding"]["missing_approved_groups_for_split"] == 3

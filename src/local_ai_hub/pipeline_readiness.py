@@ -63,7 +63,8 @@ def role_review_counts(database: Path, roles=TRAINING_ROLES) -> dict:
                     entry["groups_by_stage"].setdefault(stage, set()).add(group)
                 if stage == "approved":
                     expected_task = "decision" if role == category else role
-                    if bound and bound_task == expected_task:
+                    if (bound and bound_task == expected_task
+                            and isinstance(group, str) and group.strip()):
                         entry["approved_groups"].add(group)
                     else:
                         entry["unbound_approved_examples"] += 1
