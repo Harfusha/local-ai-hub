@@ -1,9 +1,13 @@
+import ast
 import hashlib
+import inspect
 import sqlite3
+import textwrap
 
 from types import SimpleNamespace
 
 from local_ai_hub.model_pipeline import ModelPipelineStore
+from local_ai_hub.app_runtime import AppRuntimeMixin
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.preprocess_card_store import PreprocessCardStoreMixin
 from local_ai_hub.repo_tools import RepositoryTools
@@ -183,3 +187,25 @@ def test_preprocessor_constructor_wires_model_pipeline_to_training_capture(tmp_p
         assert record["sample"]["result"]["summary"] == "Defines reserve behavior."
     finally:
         preprocessor.close()
+
+
+def test_app_runtime_passes_model_pipeline_to_preprocessor():
+    runtime_tree = ast.parse(textwrap.dedent(inspect.getsource(AppRuntimeMixin.__init__)))
+    preprocessor_calls = [
+        node for node in ast.walk(runtime_tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "ProjectPreprocessor"
+    ]
+
+    assert len(preprocessor_calls) == 1
+    pipeline_arguments = [
+        keyword.value for call in preprocessor_calls for keyword in call.keywords
+        if keyword.arg == "model_pipeline"
+    ]
+    assert len(pipeline_arguments) == 1
+    argument = pipeline_arguments[0]
+    assert isinstance(argument, ast.Attribute)
+    assert argument.attr == "model_pipeline"
+    assert isinstance(argument.value, ast.Name)
+    assert argument.value.id == "self"
