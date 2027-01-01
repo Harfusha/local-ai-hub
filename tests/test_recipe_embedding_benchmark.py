@@ -127,6 +127,16 @@ def test_native_embedding_campaign_signs_reviews_and_publishes_only_exact_eviden
     published = benchmark.publish_cpu_embedding_campaign(tmp_path, arms, thresholds=thresholds,
                                                         authorized_review_sha256=review["review_sha256"], **inputs)
     assert published["publication"]["signed"] is True
+    from local_ai_hub.selected_pack_installer import _authorize_local_qualified_pack, PortablePackError
+    hardware = {"capabilities": {"cpu": True}, "static_capabilities": {
+        "os": "windows", "architecture": "amd64", "cpu_isa_flags": ["avx2"],
+        "logical_cpu_threads": 4, "installed_physical_ram_bytes": 1024}}
+    version = published["publication"]["candidate"]["version"]
+    _authorize_local_qualified_pack(candidate["id"], state_dir=tmp_path, version=version,
+        trusted_public_keys=(), hardware=hardware, activation_authorized=True)
+    with pytest.raises(PortablePackError):
+        _authorize_local_qualified_pack(candidate["id"], state_dir=tmp_path, version=version,
+            trusted_public_keys=(), hardware={**hardware, "static_capabilities": {}}, activation_authorized=True)
     receipt = tmp_path / "recipe-embedding-campaigns" / plan["campaign_id"] / "0.json"
     receipt.write_bytes(receipt.read_bytes().replace(b"ndcg_at_10", b"ndcg_at_11"))
     with pytest.raises(ValueError, match="receipt_invalid"):

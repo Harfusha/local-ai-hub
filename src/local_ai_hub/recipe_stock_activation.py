@@ -167,6 +167,10 @@ def project_qualified_nomic_cpu_config(
     )
     _require(plan["plan_sha256"] == expected_plan_sha256 and plan["profile_id"] == _PROFILE,
              "plan_mismatch")
+    # The dedicated Nomic runtime currently launches the pinned base profile.
+    # A signed variant must never silently project to that different configuration.
+    base_recipe = stock._profile(_PROFILE)["route_settings"]
+    _require(plan.get("recipe", base_recipe) == base_recipe, "recipe_variant_unsupported")
     pack = compose_portable_stock_pack(_PROFILE)
     _require(plan["manifest_sha256"] == pack.manifest_sha256, "manifest_mismatch")
     cap = plan["actual_capability"]

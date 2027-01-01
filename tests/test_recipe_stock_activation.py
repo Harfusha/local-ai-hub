@@ -121,6 +121,17 @@ def test_projection_is_pending_and_does_not_mutate(inputs):
     assert activation.project_qualified_nomic_cpu_config(**inputs) == result
 
 
+def test_projection_rejects_unapplied_qualified_variant(inputs, monkeypatch):
+    original = activation.plan_qualified_stock_installation
+    def variant(*args, **kwargs):
+        plan = original(*args, **kwargs)
+        recipe = dict(activation.stock._profile(activation._PROFILE)["route_settings"])
+        return {**plan, "recipe": {**recipe, "threads": 2}}
+    monkeypatch.setattr(activation, "plan_qualified_stock_installation", variant)
+    with pytest.raises(ValueError, match="recipe_variant_unsupported"):
+        activation.project_qualified_nomic_cpu_config(**inputs)
+
+
 @pytest.mark.parametrize("change", ["host", "manifest", "plan", "capabilities", "stage", "cuda", "url"])
 def test_mismatched_evidence_fails_closed(inputs, change):
     if change == "host":

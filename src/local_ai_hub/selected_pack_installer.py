@@ -993,16 +993,22 @@ def _authorize_local_qualified_pack(
         raise PortablePackError("managed_install_profile_not_authorized")
     candidate, record = candidates[0], records[0]
     review = record.get("qualification_review")
-    if (isinstance(review, dict) and review.get("status") == "promotion_ready"
-            and "preprocessing" in candidate.get("roles", ())):
-        from .recipe_preprocessing_publication import qualified_preprocessing_candidates
+    if isinstance(review, dict) and review.get("status") == "promotion_ready":
         try:
-            projected = qualified_preprocessing_candidates(
-                root, [candidate], hardware, trusted_public_keys=trusted_public_keys, preferred_version=version,
-            )[0]
+            if "preprocessing" in candidate.get("roles", ()):
+                from .recipe_preprocessing_publication import qualified_preprocessing_candidates
+                projected = qualified_preprocessing_candidates(
+                    root, [candidate], hardware, trusted_public_keys=trusted_public_keys, preferred_version=version,
+                )[0]
+            else:
+                from .recipe_nomic_publication import owned_qualified_stock_candidates
+                projected = owned_qualified_stock_candidates(
+                    root, [candidate], hardware=hardware, trusted_public_keys=trusted_public_keys,
+                    preferred_version=version,
+                )[0]
         except ValueError as exc:
             raise PortablePackError("managed_install_profile_not_authorized") from exc
-        if projected.get("qualification_evidence") != version:
+        if projected.get("qualification_evidence") != version or projected.get("recipe") != record.get("recipe"):
             raise PortablePackError("managed_install_profile_not_authorized")
         return
     if (record.get("qualification_status") != "qualified" or not isinstance(review, dict)
