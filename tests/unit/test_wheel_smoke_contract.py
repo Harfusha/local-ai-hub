@@ -109,6 +109,24 @@ def test_http_readiness_requires_ready_and_matching_wheel_version(monkeypatch, p
             wheel_smoke._verify_http_ready(1234, "8.2.1")
 
 
+def test_http_readiness_rejects_non_success_status(monkeypatch):
+    class Response:
+        status = 503
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc_info):
+            return None
+
+        def read(self):
+            return b'{"ready":true,"version":"8.2.1"}'
+
+    monkeypatch.setattr(wheel_smoke, "urlopen", lambda _url, timeout: Response())
+    with pytest.raises(wheel_smoke.SmokeError, match="non-200"):
+        wheel_smoke._verify_http_ready(1234, "8.2.1")
+
+
 @pytest.mark.parametrize(
     "direct_url_text",
     [
