@@ -80,6 +80,36 @@ def _install_fake_stdio_client(monkeypatch, payload: dict[str, object], *, damag
 
 
 @pytest.mark.parametrize(
+    "payload,expected",
+    [
+        ({"ready": True, "version": "8.2.1"}, True),
+        ({"ready": False, "version": "8.2.1"}, False),
+        ({"ready": True, "version": "8.2.0"}, False),
+        ([], False),
+    ],
+)
+def test_http_readiness_requires_ready_and_matching_wheel_version(monkeypatch, payload, expected):
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc_info):
+            return None
+
+        def read(self):
+            return json.dumps(payload).encode()
+
+    monkeypatch.setattr(wheel_smoke, "urlopen", lambda _url, timeout: Response())
+    if expected:
+        wheel_smoke._verify_http_ready(1234, "8.2.1")
+    else:
+        with pytest.raises(wheel_smoke.SmokeError):
+            wheel_smoke._verify_http_ready(1234, "8.2.1")
+
+
+@pytest.mark.parametrize(
     "direct_url_text",
     [
         None,
@@ -299,7 +329,8 @@ def test_smoke_removes_state_only_after_confirmed_shutdown(monkeypatch, tmp_path
             raise RuntimeError("MCP roundtrip failed")
         return {"status_success": True}
 
-    monkeypatch.setattr(wheel_smoke, "_verify_installed_package", lambda: {})
+    monkeypatch.setattr(wheel_smoke, "_verify_installed_package", lambda: {"version": "8.2.1"})
+    monkeypatch.setattr(wheel_smoke, "_verify_http_ready", lambda _port, _version: None)
     monkeypatch.setattr(wheel_smoke, "_stdio_roundtrip", roundtrip)
     monkeypatch.setattr(wheel_smoke.tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(app_module, "LocalAIApp", SmokeApp)

@@ -20,7 +20,7 @@ import tempfile
 import threading
 from typing import Any
 from urllib.parse import urlsplit
-from urllib.request import url2pathname
+from urllib.request import url2pathname, urlopen
 import zipfile
 
 
@@ -347,6 +347,22 @@ def _shutdown_http_server(server: Any, server_thread: threading.Thread | None, *
         raise SmokeError("; ".join(failures))
 
 
+def _verify_http_ready(port: int, expected_version: str, *, timeout: float = 2.0) -> None:
+    try:
+        with urlopen(f"http://127.0.0.1:{port}/ready", timeout=timeout) as response:
+            if response.status != 200:
+                raise SmokeError("installed wheel HTTP readiness returned a non-200 status")
+            payload = json.load(response)
+    except SmokeError:
+        raise
+    except Exception as exc:
+        raise SmokeError("installed wheel HTTP readiness request failed") from exc
+    if not isinstance(payload, dict) or payload.get("ready") is not True:
+        raise SmokeError("installed wheel HTTP readiness did not report ready")
+    if payload.get("version") != expected_version:
+        raise SmokeError("installed wheel HTTP readiness version differs from wheel metadata")
+
+
 def run_smoke() -> dict[str, Any]:
     provenance = _verify_installed_package()
     # Imports that can construct app/runtime objects happen only after origin validation.
@@ -380,8 +396,12 @@ def run_smoke() -> dict[str, Any]:
         http_server.APP = app
         server_thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
         server_thread.start()
+        expected_version = provenance.get("version")
+        if not isinstance(expected_version, str) or not expected_version:
+            raise SmokeError("installed wheel version is unavailable for HTTP readiness")
+        _verify_http_ready(int(server.server_address[1]), expected_version)
         roundtrip = asyncio.run(_stdio_roundtrip(config_path, cwd=temp_dir, timeout=24.0))
-        provenance.update({"smoke": "passed", "mcp": roundtrip})
+        provenance.update({"smoke": "passed", "http_ready": "passed", "mcp": roundtrip})
         return provenance
     except BaseException as exc:
         run_error = exc
