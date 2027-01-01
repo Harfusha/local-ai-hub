@@ -21,11 +21,12 @@ def request_data():
               "messages": [{"role": "user", "content": "Alpha"}], "expected": {"name": "Alpha"},
               "evidence": [{"start": 0, "end": 5, "quote": "Alpha", "field": "name"}]}]
     schema = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
-    candidate = selected_stock_recipe_candidates("preprocessing")[-1]
+    candidate = next(c for c in selected_stock_recipe_candidates("preprocessing")
+                     if c["id"] == "gemma-cpu-short-4k")
     spec = {"role": "preprocessing", "workload": {"suite_id": "test", "data_sha256": digest({
         "cases": cases, "output_schema": schema})}, "seed": 0, "methodology": {"id": METHOD}}
     specs = {"baseline": {**spec, "config": candidate["recipe"]},
-             "candidate": {**spec, "config": {"batch_size": 128}}}
+             "candidate": {**spec, "config": candidate["experiment_options"][0]["parameters"]}}
     arms = {k: {"candidate": candidate, "spec": v} for k, v in specs.items()}
     comparison = preprocessing_comparison_identity(
         arms, cases=cases, output_schema=schema, hardware_sha256="a" * 64)
