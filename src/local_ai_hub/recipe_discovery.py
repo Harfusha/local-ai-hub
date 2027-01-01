@@ -169,6 +169,57 @@ def _experiment_id(candidate: Mapping[str, Any], option: Mapping[str, Any]) -> s
     return hashlib.sha256(payload).hexdigest()
 
 
+def prepare_benchmark_suite(role: str, data: Mapping[str, Any]) -> tuple[dict, frozenset[str]]:
+    """Bind caller-supplied held-out data to an existing native benchmark contract."""
+    if not isinstance(data, Mapping):
+        raise ValueError("recipe_benchmark_data_invalid")
+    common = {"kind", "seed", "quality_floor"}
+    kind = data.get("kind")
+    if kind == "preprocessing" and role == "preprocessing":
+        required = common | {"suite_id", "cases", "output_schema"}
+    elif kind == "nomic_cpu_embedding" and role == "embedding":
+        required = common | {"dataset_json"}
+    else:
+        raise ValueError("recipe_benchmark_data_role_mismatch")
+    if set(data) - {"max_experiments"} != required:
+        raise ValueError("recipe_benchmark_data_fields_invalid")
+    budget = data.get("max_experiments", 10)
+    if type(budget) is not int or not 1 <= budget <= 100:
+        raise ValueError("recipe_benchmark_data_limits_invalid")
+    seed, floor = data["seed"], data["quality_floor"]
+    if (type(seed) is not int or not 0 <= seed <= 2**31 - 1
+            or type(floor) not in (int, float) or not math.isfinite(floor) or not 0 <= floor <= 1):
+        raise ValueError("recipe_benchmark_data_limits_invalid")
+    if kind == "preprocessing":
+        from .preprocessing_paired_benchmark import validate_grounded_cases
+        from .recipe_preprocessing_benchmark import METHOD
+
+        if not _text(data["suite_id"]):
+            raise ValueError("recipe_benchmark_suite_id_invalid")
+        cases, schema = data["cases"], data["output_schema"]
+        if len(json.dumps([cases, schema], allow_nan=False).encode()) > 2_000_000:
+            raise ValueError("recipe_benchmark_data_too_large")
+        validate_grounded_cases(cases, schema)
+        raw = json.dumps({"cases": cases, "output_schema": schema}, sort_keys=True,
+                         ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        suite_id, method = data["suite_id"], {"id": METHOD}
+        profiles = frozenset({"gemma-cpu-short-4k", "qwen-cuda-short-q4-dflash2-n7",
+                              "qwen-cuda-long-q4-dflash2-n7"})
+    else:
+        from .embedding_retrieval_eval import parse_heldout_retrieval_dataset
+        from .recipe_nomic_cpu_benchmark import NOMIC_CPU_RECIPE_METHOD
+
+        raw = data["dataset_json"]
+        if type(raw) is not str or len(raw.encode()) > 2_000_000 or seed != 0:
+            raise ValueError("recipe_benchmark_embedding_data_invalid")
+        _, digest = parse_heldout_retrieval_dataset(raw.encode())
+        suite_id, method = "embedding_retrieval_dataset.v1", dict(NOMIC_CPU_RECIPE_METHOD)
+        profiles = frozenset({"nomic-notebook-cpu-batch8-t4"})
+    return {"suite_id": suite_id, "data_sha256": digest, "seed": seed,
+            "methodology": method, "quality_floor": floor, "max_experiments": budget}, profiles
+
+
 def _missing_workload_identity(suite: Mapping[str, Any]) -> list[str]:
     missing = []
     if not _text(suite.get("suite_id")):
@@ -560,6 +611,7 @@ def build_recipe_discovery_plan(
     role: str,
     measurements: Sequence[Mapping[str, Any]] = (),
     benchmark_suite: Mapping[str, Any] | None = None,
+    benchmark_data: Mapping[str, Any] | None = None,
     priority: Sequence[str] = ("quality", "speed", "energy"),
     trusted_measurements: bool = False,
     attempted_experiment_ids: Sequence[str] = (),
@@ -587,6 +639,11 @@ def build_recipe_discovery_plan(
             or isinstance(attempted_experiment_ids, (str, bytes))
             or any(not _text(item) for item in attempted_experiment_ids)):
         raise ValueError("attempted_experiment_ids must be a sequence of non-empty strings")
+    benchmark_profiles = None
+    if benchmark_data is not None:
+        if benchmark_suite is not None:
+            raise ValueError("recipe_benchmark_data_and_suite_are_exclusive")
+        benchmark_suite, benchmark_profiles = prepare_benchmark_suite(role, benchmark_data)
     max_experiments = benchmark_suite.get("max_experiments", 10) if isinstance(benchmark_suite, Mapping) else 10
     if type(max_experiments) is not int or not 1 <= max_experiments <= 100:
         raise ValueError("benchmark_suite.max_experiments must be an integer from 1 through 100")
@@ -614,6 +671,8 @@ def build_recipe_discovery_plan(
             raise ValueError(f"duplicate candidate id: {candidate_id}")
         seen_ids.add(candidate_id)
         failures = _candidate_failures(candidate, role, features, resources, hardware.get("capabilities"), hardware)
+        if benchmark_profiles is not None and candidate.get("source_profile_id") not in benchmark_profiles:
+            failures.append("benchmark_profile_unsupported")
         if failures:
             resource_gaps_by_id[candidate_id] = _resource_gaps(candidate.get("min_resources"), resources)
             rejected.append({"candidate_id": candidate_id, "reasons": failures})

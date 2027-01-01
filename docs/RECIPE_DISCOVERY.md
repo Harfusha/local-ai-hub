@@ -1,5 +1,22 @@
 # Recipe discovery
 
+## Prepare a benchmark suite from held-out data
+
+CLI input and the discovery API accept `benchmark_data` in place of
+`benchmark_suite`. Supply `kind: preprocessing`, `suite_id`, integer
+`seed`, `quality_floor`, `cases` and `output_schema`. Cases must satisfy
+the grounded preprocessing benchmark validator. For the CPU Nomic route,
+supply `kind: nomic_cpu_embedding`, `seed: 0`, `quality_floor` and
+`dataset_json` as the exact UTF-8 held-out document dataset text. The
+existing retrieval validator checks the bilingual document judgments.
+
+The planner returns the resulting suite identity and methodology without
+including the supplied data in the suite. Only profiles supported by the
+selected benchmark route are eligible. Optional `max_experiments` bounds
+the plan from 1 to 100 and defaults to 10. Keep the original data for the
+separately approved execution request. Preparation does not run a model,
+install weights or authorize execution. Supplying both inputs is rejected.
+
 Optimization rows depend on their own candidate's baseline experiment. Until a trusted native baseline receipt passes the configured quality floor, the row has `status: baseline_required` and no `scheduler_input`. The proposed parameters remain visible. Rebuild the plan with the verified receipt to make the optimization available for separate approval. Completed or attempted baselines do not consume a new execution slot.
 
 Recipe discovery returns a deterministic qualification plan when supplied hardware and approved candidate records have no adequate qualified route. It does not install weights, run benchmarks, activate a recipe, or treat synthetic hardware as physical evidence.

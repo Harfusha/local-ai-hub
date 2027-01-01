@@ -1753,6 +1753,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                         "role": {"type": "string", "minLength": 1},
                         "measurements": {"type": "array", "items": {"type": "object"}},
                         "benchmark_suite": {"type": "object"},
+                        "benchmark_data": {"type": "object"},
                         "priority": {"type": "array", "items": {"type": "string"}},
                         "attempted_experiment_ids": {"type": "array", "items": {"type": "string"}},
                         "candidate": {"type": "object"},

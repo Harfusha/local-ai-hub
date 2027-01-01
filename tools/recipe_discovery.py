@@ -101,7 +101,7 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
                       if candidate_catalog == "selected_stock_models" else []) or measurements,
         trusted_measurements=candidate_catalog == "selected_stock_models"
                              and any("qualified_measurement" in c for c in candidates),
-        benchmark_suite=benchmark_suite,
+        benchmark_suite=benchmark_suite, benchmark_data=value.get("benchmark_data"),
         priority=priority,
         attempted_experiment_ids=attempted_experiment_ids,
         schedule_candidate_id=value.get("schedule_candidate_id"),

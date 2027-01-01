@@ -207,7 +207,7 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
         hardware=hardware, candidates=candidates,
         role=payload.get("role"), measurements=signed_measurements or payload.get("measurements", ()),
         trusted_measurements=bool(signed_measurements),
-        benchmark_suite=payload.get("benchmark_suite"),
+        benchmark_suite=payload.get("benchmark_suite"), benchmark_data=payload.get("benchmark_data"),
         priority=payload.get("priority", ("quality", "speed", "energy")),
         attempted_experiment_ids=attempted_experiment_ids,
         schedule_candidate_id=payload.get("schedule_candidate_id"),
