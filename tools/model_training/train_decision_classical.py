@@ -188,7 +188,8 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
         near_feature_splits[near_digest] = split
         if label is not None:
             split_labels[split].add(label)
-        rows.append({"split": split, "group_id": group, "features": encoded, "label": label,
+        rows.append({"split": split, "group_id": group, "near_feature_sha256": near_digest,
+                     "features": encoded, "label": label,
                      "legal_options": list(options)})
     if any(not any(row["split"] == split for row in rows) for split in _SPLITS):
         raise ValueError("train, dev, and test splits must all be non-empty")
@@ -411,12 +412,39 @@ def _calibration_metrics(rows: list[dict[str, Any]], bias: Mapping[str, float],
             "abstention_policy": "abstention_is_incorrect_for_top_label"}
 
 
+def _linked_training_groups(rows):
+    """Join provenance groups connected by near-identical captured features."""
+    parent = {}
+
+    def find(group):
+        parent.setdefault(group, group)
+        while parent[group] != group:
+            parent[group] = parent[parent[group]]
+            group = parent[group]
+        return group
+
+    seen = {}
+    for row in rows:
+        group = row["group_id"]
+        find(group)
+        identity = row.get("near_feature_sha256")
+        if identity is not None:
+            if identity in seen:
+                left, right = find(group), find(seen[identity])
+                if left != right:
+                    parent[max(left, right)] = min(left, right)
+            else:
+                seen[identity] = group
+    return {group: find(group) for group in parent}
+
+
 def _grouped_regularization(rows: list[dict[str, Any]], options: list[str], seed: int, *, fold_transform=None) -> tuple[float, dict[str, Any]]:
     """Select regularization on training groups only. Never inspect dev or test."""
     if any(row["split"] != "train" for row in rows):
         raise ValueError("grouped selection accepts training rows only")
     labelled = [row for row in rows if row["label"] is not None]
-    groups = sorted({row["group_id"] for row in labelled},
+    linked = _linked_training_groups(rows)
+    groups = sorted({linked[row["group_id"]] for row in labelled},
                     key=lambda group: (_sha256(_canonical([seed, group])), group))
     default = 1e-4
     if len(groups) < 3:
@@ -424,8 +452,8 @@ def _grouped_regularization(rows: list[dict[str, Any]], options: list[str], seed
     folds = {group: index % 3 for index, group in enumerate(groups)}
     partitions = []
     for fold in range(3):
-        fit = [row for row in labelled if folds[row["group_id"]] != fold]
-        held = [row for row in labelled if folds[row["group_id"]] == fold]
+        fit = [row for row in labelled if folds[linked[row["group_id"]]] != fold]
+        held = [row for row in labelled if folds[linked[row["group_id"]]] == fold]
         if not held or len({row["label"] for row in fit}) < 2:
             return default, {"status": "unavailable", "reason": "fold_missing_training_classes"}
         if fold_transform is not None:
