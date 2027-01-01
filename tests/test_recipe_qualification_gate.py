@@ -318,7 +318,10 @@ def test_qualified_portable_recipe_round_trips_into_discovery(tmp_path: Path):
     spec, _, _, thresholds = _inputs()
     candidate = _publishable_candidate()
     candidate.update(model_id="approved/embed", backend_id="llama_cpp:build:cpu",
-                     requires=["avx2"], portable_discovery=True)
+                     requires=["avx2"], portable_discovery=True,
+                     runtime_supported_parameters=["threads"],
+                     experiment_options=[{"id": "threads-two", "parameters": {"threads": 2},
+                                          "expected_benefit": "Measure completion time", "risks": ["slower"]}])
     proposed_spec, baseline_id, proposed_id = _publication_specs(candidate, spec)
     baseline = _publishable_evidence(candidate, "base", baseline_id, [0.94, 0.95, 0.94], [118, 120, 122])
     proposed = _publishable_evidence(candidate, "candidate", proposed_id, [0.93, 0.94, 0.94], [96, 100, 103])
@@ -332,6 +335,7 @@ def test_qualified_portable_recipe_round_trips_into_discovery(tmp_path: Path):
     )
     record = result["publication"]["candidate"]
     assert record["discovery_declaration"]["model_id"] == "approved/embed"
+    assert record["discovery_declaration"]["experiment_options"] == candidate["experiment_options"]
     import json
     sign_recipe_record(tmp_path, record)
     signature = json.loads((tmp_path / "recipe-signing" / "receipts" / (record["version"] + ".json")).read_bytes())
@@ -344,3 +348,26 @@ def test_qualified_portable_recipe_round_trips_into_discovery(tmp_path: Path):
         portable_recipe_bundles=[bundle], trusted_public_keys=(signature["public_key"],))
     assert plan["baseline"]["qualified_version"] == record["version"]
     assert plan["baseline"]["activation_authorized"] is False
+    from local_ai_hub.recipe_release_catalog import project_portable_recipe_bundle
+    projected = project_portable_recipe_bundle(bundle, trusted_keys=(signature["public_key"],), role="embedding")
+    assert projected["experiment_options"] == candidate["experiment_options"]
+    assert projected["runtime_supported_parameters"] == ["threads"]
+    scheduled = [item for group in plan["benchmark"]["candidate_schedules"] for item in group["schedule"]]
+    assert any(item["parameters"] == {"threads": 2} for item in scheduled)
+    assert all(item["execution_authorized"] is False for item in scheduled)
+
+
+@pytest.mark.parametrize("option", [
+    {"id": "bad", "parameters": {"command": "execute"}},
+    {"id": "bad", "parameters": {"threads": True}},
+    {"id": "bad", "parameters": {"threads": 2}, "requires": ["cuda"]},
+    {"id": "bad", "parameters": {"threads": 2}, "command": ["execute"]},
+])
+def test_portable_optimization_rejects_unbound_or_executable_options(option):
+    from local_ai_hub.recipe_release_catalog import portable_discovery_declaration
+
+    candidate = {"model_id": "model", "backend_id": "llama_cpp:build:cpu",
+                 "capability_predicates": {"requires": ["avx2"]}, "requires": ["avx2"],
+                 "runtime_supported_parameters": ["threads"], "experiment_options": [option]}
+    with pytest.raises(ValueError, match="recipe_portable_optimization"):
+        portable_discovery_declaration(candidate)

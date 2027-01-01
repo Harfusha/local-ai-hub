@@ -43,6 +43,61 @@ def effective_recipe_keys(configured: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys((*configured, *packaged_recipe_keys())))
 
 
+def _portable_optimization(candidate: dict) -> dict:
+    """Retain bounded, declarative tuning options supported by the recipe tuner."""
+    import math
+    from .recipe_autotuning import _CATEGORICAL_KNOBS, _EMBEDDING_KNOBS, _KNOBS
+
+    supported = candidate.get("runtime_supported_parameters", [])
+    options = candidate.get("experiment_options", [])
+    if isinstance(supported, (list, tuple)) and isinstance(options, (list, tuple)) and not supported and not options:
+        return {}
+    allowed = _KNOBS | _CATEGORICAL_KNOBS.keys() | _EMBEDDING_KNOBS
+    if (not isinstance(supported, (list, tuple)) or len(supported) > 64
+            or any(type(key) is not str or key not in allowed for key in supported)
+            or len(set(supported)) != len(supported)
+            or not isinstance(options, (list, tuple)) or len(options) > 16):
+        raise ValueError("recipe_portable_optimization_invalid")
+    cleaned = []
+    ids = set()
+    for option in options:
+        if not isinstance(option, dict) or set(option) - {
+            "id", "parameters", "requires", "expected_gain", "estimated_cost_ms", "expected_benefit", "risks",
+        }:
+            raise ValueError("recipe_portable_optimization_invalid")
+        name, params = option.get("id"), option.get("parameters")
+        if (type(name) is not str or not 1 <= len(name) <= 128 or name in ids
+                or not isinstance(params, dict) or not params or not set(params) <= set(supported)):
+            raise ValueError("recipe_portable_optimization_invalid")
+        ids.add(name)
+        for key, value in params.items():
+            if key in _CATEGORICAL_KNOBS:
+                valid = type(value) is str and value in _CATEGORICAL_KNOBS[key]
+            elif key == "pooling":
+                valid = type(value) is str and value in {"mean", "cls", "last"}
+            elif key == "transfer_compression":
+                valid = type(value) is str and value in {"none", "fp16", "int8"}
+            else:
+                valid = type(value) is int and 0 < value <= 2**31 - 1
+            if not valid:
+                raise ValueError("recipe_portable_optimization_invalid")
+        for key in ("requires", "risks"):
+            if key in option and (not isinstance(option[key], (list, tuple)) or len(option[key]) > 32
+                    or any(type(v) is not str or not 1 <= len(v) <= 256 for v in option[key])):
+                raise ValueError("recipe_portable_optimization_invalid")
+        if not set(option.get("requires", [])) <= set(candidate.get("requires", [])):
+            raise ValueError("recipe_portable_optimization_requires_unbound_capability")
+        if "expected_benefit" in option and (type(option["expected_benefit"]) is not str
+                or len(option["expected_benefit"]) > 1024):
+            raise ValueError("recipe_portable_optimization_invalid")
+        for key in ("expected_gain", "estimated_cost_ms"):
+            if key in option and (type(option[key]) not in (int, float)
+                    or not math.isfinite(option[key]) or option[key] < 0):
+                raise ValueError("recipe_portable_optimization_invalid")
+        cleaned.append(dict(option))
+    return {"runtime_supported_parameters": list(supported), "experiment_options": cleaned}
+
+
 def portable_discovery_declaration(candidate: dict) -> dict:
     """Capture only constraints that the portable discovery planner understands."""
     import math
@@ -68,7 +123,7 @@ def portable_discovery_declaration(candidate: dict) -> dict:
         raise ValueError("recipe_portable_backend_invalid")
     return {"model_id": model, "backend_id": backend,
             "requires": list(predicates.get("requires", [])), "forbids": list(predicates.get("forbids", [])),
-            "min_resources": dict(resources)}
+            "min_resources": dict(resources), **_portable_optimization(candidate)}
 
 
 def project_portable_recipe_bundle(bundle: dict, *, trusted_keys: tuple[str, ...], role: str) -> dict:
@@ -84,7 +139,8 @@ def project_portable_recipe_bundle(bundle: dict, *, trusted_keys: tuple[str, ...
     if (record.get("role") != role or not isinstance(declaration, dict)
             or not isinstance(review, dict) or not valid_portable_requirements(review.get("portable_requirements"))):
         raise ValueError("recipe_portable_discovery_unavailable")
-    if set(declaration) != {"model_id", "backend_id", "requires", "forbids", "min_resources"}:
+    required = {"model_id", "backend_id", "requires", "forbids", "min_resources"}
+    if set(declaration) not in (required, required | {"runtime_supported_parameters", "experiment_options"}):
         raise ValueError("recipe_portable_discovery_invalid")
     backend_parts = declaration.get("backend_id", "").split(":") if type(declaration.get("backend_id")) is str else []
     if (len(backend_parts) != 3 or backend_parts[0] != "llama_cpp" or not backend_parts[1]
@@ -96,8 +152,7 @@ def project_portable_recipe_bundle(bundle: dict, *, trusted_keys: tuple[str, ...
                  "runtime_identity": record.get("runtime_identity"),
                  "capability_predicates": record.get("capability_predicates"), "recipe": record.get("recipe"),
                  **declaration}
-    if (set(declaration) != {"model_id", "backend_id", "requires", "forbids", "min_resources"}
-            or portable_discovery_declaration(candidate) != declaration
+    if (portable_discovery_declaration(candidate) != declaration
             or not isinstance(candidate["recipe"], dict) or not isinstance(candidate["model_identity"], dict)
             or not isinstance(candidate["runtime_identity"], dict)):
         raise ValueError("recipe_portable_discovery_invalid")
@@ -106,9 +161,10 @@ def project_portable_recipe_bundle(bundle: dict, *, trusted_keys: tuple[str, ...
     candidate["model_provenance"] = {"revision": identity["model"]["revision"], "sha256": identity["model"]["sha256"]}
     candidate["runtime_provenance"] = {"version": identity["runtime"]["version"],
                                        "sha256": identity["runtime"]["closure_sha256"]}
+    candidate.setdefault("experiment_options", [])
     candidate.update(qualification_evidence=record["version"],
                      qualified_portable_requirements=review["portable_requirements"],
-                     experiment_options=[], activation_authorized=False)
+                     activation_authorized=False)
     return candidate
 
 
