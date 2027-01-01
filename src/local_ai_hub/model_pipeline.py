@@ -655,10 +655,13 @@ class ModelPipelineStore:
             for component in components:
                 if task_type == "embedding":
                     component_key = _sha256(component.encode("utf-8"))
-                    previous_group = component_groups.setdefault(component_key, group)
-                    left, right = find(group), find(previous_group)
-                    if left != right:
-                        parent[max(left, right)] = min(left, right)
+                    previous_group = component_groups.get(component_key)
+                    if previous_group is not None:
+                        left, right = find(group), find(previous_group)
+                        if left != right:
+                            parent[max(left, right)] = min(left, right)
+                        continue
+                    component_groups[component_key] = group
                 shingles = _char_shingles(component)
                 shingle_count += len(shingles)
                 if shingle_count > _MAX_SPLIT_SHINGLES:

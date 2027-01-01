@@ -90,7 +90,17 @@ def test_embedding_rejects_near_duplicate_documents_and_query_document_overlap()
         validate_pipeline_manifest(seal(data), task_type="embedding")
 
 
-def test_embedding_builder_groups_shared_and_near_duplicate_documents(tmp_path):
+def test_embedding_builder_groups_shared_and_near_duplicate_documents(tmp_path, monkeypatch):
+    from local_ai_hub import model_pipeline
+
+    scanned = []
+    original = model_pipeline._char_shingles
+
+    def track(text):
+        scanned.append(text)
+        return original(text)
+
+    monkeypatch.setattr(model_pipeline, "_char_shingles", track)
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
     shared = "An invoice ledger records every outstanding payment and its due date."
     cases = [
@@ -114,6 +124,7 @@ def test_embedding_builder_groups_shared_and_near_duplicate_documents(tmp_path):
             "reviewer": "fixture", "reason": "synthetic test", "label": "positive",
         })
     data = store.build_manifest(task_type="embedding")
+    assert scanned.count(shared.casefold()) == 1
     validate_pipeline_manifest(data, task_type="embedding")
     splits = {row["group_id"]: row["split"] for row in data["examples"]}
     assert splits["group-0"] == splits["group-1"] == splits["group-2"]
