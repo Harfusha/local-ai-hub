@@ -27,9 +27,11 @@ class RAGIngestSingleLookupTests(unittest.TestCase):
             "evicted.py": "previously cached", "mismatch.py": "correct source",
         }
         hashes = {p: hashlib.sha256(text.encode()).hexdigest() for p, text in texts.items()}
+        old_text = "old source"
+        old_hash = hashlib.sha256(old_text.encode()).hexdigest()
         paths = list(texts)
         rows = [{"path": p, "content_hash": hashes[p]} for p in paths]
-        reads, probes, resolutions, publications, key_calls = [], [], [], [], []
+        reads, probes, resolutions, publications, key_calls, transactions = [], [], [], [], [], []
 
         class VirtualPath:
             def __init__(self, path):
@@ -62,11 +64,14 @@ class RAGIngestSingleLookupTests(unittest.TestCase):
                 if path == "evicted.py":
                     self.invalidate(path, root=root, content_hash=content_hash)
                 if path == "mismatch.py":
-                    return SimpleNamespace(content_hash="wrong", text="must not use")
+                    return SimpleNamespace(content_hash=old_hash, text=old_text)
                 return super().get(path, root=root, content_hash=content_hash)
 
         class Connection:
             def execute(self, sql, args=()):
+                if sql == "BEGIN IMMEDIATE":
+                    transactions.append("begin")
+                    return SimpleNamespace()
                 if "SELECT path,content_hash FROM file_refs" in sql:
                     assert args == (root, 32)
                     return SimpleNamespace(fetchall=lambda: rows)
@@ -76,7 +81,7 @@ class RAGIngestSingleLookupTests(unittest.TestCase):
                     assert args == (root, *paths)
                     return SimpleNamespace(fetchall=lambda: [
                         {"path": "direct.py", "content_hash": hashes["direct.py"], "text": texts["direct.py"]},
-                        {"path": "wrong-hash.py", "content_hash": "old", "text": "old source"},
+                        {"path": "wrong-hash.py", "content_hash": old_hash, "text": old_text},
                     ])
                 if "WITH requested(content_hash)" in sql:
                     assert hashes["direct.py"] not in args and hashes["donor.py"] in args
@@ -92,7 +97,7 @@ class RAGIngestSingleLookupTests(unittest.TestCase):
                 return SimpleNamespace(rowcount=len(values))
 
             def commit(self):
-                pass
+                transactions.append("commit")
 
             def close(self):
                 pass
@@ -105,7 +110,7 @@ class RAGIngestSingleLookupTests(unittest.TestCase):
             for path in ("direct.py", "donor.py", "warm.py", "empty.py", "evicted.py", "mismatch.py"):
                 cache.put(path, texts[path], hashes[path], root=root, parse_ast=False)
             cache.put("wrong-root.py", texts["wrong-root.py"], hashes["wrong-root.py"], root=other_root, parse_ast=False)
-            cache.put("wrong-hash.py", "old source", "old", root=root, parse_ast=False)
+            cache.put("wrong-hash.py", old_text, old_hash, root=root, parse_ast=False)
             resolutions.clear()
             key_calls.clear()
 
@@ -136,5 +141,6 @@ class RAGIngestSingleLookupTests(unittest.TestCase):
         self.assertEqual(key_calls.count(("warm.py", root, hashes["warm.py"])), 1)
         self.assertEqual(key_calls.count(("empty.py", root, hashes["empty.py"])), 1)
         self.assertEqual(reads, [(p, root, hashes[p]) for p in paths[2:]])
+        self.assertEqual(transactions, ["begin", "commit"])
         self.assertEqual(sorted(publications), sorted(paths))
         worker._record_progress.assert_called_once_with(root, len(paths))

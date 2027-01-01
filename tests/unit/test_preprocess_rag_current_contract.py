@@ -83,14 +83,17 @@ def prep(tmp_path):
     return worker
 
 
-def add_pending(prep, root, path):
+CACHED_DIGEST = hashlib.sha256(b"cached text").hexdigest()
+
+
+def add_pending(prep, root, path, digest=CACHED_DIGEST):
     with closing(prep._connect()) as con:
         con.execute(
             "INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) "
             "VALUES(?,?,?,0,'',0,1,0)",
-            (root, path, "current-hash"),
+            (root, path, digest),
         )
-        con.execute("INSERT INTO source_index(root,path,content_hash,text) VALUES(?,?,?,?)", (root, path, "current-hash", "cached text"))
+        con.execute("INSERT INTO source_index(root,path,content_hash,text) VALUES(?,?,?,?)", (root, path, digest, "cached text"))
         con.commit()
 
 
@@ -100,7 +103,7 @@ def add_completed_project(prep, root, workspace="repo-workspace"):
             """CREATE TABLE projects (
                 root TEXT PRIMARY KEY, workspace TEXT, status TEXT, phase TEXT,
                 paused INTEGER, retry_after REAL, next_check_at REAL, last_error TEXT DEFAULT '',
-                updated_at REAL, generation INTEGER, force_refresh INTEGER,
+                updated_at REAL, generation INTEGER, force_refresh INTEGER, registered_at REAL NOT NULL DEFAULT 1,
                 last_requested_at REAL, inventory_request_generation INTEGER DEFAULT 0,
                 inventory_completed_generation INTEGER DEFAULT 0
             )"""
@@ -365,7 +368,10 @@ def test_rag_reconciles_missing_synced_paths_while_other_paths_are_pending(prep,
     prep.deterministic = Mock()
     prep.deterministic.semantic_needed.return_value = True
     prep.rag.indexed_paths.return_value = set()
-    prep.rag.index_paths_step.return_value = {"success": True, "processed_paths": ["pending.py"]}
+    prep.rag.index_paths_step.return_value = {
+        "success": True, "processed_paths": ["pending.py"],
+        "processed_source_sha256": {"pending.py": CACHED_DIGEST}, "inventory_stale_paths": [],
+    }
     (tmp_path / "pending.py").write_text("cached text", encoding="utf-8")
     (tmp_path / "service.py").write_text("def service(): pass\n", encoding="utf-8")
     add_pending(prep, root, "pending.py")
@@ -385,7 +391,7 @@ def test_rag_reconciles_missing_synced_paths_while_other_paths_are_pending(prep,
     with closing(prep._connect()) as con:
         hashes = dict(con.execute("SELECT path,rag_hash FROM file_refs"))
     assert hashes["service.py"] is None
-    assert hashes["pending.py"] == "current-hash"
+    assert hashes["pending.py"] == CACHED_DIGEST
 
 
 def test_declarative_skip_removes_stale_paths_and_marks_synced(prep, tmp_path):
@@ -555,7 +561,7 @@ def test_read_uncertain_paths_rebuild_lexical_cache_before_rag_retry(prep, tmp_p
 def test_noncanonical_source_hash_is_invalidated_before_rag_publish(prep, tmp_path):
     root = str(tmp_path)
     (tmp_path / "module.py").write_text("actual bytes", encoding="utf-8")
-    add_pending(prep, root, "module.py")
+    add_pending(prep, root, "module.py", digest="current-hash")
     prep.repo_tools = Mock()
     prep.repo_tools._read_snapshot.return_value = (hashlib.sha256(b"actual bytes").hexdigest(), None)
     prep.rag.index_paths_step.return_value = {"success": True, "processed_paths": []}
@@ -608,6 +614,7 @@ def test_embedding_space_reindex_selects_already_synced_paths(prep, tmp_path):
     prep.rag.paths_needing_reindex.return_value = ["module.py"]
     prep.rag.index_paths_step.return_value = {
         "success": True, "processed_paths": ["module.py"],
+        "processed_source_sha256": {"module.py": CACHED_DIGEST}, "inventory_stale_paths": [],
     }
 
     assert prep._step_rag({"root": root, "workspace": "repo-workspace"})
@@ -618,6 +625,7 @@ def test_embedding_space_reindex_selects_already_synced_paths(prep, tmp_path):
     prep.rag.index_paths_step.assert_called_once_with(
         root, workspace="repo-workspace", paths=["module.py"],
         should_yield=prep._yield, content_overrides={"module.py": "cached text"},
+        expected_source_sha256={"module.py": CACHED_DIGEST},
     )
 
 
@@ -634,6 +642,7 @@ def test_deleted_project_purge_preserves_live_alias_paths(prep, tmp_path, worksp
 
 def test_hot_query_uses_current_search_revision_and_hybrid_contracts(prep, tmp_path):
     root = str(tmp_path)
+    prep.rag.require_workspace_root.return_value = "legacy"
     prep.rag.revision.return_value = "revision-current"
     prep.rag.search.return_value = {"success": True, "results": [{"path": "module.py"}]}
     prep.services._hybrid_context.return_value = {"evidence": [{"evidence_id": "source-1"}]}
@@ -644,11 +653,11 @@ def test_hot_query_uses_current_search_revision_and_hybrid_contracts(prep, tmp_p
     search_args, search_kwargs = prep.rag.search.call_args
     assert search_args == ("architecture",)
     assert search_kwargs.keys() == {
-        "workspace", "top_k", "use_reranker", "priority", "deadline",
+        "workspace", "top_k", "source_root", "priority", "deadline",
     }
     assert search_kwargs["workspace"] == "repo-workspace"
     assert search_kwargs["top_k"] == 8
-    assert search_kwargs["use_reranker"] is False
+    assert search_kwargs["source_root"] == root
     assert search_kwargs["priority"] == 0
     assert 0 < search_kwargs["deadline"] - time.monotonic() <= 180.0
     prep.services._hybrid_context.assert_called_once_with(
@@ -787,9 +796,8 @@ def test_stale_registration_does_not_remove_skipped_rag_paths(prep, tmp_path):
     add_completed_project(prep, root)
     add_pending(prep, root, "settings.toml")
     with closing(prep._connect()) as con:
-        con.execute("ALTER TABLE projects ADD COLUMN registered_at REAL")
         con.execute(
-            "UPDATE projects SET phase='rag',registered_at=1.0 WHERE root=?", (root,),
+            "UPDATE projects SET phase='rag',status='running' WHERE root=?", (root,),
         )
         con.commit()
     prep._audit_rag_sync_batch = Mock(return_value=False)
@@ -814,6 +822,7 @@ def test_stale_registration_does_not_remove_skipped_rag_paths(prep, tmp_path):
     }
 
     assert prep._step_rag(row) is False
+    prep.deterministic.semantic_needed.assert_called_once()
     prep.rag.remove_paths.assert_not_called()
     with closing(prep._connect()) as con:
         row = con.execute(

@@ -1,3 +1,4 @@
+import hashlib
 import sqlite3
 import threading
 from contextlib import closing
@@ -10,6 +11,8 @@ from local_ai_hub.preprocess import ProjectPreprocessor, _RetryablePreprocessing
 @pytest.mark.parametrize("raises", [False, True])
 def test_rag_timeout_shrinks_next_batch_without_confirming_unpublished_paths(tmp_path, raises):
     root = str(tmp_path)
+    old_hash = hashlib.sha256(b"abc").hexdigest()
+    new_hash = hashlib.sha256(b"newer").hexdigest()
 
     def connect():
         db = sqlite3.connect(tmp_path / "inventory.sqlite")
@@ -23,8 +26,8 @@ def test_rag_timeout_shrinks_next_batch_without_confirming_unpublished_paths(tmp
                    "text_origin TEXT NOT NULL DEFAULT 'unknown')")
         for path in ("a.py", "b.py"):
             (tmp_path / path).write_text("abc", encoding="utf-8")
-            db.execute("INSERT INTO file_refs VALUES(?,?, 'abc',0,NULL,0,3,0,0)", (root, path))
-            db.execute("INSERT INTO source_index(root,path,content_hash,text) VALUES(?,?, 'abc','abc')", (root, path))
+            db.execute("INSERT INTO file_refs VALUES(?,?,?,0,NULL,0,3,0,0)", (root, path, old_hash))
+            db.execute("INSERT INTO source_index(root,path,content_hash,text) VALUES(?,?,?,'abc')", (root, path, old_hash))
         db.commit()
 
     batches = []
@@ -44,11 +47,11 @@ def test_rag_timeout_shrinks_next_batch_without_confirming_unpublished_paths(tmp
                 with closing(connect()) as db:
                     db.execute(
                         "UPDATE file_refs SET content_hash=?, size=5 WHERE root=? AND path=?",
-                        ("newer-content-hash", root, changed_path),
+                        (new_hash, root, changed_path),
                     )
                     db.execute(
                         "UPDATE source_index SET content_hash=?, text=? WHERE root=? AND path=?",
-                        ("newer-content-hash", "newer", root, changed_path),
+                        (new_hash, "newer", root, changed_path),
                     )
                     db.commit()
                 if raises:
@@ -77,11 +80,11 @@ def test_rag_timeout_shrinks_next_batch_without_confirming_unpublished_paths(tmp
         assert db.execute("SELECT COUNT(*) FROM file_refs WHERE rag_hash IS NULL").fetchone()[0] == 2
         query = "SELECT content_hash, rag_hash FROM file_refs WHERE root=? AND path=?"
         changed = (root, batches[0][0])
-        assert tuple(db.execute(query, changed).fetchone()) == ("newer-content-hash", None)
+        assert tuple(db.execute(query, changed).fetchone()) == (new_hash, None)
     assert pre._step_rag(project)
     assert pre._step_rag(project)
     with closing(connect()) as db:
-        assert tuple(db.execute(query, changed).fetchone()) == ("newer-content-hash", "newer-content-hash")
+        assert tuple(db.execute(query, changed).fetchone()) == (new_hash, new_hash)
     assert [len(paths) for paths in batches] == [2, 1, 1]
     assert sorted(batches[1] + batches[2]) == ["a.py", "b.py"]
     assert progress == [1, 1]

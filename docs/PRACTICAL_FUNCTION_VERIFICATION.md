@@ -4,6 +4,12 @@
 
 ## Focused verification after P1 synchronization
 
+- The preprocessing RAG contract, single-lookup and resume fixtures exercise
+  registration timestamps, source SHA-256 receipts, explicit legacy search
+  roots and transactional publication. All 35 tests passed against the
+  pre-repair scheduler and RAG modules. The noncanonical hash case still
+  rejects publication. This check uses isolated data and no model inference.
+
 - Voice/vision contract suites: 216 passed, 1 skipped because the synthetic symlink was unavailable. Corrected managed-vision test fixture to supply its model-directory resolver. No live multimodal inference was performed.
 
 - Seven business-logic graph language analyzer suites passed 69 tests. These are isolated fixtures, not a complete live repository index.
