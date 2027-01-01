@@ -55,25 +55,21 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         if not isinstance(candidates, list) or not all(isinstance(item, dict) for item in candidates):
             raise ValueError("candidates must be a list of JSON objects")
     incompatible_recipes = []
+    if state_dir is not None and not Path(state_dir).is_absolute():
+        raise ValueError("--state-dir must be an absolute path")
+    recipe_state = Path(state_dir) if state_dir is not None else None
     if candidate_catalog == "selected_stock_models" and role.strip() == "preprocessing":
-        if state_dir is not None:
-            from local_ai_hub.recipe_preprocessing_publication import qualified_preprocessing_candidates
-            candidates = qualified_preprocessing_candidates(
-                Path(state_dir), candidates, hardware, trusted_public_keys=trusted_public_keys,
-                preferred_version=value.get("qualified_recipe_version"), incompatible_recipes=incompatible_recipes,
-            )
-        elif value.get("qualified_recipe_version") is not None:
-            raise ValueError("recipe_qualified_version_state_unavailable")
-    if candidate_catalog == "selected_stock_models" and role.strip() != "preprocessing" and state_dir is not None:
-        from local_ai_hub.recipe_nomic_publication import owned_qualified_stock_candidates
-        if not Path(state_dir).is_absolute():
-            raise ValueError("--state-dir must be an absolute path")
-        candidates = owned_qualified_stock_candidates(
-            Path(state_dir), candidates, hardware=hardware, trusted_public_keys=trusted_public_keys,
+        from local_ai_hub.recipe_preprocessing_publication import qualified_preprocessing_candidates
+        candidates = qualified_preprocessing_candidates(
+            recipe_state, candidates, hardware, trusted_public_keys=trusted_public_keys,
             preferred_version=value.get("qualified_recipe_version"), incompatible_recipes=incompatible_recipes,
         )
-    elif candidate_catalog == "selected_stock_models" and role.strip() != "preprocessing" and value.get("qualified_recipe_version") is not None:
-        raise ValueError("recipe_qualified_version_state_unavailable")
+    if candidate_catalog == "selected_stock_models" and role.strip() != "preprocessing":
+        from local_ai_hub.recipe_nomic_publication import owned_qualified_stock_candidates
+        candidates = owned_qualified_stock_candidates(
+            recipe_state, candidates, hardware=hardware, trusted_public_keys=trusted_public_keys,
+            preferred_version=value.get("qualified_recipe_version"), incompatible_recipes=incompatible_recipes,
+        )
     measurements = value.get("measurements", [])
     if not isinstance(measurements, list) or not all(isinstance(item, dict) for item in measurements):
         raise ValueError("measurements must be a list of JSON objects")
@@ -102,8 +98,8 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         candidates=candidates,
         role=role.strip(),
         measurements=([c["qualified_measurement"] for c in candidates if "qualified_measurement" in c]
-                      if candidate_catalog == "selected_stock_models" and state_dir is not None else []) or measurements,
-        trusted_measurements=candidate_catalog == "selected_stock_models" and state_dir is not None
+                      if candidate_catalog == "selected_stock_models" else []) or measurements,
+        trusted_measurements=candidate_catalog == "selected_stock_models"
                              and any("qualified_measurement" in c for c in candidates),
         benchmark_suite=benchmark_suite,
         priority=priority,

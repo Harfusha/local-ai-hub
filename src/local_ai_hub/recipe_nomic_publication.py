@@ -45,14 +45,14 @@ def _signed_qualification_measurement(record: dict) -> dict | None:
 
 
 def owned_qualified_stock_candidates(
-    state_dir: Path, candidates: list[dict], *, trusted_public_keys: tuple[str, ...] = (),
+    state_dir: Path | None, candidates: list[dict], *, trusted_public_keys: tuple[str, ...] = (),
     hardware: dict | None = None, preferred_version: str | None = None,
     incompatible_recipes: list[dict] | None = None,
 ) -> list[dict]:
     """Overlay exact stock recipes only after verifying a trusted signature."""
     from .recipe_qualification_signatures import bundled_signed_recipes, verify_recipe_record
 
-    owned = [row for row in RecipeCandidateStore(state_dir).list_versions()
+    owned = [row for row in (RecipeCandidateStore(state_dir).list_versions() if state_dir is not None else [])
              if isinstance(row.get("qualification_review"), dict)
              and row["qualification_review"].get("status") == "eligible_for_review"
              and isinstance(row["qualification_review"].get("portable_requirements"), dict)

@@ -71,7 +71,7 @@ def attach_incompatible_recipes(result: dict, recipes: list[dict]) -> None:
     guidance["nearest_qualified_recipes"] = (signed + guidance.get("nearest_qualified_recipes", []))[:5]
 
 
-def qualified_preprocessing_candidates(state: Path, candidates: list[dict], hardware: dict, *,
+def qualified_preprocessing_candidates(state: Path | None, candidates: list[dict], hardware: dict, *,
                                        trusted_public_keys: tuple[str, ...] = (),
                                        preferred_version: str | None = None,
                                        incompatible_recipes: list[dict] | None = None) -> list[dict]:
@@ -79,7 +79,7 @@ def qualified_preprocessing_candidates(state: Path, candidates: list[dict], hard
     from .recipe_qualification_signatures import bundled_signed_recipes, verify_recipe_record
     if preferred_version is not None and (not isinstance(preferred_version, str) or not _SHA.fullmatch(preferred_version)):
         raise ValueError("recipe_qualified_version_invalid")
-    records = [row for row in RecipeCandidateStore(state).list_versions()
+    records = [row for row in (RecipeCandidateStore(state).list_versions() if state is not None else [])
                if verify_recipe_record(state, row, trusted_public_keys=trusted_public_keys)]
     versions = {row["version"] for row in records}
     for bundle in bundled_signed_recipes(trusted_public_keys=trusted_public_keys):

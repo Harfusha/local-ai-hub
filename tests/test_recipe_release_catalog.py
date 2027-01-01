@@ -73,8 +73,9 @@ def test_incompatible_signed_recipe_remains_visible_to_cli_and_api(tmp_path, mon
     request = tmp_path / "request.json"
     request.write_text(json.dumps(payload), encoding="utf-8")
     cli = _read_input(str(request), state_dir=str(tmp_path / "state"))
+    fresh_cli = _read_input(str(request))
     api = build_recipe_discovery_response(payload, config={})
-    for result in (cli, api):
+    for result in (cli, fresh_cli, api):
         assert result["baseline"] is None
         nearest = result["fallback_guidance"]["nearest_qualified_recipes"][0]
         assert nearest["qualified_version"] == bundle["record"]["version"]
@@ -83,6 +84,10 @@ def test_incompatible_signed_recipe_remains_visible_to_cli_and_api(tmp_path, mon
         assert nearest["compatible_on_this_host"] is False
         assert nearest["activation_authorized"] is False
         assert result["discovery_next_steps"]["model_preference_source"] == "verified_qualified_recipes"
+    hardware["capabilities"]["avx2"] = True
+    hardware["static_capabilities"]["cpu_isa_flags"] = ["avx2"]
+    request.write_text(json.dumps(payload), encoding="utf-8")
+    assert _read_input(str(request))["baseline"]["candidate_id"] == "gemma-cpu-short-4k"
 
 
 def test_release_catalog_is_trusted_on_fresh_install(tmp_path, monkeypatch):

@@ -71,6 +71,27 @@ def test_embedding_cli_api_share_signed_selection_and_fallback(tmp_path, monkeyp
             assert result["discovery_next_steps"]["model_preference_source"] == "verified_qualified_recipes"
 
 
+def test_fresh_cli_uses_bundled_embedding_recipe_without_state(tmp_path, monkeypatch):
+    import json
+    from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
+    from tools.recipe_discovery import _read_input
+
+    stock = next(c for c in selected_stock_recipe_candidates("embedding")
+                 if c["id"] == "nomic-notebook-cpu-batch8-t4")
+    signed = record("a", cores=4)
+    signed.update(candidate_id=stock["id"], recipe=stock["recipe"],
+                  **{key: stock[key] for key in ("model_identity", "runtime_identity", "capability_predicates")})
+    monkeypatch.setattr(signatures, "bundled_signed_recipes", lambda **k: [{"record": signed}])
+    hardware = inventory()
+    hardware["capabilities"] = {"cpu": True, "cuda": False, "avx2": True}
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"role": "embedding", "candidate_catalog": "selected_stock_models",
+                                   "hardware": hardware}), encoding="utf-8")
+    result = _read_input(str(request))
+    assert result["baseline"]["candidate_id"] == stock["id"]
+    assert result["benchmark"]["measurement_evidence"]["state"] == "verified_measurements"
+
+
 def test_selects_compatible_measured_version_before_hash_order(tmp_path, monkeypatch):
     setup_records(monkeypatch, [record("f", cores=32), record("b", duration=150), record("a", duration=80)])
     result = publication.owned_qualified_stock_candidates(tmp_path, [candidate()], hardware=inventory())
