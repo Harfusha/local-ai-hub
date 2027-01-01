@@ -258,6 +258,10 @@ batch must match the captured owner session and contain one finite,
 unit-length 256-dimensional vector per input. Partial results, device drift
 and fallback responses invalidate the candidate.
 
+The owner captures the startup digest before exposing the session. Replacing
+the active receipt or changing its contents during use or cleanup prevents
+issuance of a terminal receipt. Failed admission clears any previous receipt.
+
 The native CUDA startup receipt uses `CUDA0`. The owner records `cuda:0` in
 the terminal receipt and the candidate identity. CPU uses `cpu` throughout.
 Both the finalizer and the offline verifier require the exact terminal device,

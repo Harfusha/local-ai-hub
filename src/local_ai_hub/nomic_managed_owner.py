@@ -78,6 +78,13 @@ def _receipt_sha256(value: Any) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _shadow_startup_sha(receipt: dict[str, Any]) -> str:
+    try:
+        return _receipt_sha256(receipt)
+    except (TypeError, ValueError, RecursionError, OverflowError) as exc:
+        raise NomicOwnerError("Nomic shadow startup identity invalid") from exc
+
+
 def _finite_number(value: Any) -> bool:
     try:
         return type(value) in (int, float) and math.isfinite(value)
@@ -1033,16 +1040,22 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
         """
         session_id = secrets.token_hex(16)
         self._shadow_terminal_receipt = None
-        startup_receipt = None
         with self.admitted_session(deadline, should_stop):
             startup_receipt = self._receipt
             if type(startup_receipt) is not dict:
                 raise NomicOwnerError("Nomic shadow startup receipt unavailable")
             startup_receipt = {**startup_receipt, "candidate_shadow_session_id": session_id}
             self._receipt = startup_receipt
+            startup_sha = _shadow_startup_sha(startup_receipt)
+            cpu = self.cpu_selected
             yield self
+            if self._receipt is not startup_receipt or _shadow_startup_sha(startup_receipt) != startup_sha:
+                raise NomicOwnerError("Nomic shadow startup identity changed")
+        # Close clears self._receipt. Check the original object again in case
+        # cleanup changed a nested field through a shared reference.
+        if self.cpu_selected is not cpu or _shadow_startup_sha(startup_receipt) != startup_sha:
+            raise NomicOwnerError("Nomic shadow startup identity changed during cleanup")
         if (type(session_id) is not str or len(session_id) != 32
-                or type(startup_receipt) is not dict
                 or not self.cleanup_event.is_set()
                 or self._job_closed is not True or self._marker_cleaned is not True
                 or self._capacity_lease is not None or self._managed_process is not None
@@ -1060,10 +1073,10 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
         self._shadow_terminal_receipt = NomicShadowTerminalReceipt(
             schema="hub-nomic-shadow-terminal-owner-receipt/1",
             session_id=session_id,
-            startup_receipt_sha256=_receipt_sha256(startup_receipt),
+            startup_receipt_sha256=startup_sha,
             runtime_fingerprint=runtime,
             model_digest=digest,
-            device="cpu" if self.cpu_selected else "cuda:0",
+            device="cpu" if cpu else "cuda:0",
             native_process_identity=(identity[0], identity[1]),
             terminal_ns=time.perf_counter_ns(),
             cleanup_confirmed=True,
