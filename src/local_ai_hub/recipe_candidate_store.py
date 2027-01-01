@@ -86,9 +86,11 @@ def _identity(candidate: Mapping[str, Any]) -> dict[str, Any]:
     runtime = candidate.get("runtime_identity")
     if not isinstance(model, Mapping) or not isinstance(runtime, Mapping):
         raise RecipeCandidateStoreError("recipe_candidate_exact_model_runtime_identity_required")
-    if not (_text(model.get("id")) and _text(model.get("revision")) and _SHA256_RE.fullmatch(str(model.get("sha256", "")))):
+    if not (_text(model.get("id")) and _text(model.get("revision"))
+            and type(model.get("sha256")) is str and _SHA256_RE.fullmatch(model["sha256"])):
         raise RecipeCandidateStoreError("recipe_candidate_model_identity_invalid")
-    if not (_text(runtime.get("id")) and _text(runtime.get("version")) and _SHA256_RE.fullmatch(str(runtime.get("closure_sha256", "")))):
+    if not (_text(runtime.get("id")) and _text(runtime.get("version"))
+            and type(runtime.get("closure_sha256")) is str and _SHA256_RE.fullmatch(runtime["closure_sha256"])):
         raise RecipeCandidateStoreError("recipe_candidate_runtime_identity_invalid")
     return {
         "model": {"id": model["id"], "revision": model["revision"], "sha256": model["sha256"]},

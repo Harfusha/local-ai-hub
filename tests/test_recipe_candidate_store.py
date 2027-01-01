@@ -12,6 +12,28 @@ from local_ai_hub.recipe_candidate_store import (
 )
 
 
+@pytest.mark.parametrize("field,value", [
+    ("id", None), ("version", ""), ("closure_sha256", None),
+    ("closure_sha256", "invalid"), ("closure_sha256", int("1" * 64)),
+])
+def test_runtime_identity_requires_all_exact_fields(field, value):
+    from local_ai_hub.recipe_candidate_store import _identity
+
+    candidate = _candidate()
+    candidate["runtime_identity"][field] = value
+    with pytest.raises(RecipeCandidateStoreError, match="runtime_identity_invalid"):
+        _identity(candidate)
+
+
+def test_model_identity_rejects_numeric_hash():
+    from local_ai_hub.recipe_candidate_store import _identity
+
+    candidate = _candidate()
+    candidate["model_identity"]["sha256"] = int("1" * 64)
+    with pytest.raises(RecipeCandidateStoreError, match="model_identity_invalid"):
+        _identity(candidate)
+
+
 def _candidate(**updates):
     value = {
         "id": "nomic-cuda-batch64",
