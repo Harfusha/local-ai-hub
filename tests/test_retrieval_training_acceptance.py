@@ -23,11 +23,13 @@ def test_source_bound_capture_review_and_export(tmp_path, monkeypatch):
         ("Find railway signal handling", "def signal_red(): return 'stop'", "class Dough: pass"),
         ("Find ceramic kiln control", "def kiln_heat(): return 900", "struct Piano { int keys; };"),
         ("Find network retry delay", "def retry_delay(): return 2 ** 3", "class Garden: flowers = []"),
+        ("Find orchard capacity", "def orchard_capacity(trees): return len(trees)", "class Lantern: color = 'blue'"),
     )
     roots = [tmp_path / f"project-{i}" for i in range(len(cases))]
     for index, root in enumerate(roots):
         (root / ".local-ai-hub").mkdir(parents=True)
-        project_id = str(uuid5(NAMESPACE_URL, f"local-ai-hub-test-project-{index}"))
+        project_key = "shared-clone-family" if index < 2 else f"local-ai-hub-test-project-{index}"
+        project_id = str(uuid5(NAMESPACE_URL, project_key))
         (root / ".local-ai-hub" / "project.json").write_text(
             json.dumps({"schema_version": 1, "project_id": project_id}), encoding="utf-8"
         )
@@ -96,6 +98,13 @@ def test_source_bound_capture_review_and_export(tmp_path, monkeypatch):
                               expected_revision=revision, decision="primary", reviewer="fixture-human",
                               reason="Synthetic fixture review", human_confirmed=True)
         manifest = pipeline.build_manifest(task_type="embedding")
+        examples_by_query = {example["sample"]["input"]["query"]: example
+                             for example in manifest["examples"]}
+        first_clone = examples_by_query[cases[0][0]]
+        second_clone = examples_by_query[cases[1][0]]
+        assert first_clone["group_id"] == second_clone["group_id"]
+        assert first_clone["split"] == second_clone["split"]
+        assert len({example["group_id"] for example in manifest["examples"]}) == 3
         provenance_rows = [
             (example["sample"].get("provenance", {}).get("source"),
              example["sample"].get("provenance", {}).get("group_id_scheme"),
