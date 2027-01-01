@@ -75,7 +75,7 @@ def test_card_only_reads_context_needed_by_selected_prompt(tmp_path, monkeypatch
                 lines = ["def fixture_guard(value):", "    return value > 0"]
                 lines.extend(f"fixture_{i:02}_{j:03} = {j}" for j in range(120))
                 raw = "\n".join(lines) + "\n"
-                (root / path).write_text(raw, encoding="utf-8")
+                (root / path).write_bytes(raw.encode("utf-8"))
                 sources[path] = lines
                 con.execute("INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?)",
                             (resolved, path, digest(raw), len(raw.encode()), 1, None, 0))

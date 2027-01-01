@@ -4,6 +4,19 @@
 
 ## Focused verification after P1 synchronization
 
+- At `ed051d095`, the file-card writer rejected results from a replaced
+  project, a new inventory request or a file awaiting a new digest.
+  The two SQLite suites `tests/unit/test_deterministic_card_late_store.py`
+  and `tests/unit/test_enriched_card_late_store.py` passed 12 and 3 cases
+  respectively. Rejected results left no card link or training capture.
+  The 12 deterministic cases used committed versions of unrelated modules
+  with local edits. The three claim cases ran in the shared checkout.
+- On Windows, the compact prompt fixture hashed LF input but wrote CRLF.
+  With exact byte writes, all five cases in
+  `python -m pytest -n 0 tests/test_preprocess_compact_context_reads.py`
+  passed. The mock generator checks prompt inputs and database claims.
+  Installed preprocessing and model quality still require separate evidence.
+
 - In a disposable project, two edits to one file left its inventory stale
   with a second file still pending. The scheduler modules from `389de3a7c`
   kept the project in RAG. With `ea6c1a1e5`, the CPU selector returned it
