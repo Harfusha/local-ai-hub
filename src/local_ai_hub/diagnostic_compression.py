@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from collections import Counter
+import json
+import re
 from typing import Any
 
 from .budget import estimate_tokens
@@ -34,6 +36,41 @@ def _bound_diagnostic_excerpt(lines: list[str], target_tokens: int, needles: tup
     return "\n".join([*(kept[i] for i in sorted(kept)), marker])
 
 
+def _minify_json_to_budget(text: str, target_tokens: int) -> str | None:
+    """Remove only insignificant JSON whitespace from a complete, valid document."""
+    # This optional fast path must not add an unbounded parse to large
+    # multi-chunk requests. Larger inputs keep the existing compressor route.
+    if len(text) > 1_000_000 or text.lstrip(" \t\r\n")[:1] not in ("{", "["):
+        return None
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON object member")
+            result[key] = value
+        return result
+
+    def reject_constant(_value: str) -> Any:
+        raise ValueError("nonfinite JSON number")
+
+    try:
+        # Validate the original text first. Parsing only the whitespace-stripped
+        # form could accidentally turn invalid adjacent tokens into valid ones.
+        text.encode("utf-8")  # The preserved document must remain wire-encodable.
+        json.loads(text, parse_int=str, parse_float=str, parse_constant=reject_constant,
+                   object_pairs_hook=unique_object)
+    except (ValueError, RecursionError):
+        return None
+
+    # Keep string tokens verbatim (including escapes/spacing) and never
+    # reserialize numbers or object members. Only outside-string JSON
+    # whitespace is insignificant.
+    compact = re.sub(r'"(?:\\.|[^"\\])*"|[ \t\r\n]+',
+                     lambda match: match.group(0) if match.group(0).startswith('"') else "", text)
+    return compact if estimate_tokens(compact) <= max(128, target_tokens) else None
+
+
 def compress_diagnostic_text(text: str, target_tokens: int = 650) -> dict[str, Any]:
     """Compress repetitive diagnostics without an inference call.
 
@@ -43,6 +80,13 @@ def compress_diagnostic_text(text: str, target_tokens: int = 650) -> dict[str, A
     lines = text.splitlines()
     if not lines:
         return {"success": True, "text": "", "confidence": 1.0, "deterministic": True}
+    compact_json = _minify_json_to_budget(text, target_tokens)
+    if compact_json is not None:
+        return {
+            "success": True, "text": compact_json, "confidence": 1.0,
+            "deterministic": True, "lossless": True, "compression_kind": "json_whitespace",
+            "original_lines": len(lines), "selected_lines": len(compact_json.splitlines()),
+        }
     budget_lines = max(12, int(target_tokens * 4 / 90))
     needles = ("error", "fatal", "exception", "traceback", "failed", "failure", "warning", "assert", "panic", "timeout", "segfault", "passed", "success")
     diagnostic = sum(1 for line in lines[:2000] if any(n in line.lower() for n in needles))

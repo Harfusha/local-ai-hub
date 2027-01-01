@@ -13,6 +13,7 @@ def services():
             "success": True, "confidence": 1.0, "text": "deterministic",
         })),
         _generate=Mock(return_value={"success": True, "text": "model summary"}),
+        laya_advisory_available=lambda: False,
         artifacts=SimpleNamespace(compact=lambda value, **kwargs: value),
     )
 

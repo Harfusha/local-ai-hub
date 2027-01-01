@@ -48,3 +48,102 @@ class DiagnosticCompressionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _pretty_json_fixture():
+    # Keep lexical forms, object order, literal string spaces and escapes.
+    indent = " " * 95
+    lines = [
+        '{',
+        indent + r'"z": "  žluťoučký  kůň\t\n\"x\" \\ y \u00e9  ",',
+        indent + '"b": 1.2300e+04,',
+        indent + '"a": -0,',
+        indent + '"items": [ true, null, {"m": 0.000100} ]',
+        '}',
+    ]
+    text = " \r\n" + "\r\n".join(lines) + "\r\n\t"
+    compact = r'{"z":"  žluťoučký  kůň\t\n\"x\" \\ y \u00e9  ","b":1.2300e+04,"a":-0,"items":[true,null,{"m":0.000100}]}'
+    return text, compact
+
+
+def test_lossless_json_compression_preserves_lexemes_escapes_and_order():
+    import json
+
+    text, compact = _pretty_json_fixture()
+    assert estimate_tokens(text) > 128
+    assert estimate_tokens(compact) <= 128
+    result = compress_diagnostic_text(text, 128)
+    assert result["text"] == compact
+    assert result["lossless"] is True
+    assert result["confidence"] == 1.0
+    assert result["deterministic"] is True
+    assert result["compression_kind"] == "json_whitespace"
+    assert json.loads(result["text"]) == json.loads(text)
+    array = compress_diagnostic_text('[ {"n": 2.000}, "  white space  " ]', 128)
+    assert array["text"] == '[{"n":2.000},"  white space  "]'
+    assert array["lossless"] is True
+
+
+def test_lossless_json_compression_does_not_claim_invalid_or_over_budget():
+    for value in (
+        '{"a": 1, "a": 2}', r'{"a": 1, "\u0061": 2}', '{"x": {"b": 1, "b": 2}}',
+        '{"a": NaN}', '{"a": Infinity}', '[ -Infinity ]', '[1 2]', '{"a": 1} trailing',
+        '{"a": 1,}', '{"a": "x}', '42', '"not an object"', '{"a": "' + 'x' * 600 + '"}',
+        '{' + ' ' * 1_000_001 + '"a": 1}',
+    ):
+        result = compress_diagnostic_text(value, 128)
+        assert not result.get("lossless")
+        assert result.get("compression_kind") != "json_whitespace"
+
+
+def test_default_json_compression_avoids_model_but_explicit_selection_stays_intact():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from local_ai_hub.service_code_assist import compress
+
+    text, compact = _pretty_json_fixture()
+    for override in ({}, {"model": "fast-local"}, {"model_role": "fast_code"},
+                     {"instruction": "Keep only the numeric fields."}):
+        engine = object.__new__(DeterministicEngine)
+        generate = Mock(return_value={"success": True, "text": "Model fixture."})
+        service = SimpleNamespace(
+            config={"models": {"general": "general-local", "fast_code": "fast-local"}},
+            deterministic=engine, laya_advisory_available=lambda: False, _generate=generate,
+            artifacts=SimpleNamespace(compact=lambda value, **kwargs: value),
+        )
+        result = compress(service, {"text": text, "target_tokens": 128, **override})
+        assert result["success"] is True
+        if not override:
+            assert result["text"] == compact
+            assert result["lossless"] is True
+            assert result["compression"]["ollama_calls"] == 0
+            generate.assert_not_called()
+        else:
+            assert result["text"] == "Model fixture."
+            assert generate.call_count == 1
+
+
+def test_json_minification_does_not_replace_unfit_or_disabled_compression_model_route():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from local_ai_hub.service_code_assist import compress
+
+    text, _ = _pretty_json_fixture()
+    for payload, config in (
+        ({"text": '{"a":"' + 'x' * 600 + '"}'}, {}),
+        ({"text": text}, {"deterministic": {"compression": False}}),
+        ({"text": '{"a":1,"a":2}'}, {}),
+    ):
+        generate = Mock(return_value={"success": True, "text": "Model fixture."})
+        service = SimpleNamespace(
+            config={"models": {"general": "general-local"}, **config},
+            deterministic=object.__new__(DeterministicEngine),
+            laya_advisory_available=lambda: False, _generate=generate,
+            artifacts=SimpleNamespace(compact=lambda value, **kwargs: value),
+        )
+        result = compress(service, {"target_tokens": 128, **payload})
+        assert result["success"] is True
+        assert result["text"] == "Model fixture."
+        assert generate.call_count == 1
