@@ -130,7 +130,7 @@ def test_durable_dispatch_binds_manifest_and_target(tmp_path, monkeypatch):
     from local_ai_hub.training_orchestrator import TrainingOrchestrator
 
     manifest = tmp_path / "run.json"
-    manifest.write_text(json.dumps({"task_type": "preprocessing_sft", "base_model": "local-base", "output_dir": "output",
+    manifest.write_text(json.dumps({"task_type": "preprocessing_sft", "base_model": "local-base", "output_dir": str(tmp_path / "output"),
         "approved_manifest_sha256": "b" * 64, "preprocessing_target": {"model_family": "gemma4-e2b",
             "deployment_quantization": "QAT-Q4_0", "base_model": "google/gemma-4-E2B-it",
             "base_snapshot_sha256": "c" * 64, "base_model_revision": "a" * 40},
@@ -140,7 +140,21 @@ def test_durable_dispatch_binds_manifest_and_target(tmp_path, monkeypatch):
 
     def train(**kwargs):
         calls.append(kwargs)
-        return {"qualified": False, "data_class": kwargs["data_class"]}
+        output = kwargs["output"] / "result"
+        adapter = output / "adapter"
+        adapter.mkdir(parents=True)
+        (adapter / "qat_adapter.safetensors").write_bytes(b"synthetic adapter")
+        (adapter / "qat_config.json").write_text("{}", encoding="utf-8")
+        identity = {key: kwargs[key] for key in ("approved_sha256", "base_sha256", "base_revision", "data_class",
+                                                "rank", "alpha", "epochs", "learning_rate", "accumulation",
+                                                "max_length", "seed")}
+        identity["base_model"] = "google/gemma-4-E2B-it"
+        receipt = {"schema": "gemma_q4_0_qat_training.v1", "identity": identity, "qualified": False,
+                   "activated": False, "holdout_used_for_training": False,
+                   "adapter_sha256": sha256_file(adapter / "qat_adapter.safetensors"),
+                   "adapter_config_sha256": sha256_file(adapter / "qat_config.json")}
+        (output / "training_receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+        return receipt
 
     monkeypatch.setattr("tools.model_training.train_gemma_qat.train_gemma_qat", train)
     orchestrator = TrainingOrchestrator(ModelPipelineStore(tmp_path / "pipeline.sqlite"))
@@ -152,3 +166,13 @@ def test_durable_dispatch_binds_manifest_and_target(tmp_path, monkeypatch):
     assert result["state"] == "complete" and result["qualified"] is False
     assert calls[0]["approved_sha256"] == "b" * 64
     assert orchestrator.run("synthetic-qat")["reused"] is True and len(calls) == 1
+    from tools.model_training.gemma_qat_shared_adapter import verify_gemma_receipt
+
+    output = tmp_path / "output"
+    receipt = json.loads((output / "result" / "training_receipt.json").read_text())
+    (output / "result" / "adapter" / "qat_config.json").write_text("tampered", encoding="utf-8")
+    settings = {key: calls[0][key] for key in ("rank", "alpha", "epochs", "learning_rate",
+                                             "accumulation", "max_length", "seed")}
+    with pytest.raises(ValueError, match="adapter differs"):
+        verify_gemma_receipt(receipt, output=output, approved_sha256="b" * 64, base_sha256="c" * 64,
+                             base_revision="a" * 40, data_class="synthetic-fixture", settings=settings)

@@ -176,7 +176,7 @@ def register_gemma_qat_trainer(orchestrator, *, admitted: Callable[[dict], bool]
             raise ValueError("invalid Gemma QAT job recipe")
         manifest_path = Path(recipe["run_manifest_path"])
         _pinned(manifest_path, job.get("manifest_sha256", ""))
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = read_pinned_json(manifest_path, job.get("manifest_sha256", ""))
         target = manifest.get("preprocessing_target", {})
         if (manifest.get("task_type") != "preprocessing_sft" or target.get("model_family") != "gemma4-e2b"
                 or target.get("deployment_quantization") != "QAT-Q4_0"
@@ -187,7 +187,7 @@ def register_gemma_qat_trainer(orchestrator, *, admitted: Callable[[dict], bool]
         training = manifest["training"]
         saved = job.get("checkpoint") or {}
         resume_path = saved.get("checkpoint_path") or recipe.get("resume_from")
-        return train_gemma_qat(base=Path(manifest["base_model"]), base_sha256=target["base_snapshot_sha256"],
+        receipt = train_gemma_qat(base=Path(manifest["base_model"]), base_sha256=target["base_snapshot_sha256"],
             base_revision=target["base_model_revision"], approved=Path(recipe["approved_manifest_path"]),
             approved_sha256=manifest["approved_manifest_sha256"], output=Path(manifest["output_dir"]),
             rank=training["rank"], alpha=training["alpha"], epochs=training["epochs"],
@@ -195,6 +195,15 @@ def register_gemma_qat_trainer(orchestrator, *, admitted: Callable[[dict], bool]
             max_length=training["max_length"], seed=training["seed"], data_class=training["data_class"], admitted=admitted,
             resume_from=Path(resume_path) if resume_path else None, model_store=model_store,
             epoch_callback=epoch_control(job))
+        from .gemma_qat_shared_adapter import verify_gemma_receipt
+
+        verify_gemma_receipt(receipt, output=Path(manifest["output_dir"]),
+            approved_sha256=manifest["approved_manifest_sha256"], base_sha256=target["base_snapshot_sha256"],
+            base_revision=target["base_model_revision"], data_class=training["data_class"],
+            settings={"rank": training["rank"], "alpha": training["alpha"], "epochs": training["epochs"],
+                      "learning_rate": training["learning_rate"], "accumulation": training["gradient_accumulation_steps"],
+                      "max_length": training["max_length"], "seed": training["seed"]})
+        return receipt
 
     name = "preprocessing_gemma_qat"
     orchestrator.register(name, run)

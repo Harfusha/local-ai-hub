@@ -19,6 +19,29 @@ _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _REVISION = re.compile(r"[0-9a-f]{40}\Z")
 
 
+def verify_gemma_receipt(receipt, *, output, approved_sha256, base_sha256, base_revision, data_class, settings):
+    """Verify the persisted research result before reporting a completed job."""
+    if (not isinstance(receipt, Mapping) or receipt.get("schema") != "gemma_q4_0_qat_training.v1"
+            or receipt.get("qualified") is not False or receipt.get("activated") is not False
+            or receipt.get("holdout_used_for_training") is not False
+            or not isinstance(receipt.get("identity"), Mapping)
+            or receipt["identity"].get("approved_sha256") != approved_sha256
+            or receipt["identity"].get("base_sha256") != base_sha256
+            or receipt["identity"].get("base_revision") != base_revision
+            or receipt["identity"].get("data_class") != data_class
+            or receipt["identity"].get("base_model") != "google/gemma-4-E2B-it"
+            or any(receipt["identity"].get(key) != value for key, value in settings.items())):
+        raise ValueError("Gemma QAT receipt identity mismatch")
+    output = Path(output)
+    persisted = json.loads((output / "result" / "training_receipt.json").read_text(encoding="utf-8"))
+    if persisted != receipt:
+        raise ValueError("persisted Gemma QAT receipt differs")
+    adapter = output / "result" / "adapter"
+    for name, key in (("qat_adapter.safetensors", "adapter_sha256"), ("qat_config.json", "adapter_config_sha256")):
+        if sha256_file(adapter / name) != receipt.get(key):
+            raise ValueError("Gemma QAT adapter differs from receipt")
+
+
 def register_gemma_qat(orchestrator, *, base, base_sha256, base_revision, approved, approved_sha256,
                        output, settings, data_class, admit, model_store=MODEL_STORE,
                        resume_from=None, checkpoint_sha256=None, train=None):
@@ -103,24 +126,9 @@ def register_gemma_qat(orchestrator, *, base, base_sha256, base_revision, approv
                          approved=approved, approved_sha256=approved_sha256, output=output,
                          **settings, data_class=data_class, admitted=lambda _: admit(deepcopy(recipe)) is True,
                          resume_from=Path(resume["path"]) if resume else None, model_store=model_store)
-        if (not isinstance(receipt, Mapping) or receipt.get("schema") != "gemma_q4_0_qat_training.v1"
-                or receipt.get("qualified") is not False or receipt.get("activated") is not False
-                or receipt.get("holdout_used_for_training") is not False
-                or not isinstance(receipt.get("identity"), Mapping)
-                or receipt["identity"].get("approved_sha256") != approved_sha256
-                or receipt["identity"].get("base_sha256") != base_sha256
-                or receipt["identity"].get("base_revision") != base_revision
-                or receipt["identity"].get("data_class") != data_class
-                or receipt["identity"].get("base_model") != "google/gemma-4-E2B-it"
-                or any(receipt["identity"].get(key) != value for key, value in settings.items())):
-            raise ValueError("Gemma QAT receipt identity mismatch")
-        persisted = json.loads((output / "result" / "training_receipt.json").read_text(encoding="utf-8"))
-        if persisted != receipt:
-            raise ValueError("persisted Gemma QAT receipt differs")
-        adapter = output / "result" / "adapter"
-        for name, key in (("qat_adapter.safetensors", "adapter_sha256"), ("qat_config.json", "adapter_config_sha256")):
-            if sha256_file(adapter / name) != receipt.get(key):
-                raise ValueError("Gemma QAT adapter differs from receipt")
+        verify_gemma_receipt(receipt, output=output, approved_sha256=approved_sha256,
+                             base_sha256=base_sha256, base_revision=base_revision, data_class=data_class,
+                             settings=settings)
         return {"training_receipt": dict(receipt), "qualification": "not_performed", "activation": "not_performed"}
 
     orchestrator.register(recipe["trainer"], run)
