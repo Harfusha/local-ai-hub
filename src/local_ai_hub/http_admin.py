@@ -1022,6 +1022,7 @@ class HTTPAdminMixin:
                 or headers.get("X-LocalAI-Cancel-On-Disconnect") != "1"):
             return held("nomic_shadow_local_operator_required", 403)
         from .nomic_retrieval_config import valid_nomic_shadow_workspace
+        from .rag_outcomes import shadow_outcome_unconfirmed
 
         required = {"action", "confirm", "workspace", "device", "run_id", "valid_until"}
         if (type(payload) is not dict or set(payload) != required
@@ -1084,11 +1085,7 @@ class HTTPAdminMixin:
                 return held("nomic_shadow_operation_unconfirmed", 503, unknown=True)
             if type(result) is not dict:
                 return held("nomic_shadow_result_unconfirmed", 503, unknown=True)
-            if (type(result.get("success")) is not bool
-                    or any(result.get(key, False) is not False for key in
-                           ("outcome_unknown", "cleanup_unconfirmed", "in_progress"))
-                    or result.get("terminal", True) is not True
-                    or result.get("cleanup_confirmed", True) is not True):
+            if shadow_outcome_unconfirmed(result):
                 return held("nomic_shadow_cleanup_unconfirmed", 503, unknown=True)
             if result["success"] is False:
                 code = result.get("error_code")

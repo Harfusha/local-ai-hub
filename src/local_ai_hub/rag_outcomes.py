@@ -5,6 +5,15 @@ from typing import Any
 from .cache import _completed_cache_result
 
 
+def shadow_outcome_unconfirmed(result: Any) -> bool:
+    """Check owner completion before cancellation or HTTP projection drops evidence."""
+    return (type(result) is not dict or type(result.get("success")) is not bool
+            or any(result.get(key, False) is not False for key in
+                   ("outcome_unknown", "cleanup_unconfirmed", "in_progress"))
+            or result.get("terminal", True) is not True
+            or result.get("cleanup_confirmed", True) is not True)
+
+
 def unconfirmed_embedding_result(result: Any) -> dict[str, Any] | None:
     if (not isinstance(result, dict) or not result
             or any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "waiting", "_lah_partial_response"))

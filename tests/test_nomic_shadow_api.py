@@ -367,6 +367,30 @@ class ShadowServiceTests(unittest.TestCase):
                     self.assertTrue(result["cancelled"])
                     self.assertEqual(result["error_code"], "nomic_shadow_cancelled")
 
+    def test_abort_never_converts_ambiguous_cleanup_to_terminal_cancellation(self):
+        for fault in ({"cleanup_confirmed": False}, {"in_progress": 1}, {"outcome_unknown": 1},
+                      {"terminal": None}, {"success": "true"}, {"cleanup_unconfirmed": 1}):
+            with self.subTest(fault=fault):
+                service = self._service({"status": "verified", "count": 0, "receipts": []})
+                cancel = threading.Event()
+
+                def runner(*_args, **_kwargs):
+                    cancel.set()
+                    return {"success": True, "candidate_only": True, "production_authorized": False,
+                            "activation_allowed": False, "full_coverage_verified": False,
+                            "owner_receipt_verified": True, "index_path": "private-stage.sqlite3",
+                            "artifact_binding": {"artifact_sha256": "a" * 64}, **fault}
+
+                with patch.object(service_repository, "current_execution_budget", return_value=object()), \
+                     patch.object(embeddings, "EmbeddingModel", self._Owner), \
+                     patch.object(nomic_candidate_execution, "run_nomic_shadow_index_candidate", runner):
+                    result = service.prepare_nomic_shadow_index_candidate(
+                        WORKSPACE, "cpu", RUN_ID, expiry(), wait_timeout=12.0, cancel_event=cancel)
+                self.assertFalse(result["terminal"])
+                self.assertTrue(result["outcome_unknown"])
+                self.assertNotIn("artifact_binding", result)
+                self.assertNotIn("request_not_sent", result)
+
     def test_cancellation_retains_completed_candidate_reference(self):
         service = self._service({"status": "verified", "count": 0, "receipts": []})
         cancel = threading.Event()

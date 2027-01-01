@@ -565,6 +565,7 @@ class ServiceRepositoryMixin:
                     "terminal": True, "retryable": False, **retained_candidate_reference(result)}
 
         from .nomic_retrieval_config import valid_nomic_shadow_workspace
+        from .rag_outcomes import shadow_outcome_unconfirmed
 
         if (not valid_nomic_shadow_workspace(workspace)
                 or type(device) is not str or device not in {"cpu", "cuda:0"}
@@ -734,12 +735,13 @@ class ServiceRepositoryMixin:
                 owner, priority=priority, wait_timeout_seconds=remaining,
                 cancel_event=linked, callback=produce,
             )
-            if linked.is_set() and isinstance(result, dict):
-                if (result.get("cleanup_unconfirmed") is True or result.get("outcome_unknown") is True
-                        or result.get("terminal") is False or result.get("in_progress") is True):
+            if type(result) is not dict:
+                return held("nomic_shadow_callback_result_invalid", unknown=True)
+            if linked.is_set():
+                if shadow_outcome_unconfirmed(result):
                     return held("nomic_shadow_cleanup_unconfirmed", unknown=True)
                 return cancelled_after_dispatch(result)
-            return result if type(result) is dict else held("nomic_shadow_callback_result_invalid", unknown=True)
+            return result
 
         try:
             result = run_route(owner, run_candidate, wait_timeout=timeout, require_current_owner=True)
@@ -747,12 +749,24 @@ class ServiceRepositoryMixin:
                 return held("nomic_shadow_callback_result_invalid", unknown=True)
             if result.get("success") is not True:
                 return result
+            if shadow_outcome_unconfirmed(result):
+                return held("nomic_shadow_cleanup_unconfirmed", unknown=True)
             if (result.get("candidate_only") is not True
                     or result.get("production_authorized") is not False
                     or result.get("activation_allowed") is not False
                     or result.get("full_coverage_verified") is not False
                     or result.get("owner_receipt_verified") is not True):
                 return held("nomic_shadow_callback_result_invalid", unknown=True)
+
+            def stopped_after_cleanup() -> dict[str, Any] | None:
+                if cancel_event is not None and cancel_event.is_set():
+                    return cancelled_after_dispatch(result)
+                if time.monotonic() >= route_deadline or datetime.now(timezone.utc) >= expiry:
+                    return stale_candidate("nomic_shadow_request_expired", result)
+                return None
+
+            if stopped := stopped_after_cleanup():
+                return stopped
             con = preprocessor._connect()
             try:
                 current_roster = [(row["root"], row["workspace"]) for row in con.execute(
@@ -768,6 +782,8 @@ class ServiceRepositoryMixin:
             # Source locks are released before owner cleanup. Recheck the
             # original inventory after cleanup, including verified-empty sets.
             for entry in workspace_entries:
+                if stopped := stopped_after_cleanup():
+                    return stopped
                 ws = entry["workspace"]
                 try:
                     current = entry["source_store"].list_original_document_source_receipts(
@@ -779,14 +795,14 @@ class ServiceRepositoryMixin:
                         return stale_candidate("nomic_shadow_source_inventory_changed", result)
                 except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError, sqlite3.Error):
                     return stale_candidate("nomic_shadow_source_inventory_unknown", result)
+            if stopped := stopped_after_cleanup():
+                return stopped
             try:
                 issue = retained_roster_issue(workspace_entries, should_stop=inventory_stopped)
             except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError, sqlite3.Error):
                 issue = "nomic_shadow_source_inventory_unknown"
-            if cancel_event is not None and cancel_event.is_set():
-                return cancelled_after_dispatch(result)
-            if time.monotonic() >= route_deadline:
-                return stale_candidate("nomic_shadow_request_expired", result)
+            if stopped := stopped_after_cleanup():
+                return stopped
             if issue:
                 return stale_candidate(issue, result)
             if (result.get("standalone_inventory_verified") is not True
