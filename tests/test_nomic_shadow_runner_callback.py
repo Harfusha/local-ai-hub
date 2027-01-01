@@ -94,6 +94,28 @@ class NomicShadowRunnerCallbackTests(unittest.TestCase):
         self.assertNotIn("measurement_workload", kwargs)
         self.assertNotIn("cpu_heldout_workload", kwargs)
 
+    def test_shadow_timeout_reaches_existing_preset_checks_only_within_admin_bound(self):
+        # Deliberately omit the preset. No gate, reservation or runtime can be
+        # reached, but a valid shadow request must get past input validation.
+        for device, invalid, missing in (
+            ("cpu", "nomic_cpu_candidate_invalid_or_unqualified", "nomic_cpu_runtime_manifest_unavailable"),
+            ("cuda:0", "nomic_candidate_invalid_or_unqualified", "nomic_candidate_preset_or_input_invalid"),
+        ):
+            embedder = SimpleNamespace(model_name=execution.NOMIC_V2_MOE_MODEL,
+                                       backend="llama_cpp", device=device, config={})
+            for seconds in (30, 30.01, 299.9, 300, 300.01):
+                with self.subTest(device=device, seconds=seconds):
+                    result = execution.run_nomic_shadow_index_candidate(
+                        embedder, priority=3, wait_timeout_seconds=seconds,
+                        cancel_event=None, callback=lambda *args: self.fail("unexpected native dispatch"))
+                    self.assertEqual(result["error_code"], missing if seconds <= 300 else invalid)
+                    self.assertTrue(result["operation_not_started"])
+            ordinary = execution.run_nomic_runtime_candidate(
+                embedder, ["document"], expected_model_digest=execution.NOMIC_Q5_SHA256,
+                expected_backend="llama_cpp", expected_device=device, query=False, priority=3,
+                wait_timeout_seconds=30.01, cancel_event=None, language="en")
+            self.assertEqual(ordinary["error_code"], invalid)
+
     def test_absent_callback_keeps_existing_candidate_dispatch(self):
         embedder = object()
         texts = ["ordinary candidate input"]

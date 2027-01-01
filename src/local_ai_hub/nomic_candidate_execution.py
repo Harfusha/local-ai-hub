@@ -17,6 +17,10 @@ from .nomic_managed_preset import (
 )
 
 
+# Match the existing local admin budget for a whole-index callback only.
+_SHADOW_TIMEOUT_SECONDS = 300
+
+
 def native_nomic_requested(backend: Any, model: Any) -> bool:
     return (type(backend) is str and backend.strip().casefold() in {"llama_cpp", "gguf"}
             and isinstance(model, str) and is_nomic_v2_moe_model(model))
@@ -379,7 +383,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
             or type(language) is not str or not language or language != language.strip()
             or len(language) > 64 or any(ord(char) < 32 for char in language)
             or type(wait_timeout_seconds) not in (int, float)
-            or not 0 < wait_timeout_seconds <= (600 if measured else 30)
+            or not 0 < wait_timeout_seconds <= (
+                _SHADOW_TIMEOUT_SECONDS if shadow_candidate else 600 if measured else 30)
             or type(texts) is not list
             or (not (shadow_candidate and len(texts) == 0) and not 1 <= len(texts) <= 1024)):
         return _rejection("nomic_candidate_invalid_or_unqualified")
@@ -831,7 +836,8 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
             or (not (shadow_candidate and len(texts) == 0) and not 1 <= len(texts) <= 1024)
             or type(language) is not str or not language
             or type(wait_timeout_seconds) not in (int, float)
-            or not 0 < wait_timeout_seconds <= (600 if cpu_heldout_workload is not None else 30)
+            or not 0 < wait_timeout_seconds <= (
+                _SHADOW_TIMEOUT_SECONDS if shadow_candidate else 600 if cpu_heldout_workload is not None else 30)
             or embedder.model_name != NOMIC_V2_MOE_MODEL or embedder.backend != "llama_cpp"
             or embedder.device != "cpu"):
         return _rejection("nomic_cpu_candidate_invalid_or_unqualified")

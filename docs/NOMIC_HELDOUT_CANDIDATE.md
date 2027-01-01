@@ -202,7 +202,9 @@ changed receipts invalidate the stage. The service rechecks the inventory
 after owner cleanup, then compares the verified workspace and standalone
 counts with the finalizer result. An unreadable inventory or expired request
 prevents owner admission. Waiting for the registered route consumes the
-remaining timeout.
+remaining timeout. The whole-index action accepts at most 300 seconds on
+CPU or CUDA. Earlier request, execution and parent deadlines still apply.
+Ordinary candidate requests retain their 30-second limit.
 
 A fresh replay creates its own first generation and timestamp. The finalizer
 checks the returned receipt, the number of embedded chunks, and the staged
