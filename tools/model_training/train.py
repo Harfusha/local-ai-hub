@@ -108,7 +108,8 @@ def _git_revision() -> str | None:
 def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool = False,
                         resume_from: Path | str | None = None,
                         gpu_admission_check: Callable[[], bool] | None = None,
-                        input_pins: Mapping[str, str] | None = None) -> dict[str, Any]:
+                        input_pins: Mapping[str, str] | None = None,
+                        epoch_callback: Callable[[Path, int], None] | None = None) -> dict[str, Any]:
     if gpu_admission_check is not None and gpu_admission_check() is not True:
         raise RuntimeError("training GPU admission denied")
     if input_pins is not None and _file_sha256(Path(manifest_path)) != input_pins["manifest"]:
@@ -139,6 +140,8 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
     epoch_checkpoints = training.get("epoch_checkpoints", False)
     if type(epoch_checkpoints) is not bool or (epoch_checkpoints and config["task_type"] != "preprocessing_sft"):
         raise ValueError("epoch_checkpoints requires a preprocessing_sft boolean option")
+    if epoch_callback is not None and not epoch_checkpoints:
+        raise ValueError("shared training requires epoch checkpoints")
     if resume_from is not None and not epoch_checkpoints:
         raise ValueError("resume requires training.epoch_checkpoints")
     output_dir = Path(config["output_dir"]).absolute()
@@ -373,9 +376,11 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
         summary = {"epoch": epoch + 1, "mean_loss": round(loss_total / max(1, loss_count), 6)}
         epoch_metrics.append(summary)
         if epoch_checkpoints:
-            save_epoch_checkpoint(root=output_dir / ".checkpoints", epoch=epoch + 1,
+            checkpoint_path = save_epoch_checkpoint(root=output_dir / ".checkpoints", epoch=epoch + 1,
                                   identity=checkpoint_identity, model=model, optimizer=optimizer,
                                   scaler=scaler, torch=torch, metrics=epoch_metrics)
+            if epoch_callback is not None:
+                epoch_callback(checkpoint_path, epoch + 1)
         else:
             model.save_pretrained(output_dir, safe_serialization=True)
         print(json.dumps(summary), flush=True)

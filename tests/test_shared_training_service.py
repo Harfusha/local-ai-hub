@@ -68,7 +68,8 @@ def test_shared_dispatch_pins_approved_data_and_gpu_admission(job, tmp_path, mon
         phases.append(request["phase"])
         return True
 
-    def train(path, *, allow_model_download, gpu_admission_check, input_pins, resume_from):
+    def train(path, *, allow_model_download, gpu_admission_check, input_pins, resume_from, epoch_callback):
+        assert callable(epoch_callback)
         assert path == manifest and allow_model_download is False and gpu_admission_check() is True
         assert resume_from is None
         assert input_pins["manifest"] == sha256_file(manifest)

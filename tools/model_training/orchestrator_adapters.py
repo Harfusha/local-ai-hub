@@ -7,10 +7,27 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from local_ai_hub.training_orchestrator import TrainingOrchestrator
+from local_ai_hub.training_orchestrator import TrainingOrchestrator, TrainingYield
 
 
 TrainManifest = Callable[..., Mapping[str, Any]]
+
+
+def epoch_control(job: Mapping[str, Any]) -> Callable[[Path, int], None] | None:
+    writer, status = job.get("checkpoint_writer"), job.get("control_status")
+    if not callable(writer) or not callable(status):
+        return None
+
+    def checkpoint(path: Path, epoch: int) -> None:
+        current = status()
+        saved = {"epoch": epoch, "checkpoint_path": str(path.resolve())}
+        if current.get("control_request") == "cancel":
+            raise TrainingYield(saved)
+        writer(saved, expected_revision=current["revision"])
+        if current.get("control_request") == "pause":
+            raise TrainingYield(saved)
+
+    return checkpoint
 
 
 def _sha256(path: Path) -> str:
@@ -27,6 +44,7 @@ def register_preprocessing_sft_trainer(
     train: TrainManifest | None = None,
 ) -> None:
     """Register Qwen SFT worker; require exact manifest identity and no pulls."""
+    native = train is None
     if train is None:
         from .train import train_from_manifest
 
@@ -56,7 +74,13 @@ def register_preprocessing_sft_trainer(
             raise ValueError("preprocessing SFT requires the transformers_lora backend")
         if _sha256(manifest_path) != expected:
             raise ValueError("training run manifest changed during identity validation")
-        receipt = train(manifest_path, allow_model_download=False)
+        options = {}
+        if native:
+            options["epoch_callback"] = epoch_control(job)
+            saved = job.get("checkpoint") or {}
+            if saved.get("checkpoint_path"):
+                options["resume_from"] = Path(saved["checkpoint_path"])
+        receipt = train(manifest_path, allow_model_download=False, **options)
         if not isinstance(receipt, Mapping) or receipt.get("task_type") != "preprocessing_sft":
             raise ValueError("trainer did not return a preprocessing_sft receipt")
         if _sha256(manifest_path) != expected:

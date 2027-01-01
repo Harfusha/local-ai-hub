@@ -18,7 +18,8 @@ def train_gemma_qat(*, base: Path, base_sha256: str, base_revision: str, approve
                     approved_sha256: str, output: Path, rank: int, alpha: float, epochs: int,
                     learning_rate: float, accumulation: int, max_length: int, seed: int,
                     data_class: str, admitted: Callable[[dict], bool], resume_from: Path | None = None,
-                    model_store: Path = MODEL_STORE) -> dict:
+                    model_store: Path = MODEL_STORE,
+                    epoch_callback: Callable[[Path, int], None] | None = None) -> dict:
     """Caller owns GPU admission. This function never downloads or activates."""
     import re
 
@@ -96,8 +97,10 @@ def train_gemma_qat(*, base: Path, base_sha256: str, base_revision: str, approve
         dev_loss = run_epoch(model, tokenizer, rows["dev"], max_length=max_length, device="cuda",
                              admitted=lambda: admitted(dict(settings)))
         metrics.append({"epoch": epoch + 1, "train_loss": train_loss, "dev_loss": dev_loss})
-        save_epoch_checkpoint(root=output / ".checkpoints", epoch=epoch + 1, identity=identity, model=session,
+        checkpoint_path = save_epoch_checkpoint(root=output / ".checkpoints", epoch=epoch + 1, identity=identity, model=session,
                               optimizer=optimizer, scaler=scaler, torch=torch, metrics=metrics)
+        if epoch_callback is not None:
+            epoch_callback(checkpoint_path, epoch + 1)
     with tempfile.TemporaryDirectory(prefix="qat-result-", dir=output) as temporary:
         result = Path(temporary) / "result"
         result.mkdir()
@@ -168,14 +171,19 @@ def register_gemma_qat_trainer(orchestrator, *, admitted: Callable[[dict], bool]
                 or target.get("deployment_quantization") != "QAT-Q4_0"
                 or target.get("base_model") != "google/gemma-4-E2B-it"):
             raise ValueError("manifest does not identify the selected Gemma QAT target")
+        from .orchestrator_adapters import epoch_control
+
         training = manifest["training"]
+        saved = job.get("checkpoint") or {}
+        resume_path = saved.get("checkpoint_path") or recipe.get("resume_from")
         return train_gemma_qat(base=Path(manifest["base_model"]), base_sha256=target["base_snapshot_sha256"],
             base_revision=target["base_model_revision"], approved=Path(recipe["approved_manifest_path"]),
             approved_sha256=manifest["approved_manifest_sha256"], output=Path(manifest["output_dir"]),
             rank=training["rank"], alpha=training["alpha"], epochs=training["epochs"],
             learning_rate=training["learning_rate"], accumulation=training["gradient_accumulation_steps"],
             max_length=training["max_length"], seed=training["seed"], data_class=training["data_class"], admitted=admitted,
-            resume_from=Path(recipe["resume_from"]) if recipe.get("resume_from") else None, model_store=model_store)
+            resume_from=Path(resume_path) if resume_path else None, model_store=model_store,
+            epoch_callback=epoch_control(job))
 
     name = "preprocessing_gemma_qat"
     orchestrator.register(name, run)

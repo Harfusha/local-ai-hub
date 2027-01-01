@@ -7,6 +7,14 @@ from typing import Any
 from .model_pipeline import ModelPipelineStore
 
 
+class TrainingYield(Exception):
+    """A worker stopped at a durable checkpoint after a control request."""
+
+    def __init__(self, checkpoint: Mapping[str, Any]) -> None:
+        super().__init__("training yielded at checkpoint")
+        self.checkpoint = dict(checkpoint)
+
+
 Trainer = Callable[[Mapping[str, Any]], Mapping[str, Any]]
 
 
@@ -150,6 +158,8 @@ class TrainingOrchestrator:
             checkpoint = trainer(running)
             if not isinstance(checkpoint, Mapping):
                 raise ValueError("trainer adapter must return a checkpoint object")
+        except TrainingYield as yielded:
+            return self._finish_worker(job_id, yielded.checkpoint)
         except Exception as exc:
             finished = self._finish_worker(job_id, {}, error=exc)
             if finished["state"] == "cancelled":

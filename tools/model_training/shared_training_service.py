@@ -127,9 +127,13 @@ class SharedTrainingService:
             if digest != job["manifest_sha256"]:
                 raise ValueError("queued Qwen manifest changed")
             from .train import train_from_manifest
+            from .orchestrator_adapters import epoch_control
+
             check = lambda: self.admit({"phase": "gpu", "trainer": QWEN_TRAINER, "manifest_sha256": digest}) is True
+            saved = job.get("checkpoint") or {}
+            resume = saved.get("checkpoint_path") or recipe.get("resume_from")
             receipt = train_from_manifest(manifest, allow_model_download=False, gpu_admission_check=check, input_pins=pins,
-                resume_from=Path(recipe["resume_from"]) if recipe.get("resume_from") else None)
+                resume_from=Path(resume) if resume else None, epoch_callback=epoch_control(job))
             return {"run_manifest_sha256": digest, "training_receipt": receipt, "qualified": False, "activated": False}
 
         self.orchestrator.register(QWEN_TRAINER, qwen)
