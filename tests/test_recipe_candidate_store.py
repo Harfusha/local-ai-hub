@@ -109,6 +109,51 @@ def test_publish_reload_is_portable_and_does_not_activate(tmp_path):
     assert not any("computer" in key.lower() or "hostname" in key.lower() for key in record)
 
 
+def test_publish_preserves_training_provenance_and_versions_its_exact_manifest(tmp_path):
+    candidate = _candidate(training_provenance={
+        "schema": "hub-model-training-provenance/1",
+        "manifest_sha256": "d" * 64,
+        "run_id": "training-run-2027-01",
+        "base_model_identity": {"id": "base/model", "revision": "base-r1", "sha256": "e" * 64},
+        "dataset_sha256": "f" * 64,
+        "training_recipe_sha256": "1" * 64,
+        "training_code_revision": "2" * 40,
+        "output_model_sha256": "a" * 64,
+    })
+    store = RecipeCandidateStore(tmp_path)
+    evidence = TrustedRecipeEvidence._from_trusted_caller([_measurement(candidate)])
+
+    first = store.publish(candidate, evidence)
+    changed = copy.deepcopy(candidate)
+    changed["training_provenance"]["manifest_sha256"] = "3" * 64
+    second = store.publish(changed, evidence)
+    reloaded = RecipeCandidateStore(tmp_path).list_versions(candidate["id"])
+
+    assert first["training_provenance"] == candidate["training_provenance"]
+    assert first["training_provenance_status"] == "unverified_claim"
+    assert second["training_provenance"] == changed["training_provenance"]
+    assert first["version"] != second["version"]
+    assert {row["version"] for row in reloaded} == {first["version"], second["version"]}
+
+
+def test_publish_rejects_training_provenance_not_bound_to_exact_output_model(tmp_path):
+    candidate = _candidate(training_provenance={
+        "schema": "hub-model-training-provenance/1",
+        "manifest_sha256": "d" * 64,
+        "run_id": "training-run-2027-01",
+        "base_model_identity": {"id": "base/model", "revision": "base-r1", "sha256": "e" * 64},
+        "dataset_sha256": "f" * 64,
+        "training_recipe_sha256": "1" * 64,
+        "training_code_revision": "2" * 40,
+        "output_model_sha256": "9" * 64,
+    })
+
+    with pytest.raises(RecipeCandidateStoreError, match="training_provenance_invalid"):
+        RecipeCandidateStore(tmp_path).publish(
+            candidate, TrustedRecipeEvidence._from_trusted_caller([_measurement(candidate)])
+        )
+
+
 def test_new_configuration_keeps_prior_version_and_is_keyed_by_capabilities(tmp_path):
     store = RecipeCandidateStore(tmp_path)
     first = store.publish(_candidate(), TrustedRecipeEvidence._from_trusted_caller([_measurement()]))

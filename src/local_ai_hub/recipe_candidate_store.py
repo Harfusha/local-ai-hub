@@ -98,6 +98,37 @@ def _identity(candidate: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _training_provenance(candidate: Mapping[str, Any], model_identity: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Preserve a portable training-manifest claim bound to exact output weights.
+
+    This is metadata persistence only. Candidate publication does not authenticate
+    training lineage; distribution must verify the referenced manifest separately.
+    """
+    raw = candidate.get("training_provenance")
+    if raw is None:
+        return None
+    required = {
+        "schema", "manifest_sha256", "run_id", "base_model_identity", "dataset_sha256",
+        "training_recipe_sha256", "training_code_revision", "output_model_sha256",
+    }
+    if type(raw) is not dict or set(raw) != required or raw.get("schema") != "hub-model-training-provenance/1":
+        raise RecipeCandidateStoreError("recipe_candidate_training_provenance_invalid")
+    base = raw.get("base_model_identity")
+    if (type(base) is not dict or set(base) != {"id", "revision", "sha256"}
+            or not _text(base.get("id")) or not _text(base.get("revision"))
+            or type(base.get("sha256")) is not str or not _SHA256_RE.fullmatch(base["sha256"])):
+        raise RecipeCandidateStoreError("recipe_candidate_training_provenance_invalid")
+    code_revision = raw.get("training_code_revision")
+    if (not _text(raw.get("run_id"))
+            or any(type(raw.get(key)) is not str or not _SHA256_RE.fullmatch(raw[key])
+                   for key in ("manifest_sha256", "dataset_sha256", "training_recipe_sha256", "output_model_sha256"))
+            or type(code_revision) is not str or re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", code_revision) is None
+            or raw["output_model_sha256"] != model_identity.get("sha256")
+            or not _portable(raw)):
+        raise RecipeCandidateStoreError("recipe_candidate_training_provenance_invalid")
+    return json.loads(_canonical_json(raw))
+
+
 def _strip_machine_identity(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {
@@ -300,6 +331,7 @@ class RecipeCandidateStore:
         if not _portable(predicates) or not _portable(config):
             raise RecipeCandidateStoreError("recipe_candidate_must_not_bind_to_machine_identity")
         identity = _identity(candidate)
+        training_provenance = _training_provenance(candidate, identity["model"])
         evidence_records = _validated_evidence(candidate, identity, evidence)
         record: dict[str, Any] = {
             "schema_version": _STORE_SCHEMA_VERSION,
@@ -312,6 +344,9 @@ class RecipeCandidateStore:
             "qualification_status": "qualified",
             "benchmark_evidence": evidence_records,
         }
+        if training_provenance is not None:
+            record["training_provenance"] = training_provenance
+            record["training_provenance_status"] = "unverified_claim"
         if candidate.get("portable_discovery") is True:
             if qualification_review is None:
                 raise RecipeCandidateStoreError("recipe_portable_review_required")
