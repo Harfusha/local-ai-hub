@@ -13,6 +13,7 @@ import sys
 from typing import Any
 
 from local_ai_hub.training_teacher import TEACHER_VALIDATOR_VERSION, validate_teacher_proposal
+from local_ai_hub.pipeline_manifest_validation import validate_capture_time_split
 from local_ai_hub.training_teacher_worker import TeacherQueueWorker
 
 
@@ -64,6 +65,7 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
     body = {key: value for key, value in manifest.items() if key != "sha256"}
     if manifest.get("sha256") != _digest(body) or manifest.get("schema_version") != 1:
         raise ValueError("invalid sealed holdout manifest")
+    validate_capture_time_split(manifest)
     manifest_task = manifest.get("task_type")
     if not isinstance(manifest_task, str) or not manifest_task.strip():
         raise ValueError("unsupported teacher task")

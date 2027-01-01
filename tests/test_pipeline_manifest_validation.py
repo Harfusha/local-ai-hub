@@ -115,7 +115,7 @@ def test_embedding_builder_groups_shared_and_near_duplicate_documents(tmp_path, 
             "task_types": ["embedding"], "group_id": f"group-{index}",
             "contract_version": "fixture-v1", "model_version": "fixture",
             "provenance": {"source": "synthetic-fixture", "source_id": str(index)},
-            "input": {"query": query, "candidate_texts": [positive, negative]},
+            "input": {"query": query, "candidate_ids": ["p", "n"], "candidate_texts": [positive, negative]},
         }
         record = store.record(sample, capture_authorized=True)
         store.transition(record["record_id"], "normalized", {"normalizer": "fixture"})

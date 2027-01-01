@@ -14,8 +14,9 @@ def fixture_store(tmp_path):
     ids = []
     for index, topic in enumerate(topics):
         record = store.record({
-            "task_types": ["decision"], "role": "fixture",
-            "input": {"request": topic}, "allowed_options": ["a", "b"],
+            "task_types": ["decision"], "role": "decision",
+            "input": {"request": topic, "features": {"topic": topic, "complexity": index}},
+            "allowed_options": ["a", "b"],
             "contract_version": "v1", "group_id": f"group-{index}",
             "provenance": {"source": "synthetic-fixture"},
         }, capture_authorized=True)
@@ -23,7 +24,8 @@ def fixture_store(tmp_path):
         ids.append(rid)
         store.transition(rid, "normalized", {"normalizer": "fixture"})
         store.transition(rid, "candidate", {"task": "decision", "teacher_verified": True})
-        store.transition(rid, "approved", {"reviewer": "fixture", "reason": "synthetic", "label": "a"})
+        store.transition(rid, "approved", {"reviewer": "fixture", "reason": "synthetic",
+                                           "label": "a" if index % 2 == 0 else "b"})
     with closing(sqlite3.connect(store.path)) as db:
         db.executemany("UPDATE examples SET created_at=? WHERE record_id=?",
                        [(100.0 + index, rid) for index, rid in enumerate(ids)])
@@ -75,3 +77,16 @@ def test_cli_builds_requested_time_split(tmp_path, capsys):
         manifest = json.load(stream)
     assert manifest["split_policy"] == "capture_time_v1"
     assert manifest["sha256"] == result["manifest_sha256"]
+
+
+def test_time_split_reaches_cpu_training_and_rejects_bad_times(tmp_path):
+    from tools.model_training.train_decision_classical import train_manifest
+    from local_ai_hub.pipeline_manifest_validation import validate_capture_time_split
+
+    store, _ = fixture_store(tmp_path)
+    manifest = store.build_manifest(task_type="decision", split_policy="capture_time_v1")
+    artifact, report = train_manifest(manifest, role="decision")
+    assert artifact and report
+    manifest["examples"][0]["capture_time"] = float("nan")
+    with pytest.raises(ValueError, match="invalid capture timestamp"):
+        validate_capture_time_split(manifest)

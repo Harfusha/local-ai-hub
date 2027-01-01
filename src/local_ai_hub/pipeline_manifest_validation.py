@@ -3,12 +3,35 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Mapping
 
 from .model_pipeline import (
     _char_shingles, _embedding_split_components, _MAX_DUPLICATE_COMPARISONS, _MAX_SPLIT_SHINGLES,
     _NEAR_DUPLICATE_JACCARD,
 )
+
+
+def validate_capture_time_split(manifest: Mapping) -> None:
+    """Check declared chronological splits; legacy hash manifests have no policy."""
+    if "split_policy" not in manifest:
+        return
+    if manifest["split_policy"] != "capture_time_v1":
+        raise ValueError("unsupported pipeline split policy")
+    ranges = {split: [] for split in ("train", "dev", "test")}
+    examples = manifest.get("examples")
+    if not isinstance(examples, list) or not examples:
+        raise ValueError("capture-time split requires examples")
+    for row in examples:
+        if not isinstance(row, Mapping) or row.get("split") not in ranges:
+            raise ValueError("invalid capture-time split")
+        stamp = row.get("capture_time")
+        if type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp <= 0:
+            raise ValueError("invalid capture timestamp")
+        ranges[row["split"]].append(stamp)
+    if (not all(ranges.values()) or max(ranges["train"]) >= min(ranges["dev"])
+            or max(ranges["dev"]) >= min(ranges["test"])):
+        raise ValueError("capture-time split has overlapping group boundaries")
 
 
 def validate_pipeline_manifest(manifest: Mapping, *, task_type: str) -> None:
@@ -21,6 +44,7 @@ def validate_pipeline_manifest(manifest: Mapping, *, task_type: str) -> None:
     raw = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     if manifest.get("sha256") != hashlib.sha256(raw).hexdigest():
         raise ValueError("pipeline manifest seal mismatch")
+    validate_capture_time_split(manifest)
     examples = manifest.get("examples")
     if not isinstance(examples, list) or not examples:
         raise ValueError("pipeline manifest has no examples")

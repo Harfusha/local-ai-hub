@@ -24,6 +24,7 @@ except ImportError:  # Running the script directly from a source checkout.
 
 
 from local_ai_hub.training_teacher import validate_teacher_proposal
+from local_ai_hub.pipeline_manifest_validation import validate_capture_time_split
 
 _FORMAT = "local-ai-hub-linear-decision-v1"
 _MAX_RUNTIME_ARTIFACT_BYTES = 4 * 1024 * 1024
@@ -93,8 +94,11 @@ def _approved_decision_label(approval: Mapping[str, Any], row: Mapping[str, Any]
 
 
 def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[str, Any]], list[str], str]:
-    if set(manifest) != {"schema_version", "task_type", "examples", "sha256"} or manifest.get("schema_version") != 1:
+    fields = {"schema_version", "task_type", "examples", "sha256"}
+    if (set(manifest) not in (fields, fields | {"split_policy"})
+            or type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1):
         raise ValueError("unsupported approved decision manifest schema")
+    validate_capture_time_split(manifest)
     digest = manifest.get("sha256")
     body = {key: value for key, value in manifest.items() if key != "sha256"}
     if not isinstance(digest, str) or _sha256(_canonical(body)) != digest:
@@ -113,7 +117,10 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
     options_by_split: dict[str, set[str]] = {split: set() for split in _SPLITS}
     split_labels: dict[str, set[str]] = {split: set() for split in _SPLITS}
     for row in source_rows:
-        if not isinstance(row, dict) or set(row) != {"record_id", "group_id", "split", "task_types", "sample", "events"}:
+        fields = {"record_id", "group_id", "split", "task_types", "sample", "events"}
+        if "split_policy" in manifest:
+            fields.add("capture_time")
+        if not isinstance(row, dict) or set(row) != fields:
             raise ValueError("manifest row fields do not match schema")
         split, group = row["split"], row["group_id"]
         if split not in _SPLITS or not isinstance(group, str) or not group:
