@@ -52,7 +52,9 @@ For the dedicated Qwen 4B CUDA route, the target filename and SHA-256
 in the selected DFlash preset must match the registered local asset.
 A mismatch or an additional cascade stage blocks that route, including
 during late discovery. Inventory checks metadata only. The loader still
-has to verify the files before use.
+has to verify the files before use. If a draft filename is lost while the
+profile or draft settings remain, the worker refuses target-only sizing,
+partial placement and target-only reductions of the GPU reservation.
 
 In `/api/live/status?light=1`, `preprocessing.scope_complete` describes
 the authorized registration list. A slow status read can leave this list

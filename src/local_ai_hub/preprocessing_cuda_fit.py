@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .preprocessing_speculative_presets import allows_target_only_sizing
 from .process_utils import run_hidden
 
 MIB = 1024**2
@@ -68,7 +69,7 @@ def plan_shared_cuda_placement(managed: Any, model: str, *, fit_budget_bytes: in
         # Tensor overrides and expert placement are separate native contracts;
         # don't approximate these with a dense layer count.
         if (entry.get("n_cpu_moe") or entry.get("moe_cache_fit") or entry.get("moe_cache_mib")
-                or entry.get("spec_type", "none") != "none"):
+                or not allows_target_only_sizing(entry)):
             return None
         context = entry["context_length"]
         if type(context) is not int or context < 4096:

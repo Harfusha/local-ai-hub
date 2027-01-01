@@ -16,6 +16,7 @@ from .budget import PackedText, estimate_tokens, fit_text
 from .json_utils import loads_generated_json
 from .model_policy import ModelExecutionPolicy, preprocessing_generation_route, resource_device_for_model
 from .ollama import OllamaRuntime
+from .preprocessing_speculative_presets import allows_target_only_sizing
 from .telemetry_attempts import inference_attempt_callback
 
 
@@ -778,7 +779,7 @@ class IdleGPUWorker:
                     or entry.get("spec_draft_cache_type_k") != "q4_0"
                     or entry.get("spec_draft_cache_type_v") != "q4_0"):
                 return None
-        elif entry.get("spec_type", "none") != "none" or entry.get("spec_draft_model_sha256") is not None:
+        elif not allows_target_only_sizing(entry):
             return None
         from .backend_execution_identity import inspect_gguf_cpu_memory
         path = (Path(marker["model_dir"]) / entry["model_filename"]).resolve()
@@ -808,7 +809,7 @@ class IdleGPUWorker:
         # so replacing the joint target+draft lease with this partial measurement
         # would silently weaken admission. Keep the cold joint bound until a
         # native paired-allocation observer can reconcile both models together.
-        if isinstance(entry, dict) and entry.get("spec_draft_model_filename") is not None:
+        if isinstance(entry, dict) and not allows_target_only_sizing(entry):
             return
         from .llama_cpp import measured_cuda_resident_bytes
         if not lease or not isinstance(entry, dict) or config.get("parallel") != 1 or router is None:
@@ -896,6 +897,8 @@ class IdleGPUWorker:
             return True
         from .hardware import _nvidia
         required = self._cuda_preprocessing_required_bytes(model)
+        if required is None:
+            return False
         gpu = [row for row in _nvidia() if row.get("name") == marker["name"]]
         free = gpu[0].get("vram_free_mb") if len(gpu) == 1 else None
         return bool(required and type(free) is int and free * 1024**2 >= required)

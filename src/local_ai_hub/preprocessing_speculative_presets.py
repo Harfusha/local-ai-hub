@@ -89,6 +89,16 @@ def short_speculation_requested(entry: dict[str, Any]) -> bool:
     )
 
 
+def allows_target_only_sizing(entry: dict[str, Any]) -> bool:
+    """Incomplete pairs cannot use a single-model memory estimate or credit."""
+    return (
+        entry.get("spec_type", "none") == "none"
+        and entry.get("spec_draft_model_filename") is None
+        and entry.get("spec_draft_model_sha256") is None
+        and not short_speculation_requested(entry)
+    )
+
+
 def short_speculation_parameters(logical: str, *, profile: str | None = None) -> dict[str, Any]:
     """Return fresh pinned parameters for an explicit experiment, not a role."""
     if logical not in _EXPERIMENTS:
