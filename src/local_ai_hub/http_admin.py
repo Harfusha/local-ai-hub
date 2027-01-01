@@ -64,8 +64,8 @@ def _valid_nomic_holdout_submission(
 ) -> bool:
     """Bind the owner response to immutable inputs captured before dispatch."""
     import re
-    from .embedding_retrieval_eval import parse_heldout_retrieval_dataset
-    from .nomic_candidate_measurements import holdout_request_identities, validated_cuda_holdout_session
+    from .embedding_retrieval_eval import evaluate_retrieval_rankings, parse_heldout_retrieval_dataset
+    from .nomic_candidate_measurements import canonical_digest, holdout_request_identities, validated_cuda_holdout_session
 
     fields = {"producer", "cold_load_ms", "peak_memory_bytes", "peak_memory_basis",
               "runtime_manifest_sha256", "owner_identity_sha256", "terminal_sha256",
@@ -86,6 +86,15 @@ def _valid_nomic_holdout_submission(
             return False
         dataset, digest = parse_heldout_retrieval_dataset(raw)
         if dataset["operator_id"] != operator_id or digest != result["dataset_sha256"]:
+            return False
+        # The parser requires exhaustive, disjoint judgments over every document.
+        # A partial or foreign ranking degrades to known-positive scoring or raises.
+        replay = evaluate_retrieval_rankings(dataset["cases"], result["ranked_document_ids"], full_relevance=True)
+        if (replay["retrieval_judgment_scope"] != "full_relevance"
+                or ("retrieval_metrics_by_query_content_type" in result)
+                != ("retrieval_metrics_by_query_content_type" in replay)
+                or any(canonical_digest(result[key]) != canonical_digest(value)
+                       for key, value in replay.items() if key != "ranked_document_ids")):
             return False
         if not cpu:
             return validated_cuda_holdout_session(result, dataset, digest)["run_id"] == run_id

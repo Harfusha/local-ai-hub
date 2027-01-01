@@ -109,7 +109,7 @@ def test_recipe_request_uses_existing_operator_fence_and_never_repeats(tmp_path,
         for _ in range(80):
             with auxiliary_call(model=NOMIC_V2_MOE_MODEL, kind="embedding", input_tokens=512):
                 pass
-        from local_ai_hub.embedding_retrieval_eval import parse_heldout_retrieval_dataset
+        from local_ai_hub.embedding_retrieval_eval import evaluate_retrieval_vectors, parse_heldout_retrieval_dataset
         from local_ai_hub.nomic_candidate_measurements import canonical_digest, holdout_request_identities
 
         parsed, _ = parse_heldout_retrieval_dataset(inputs["dataset_raw"])
@@ -121,6 +121,9 @@ def test_recipe_request_uses_existing_operator_fence_and_never_repeats(tmp_path,
             "success": True, "candidate_only": True, "production_authorized": False,
             "cleanup_confirmed": True, "held_out_claimed_by_operator": True,
             "schema": "nomic_embedding_retrieval_candidate.v1", "operator_id": parsed["operator_id"],
+            **evaluate_retrieval_vectors(
+                parsed["documents"], [[1.0] for _ in parsed["documents"]], parsed["cases"],
+                {case["case_id"]: [1.0] for case in parsed["cases"]}),
             "dataset_sha256": payload["dataset_sha256"], "host_fingerprint": "e" * 64,
             "runtime_fingerprint": "c" * 64, "total_elapsed_ms": 100.0, "request_count": 80,
             "requests": rows, "candidate_measurement": {

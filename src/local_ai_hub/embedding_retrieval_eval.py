@@ -258,6 +258,12 @@ def evaluate_retrieval_vectors(documents: list[dict[str, Any]], document_vectors
             query_vectors[case["case_id"]], documents, document_vectors)]
         for case in cases
     }
+    return evaluate_retrieval_rankings(cases, ranked, full_relevance=full_relevance)
+
+
+def evaluate_retrieval_rankings(cases: list[dict[str, Any]], ranked: dict[str, list[str]], *,
+                                full_relevance: bool) -> dict[str, Any]:
+    """Score the same ordered IDs during owner evaluation and HTTP replay."""
     metrics = retrieval_metrics(cases, ranked, full_relevance=full_relevance)
     result = {"ranked_document_ids": ranked,
               "retrieval_metrics": metrics,

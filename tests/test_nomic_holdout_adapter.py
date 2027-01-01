@@ -709,6 +709,13 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
     assert route_calls == [(owner, 600.0, True)]
     assert all(not request["text"] for request in run_capture["requests"])
 
+    if typed:
+        inconsistent = json.loads(json.dumps(result))
+        inconsistent["retrieval_metrics_by_query_content_type"]["text"]["mrr"] = True
+        invalid = _cpu_admin_response(tmp_path, inconsistent, raw, cpu_manifest, attestation)
+        assert invalid.get("error_code") == "nomic_holdout_result_unconfirmed"
+        assert "retrieval_metrics" not in invalid
+
     # Even internally consistent receipts must match the submitted request plan.
     switched = json.loads(json.dumps(result))
     evidence = switched["candidate_measurement"]

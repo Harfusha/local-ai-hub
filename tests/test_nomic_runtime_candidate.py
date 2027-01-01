@@ -1896,13 +1896,18 @@ class NomicMeasurementAdminTests(unittest.TestCase):
                 with auxiliary_call(model=MODEL,kind="embedding",input_tokens=512):
                     pass
             import json
-            expected = adapter.holdout_request_identities(json.loads(raw_bytes), run_id)
+            from local_ai_hub.embedding_retrieval_eval import evaluate_retrieval_vectors
+            dataset = json.loads(raw_bytes)
+            expected = adapter.holdout_request_identities(dataset, run_id)
+            scores = evaluate_retrieval_vectors(
+                dataset["documents"], [[1.0] for _ in dataset["documents"]], dataset["cases"],
+                {case["case_id"]: [1.0] for case in dataset["cases"]})
             requests = [{"request_id":key, "input_sha256":sha, "language":lang,
                          "role":role, "latency_ms":1.0,
                          "owner_identity_sha256":"a"*64, "runtime_fingerprint":"c"*64,
                          "cleanup_confirmed":True, "cleanup_receipt_id":None}
                         for key, (role, lang, sha) in expected.items()]
-            report = {"success":True, "schema":"nomic_embedding_retrieval_candidate.v1",
+            report = {**scores, "success":True, "schema":"nomic_embedding_retrieval_candidate.v1",
                     "request_count":80, "requests":requests, "candidate_only":True,
                     "production_authorized":False, "qualification_receipt_issued":False,
                     "activation_allowed":False, "cleanup_confirmed":True,
@@ -2013,6 +2018,13 @@ class NomicMeasurementAdminTests(unittest.TestCase):
             "private producer": lambda r: r["candidate_measurement"]["producer"].update(text="fixture-private"),
             "private failure": lambda r: r.update(success=False, metadata={"text": "fixture-private"}),
             "private vectors": lambda r: r.update(rankings_vectors=[[1.0]]),
+            "unknown rank": lambda r: r["ranked_document_ids"]["q-cs-0"].append("fixture-private"),
+            "partial ranks": lambda r: r["ranked_document_ids"]["q-cs-0"].pop(),
+            "private scores": lambda r: r["retrieval_metrics"].update(text="fixture-private"),
+            "changed rank": lambda r: r["ranked_document_ids"]["q-cs-0"].reverse(),
+            "wrong language score": lambda r: r["retrieval_metrics_by_query_language"]["cs"].update(mrr=0.0),
+            "missing score": lambda r: r.pop("retrieval_metrics"),
+            "unlabelled score": lambda r: r.update(retrieval_metrics_by_query_content_type={}),
             "private success": lambda r: r.update(metadata={"text": "fixture-private"}),
             "partial success": lambda r: r.update(success=1),
         }.items():

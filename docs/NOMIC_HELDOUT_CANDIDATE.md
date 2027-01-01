@@ -151,7 +151,10 @@ cleanup digests, plus rankings and retrieval metrics. It contains no vectors
 or source text. The service submits the entire request set through one
 registered-owner workload and validates its observation and terminal receipt.
 The HTTP handler checks both devices against the original operator ID,
-attestation digest and ordered document and query inputs. CPU responses
+attestation digest and ordered document and query inputs. It requires each
+ranking to cover the full document pool and recomputes overall, language
+and applicable content-type scores from those rankings. This checks score
+consistency without rerunning the model. CPU responses
 also require the original terminal digest with exact JSON types. For CUDA,
 the HTTP handler and offline reviewer replay the same owner evidence.
 Unexpected fields in the result, measurement, producer or public request
