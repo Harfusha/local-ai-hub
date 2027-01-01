@@ -65,7 +65,13 @@ class DeterministicAnalysisMixin(DeterministicState):
         kinds = {kind: list(values) for kind, values in values_by_kind.items()}
         language = str(file_row["language"]) if file_row else self._language(path)
         is_test = bool(file_row["is_test"]) if file_row else self._is_test(path)
-        symbols = (kinds.get("class", []) + kinds.get("function", []))[:24]
+        symbol_values: dict[str, None] = {}
+        for row in rows:
+            if str(row.get("kind") or "") in {"class", "function"}:
+                value = str(row.get("name") or row.get("value") or "")
+                if value:
+                    symbol_values[value] = None
+        symbols = list(symbol_values)[:24]
         deps = kinds.get("import", [])[:24]
         for group in ("container_base", "container_image", "ci_action", "terraform_provider"):
             for item in kinds.get(group, []):

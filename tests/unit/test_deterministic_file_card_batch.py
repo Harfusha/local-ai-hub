@@ -44,3 +44,32 @@ def test_file_card_batch_matches_individual_snapshots_and_rejects_stale_hashes(t
             str(root), "a.py", expected_hash=new_hash)
     finally:
         engine.close()
+
+
+def test_file_card_symbols_preserve_source_order_before_limit(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    source_path = root / "dense.py"
+    declarations = []
+    expected = []
+    for index in range(13):
+        function = f"function_{index:02d}"
+        class_name = f"Class{index:02d}"
+        declarations.extend((f"def {function}():\n    return {index}\n\n",
+                             f"class {class_name}:\n    pass\n\n"))
+        if index < 12:
+            expected.extend((function, class_name))
+    source = "".join(declarations).encode("utf-8")
+    source_path.write_bytes(source)
+    digest = hashlib.sha256(source).hexdigest()
+    config = {"server": {"state_dir": str(tmp_path / "state")}}
+    engine = DeterministicEngine(config, RepositoryTools(config))
+    try:
+        assert engine.update_file(str(root), "dense.py", content_hash=digest)["success"]
+        card = engine.file_card(str(root), "dense.py", expected_hash=digest)
+        assert card["success"] is True
+        assert card["card"]["symbols"] == expected
+        stale = engine.file_card(str(root), "dense.py", expected_hash="0" * 64)
+        assert stale == {"success": False, "error_code": "deterministic_source_digest_unverified"}
+    finally:
+        engine.close()
