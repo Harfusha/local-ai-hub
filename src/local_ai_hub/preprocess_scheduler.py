@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import sqlite3
 from pathlib import Path
-from typing import Any, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from .preprocess_state import PreprocessState
 from .preprocess_write_actor import BatchRolledBackError, WriteOutcomeUnknown
@@ -12,6 +12,10 @@ from .preprocess_card_store import (
     ENRICHABLE_DETERMINISTIC_MODELS,
     FILE_CARD_ENRICHMENT_BLOCKED,
 )
+
+
+if TYPE_CHECKING:
+    from watchdog.observers.api import BaseObserver
 
 
 _GPU_WORKER_PHASES = ("rag", "files", "file_card_enrichment", "modules", "project", "hot_queries")
@@ -178,6 +182,8 @@ class _IOCPPreprocessObserver:
 
 
 class PreprocessSchedulerMixin(PreprocessState):
+    _iocp_preprocess_observer: _IOCPPreprocessObserver | None
+
     def _watcher_covers(self, root: str) -> bool:
         if not (getattr(self, "_watcher_active", False)
                 and root in getattr(self, "_watched_roots", frozenset())):
@@ -1190,8 +1196,11 @@ class PreprocessSchedulerMixin(PreprocessState):
         this thread if it exits unexpectedly.
         """
         from . import preprocess as services_module
+        observer: _IOCPPreprocessObserver | BaseObserver
         if _use_iocp_preprocess_watcher():
-            FileSystemEventHandler = object
+            # IOCP dispatches callbacks directly without importing watchdog.
+            if not TYPE_CHECKING:
+                FileSystemEventHandler = object
             observer = _IOCPPreprocessObserver()
         else:
             try:

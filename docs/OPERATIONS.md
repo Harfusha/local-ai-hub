@@ -28,6 +28,11 @@ a subsequent inventory. Pausing, replacing the project, or scheduling a retry
 before the transition prevents the old step from changing the phase.
 Check semantic coverage separately after the code graph updates.
 
+The native Windows IOCP watcher can receive file events without the
+optional watchdog package. Other watcher configurations use watchdog
+handlers. After the watcher stops, the Hub clears its active coverage
+and releases the reference to the IOCP observer.
+
 ### Optional Serena indexing
 
 Recovery checks the current code intelligence and Serena settings before

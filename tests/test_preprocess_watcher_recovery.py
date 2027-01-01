@@ -176,6 +176,8 @@ def test_windows_iocp_without_watchdog_retries_failed_root(tmp_path, monkeypatch
         prep._fs_watcher_loop()
         assert attempts == list(map(str, roots))
         assert not prep._watched_roots
+        assert prep._iocp_preprocess_observer is None
+        assert not prep._watcher_active
     finally:
         prep.close()
 
@@ -215,6 +217,8 @@ def test_failed_request_invalidates_coverage_until_reconciled(tmp_path, monkeypa
 
         def schedule(self, handler, path, recursive):
             prep._stop.set()
+            assert isinstance(handler, Handler)
+            assert prep._iocp_preprocess_observer is None
             prep._watcher_active = True
             prep._watched_roots = frozenset({root})
             coverage.append(prep._watcher_covers(root))
