@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 
 from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.training_orchestrator import TrainingOrchestrator
@@ -15,19 +16,24 @@ from tools.model_training.train_nomic_v2_moe import main as create_training_mani
 
 
 def _reviewed_sources(tmp_path):
+    group_domain = b"local-ai-hub:retrieval-project-group:v1\0"
+    group_scheme = "project-id-sha256-v1"
     paths = []
     for project in ("synthetic-project-a", "synthetic-project-b", "synthetic-project-c"):
         positive = f"positive {hashlib.sha256((project + '-positive').encode()).hexdigest()}"
         negative = f"negative {hashlib.sha256((project + '-negative').encode()).hexdigest()}"
+        project_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, project))
+        group_id = hashlib.sha256(group_domain + project_uuid.encode("ascii")).hexdigest()
         row = {
             "triplet_id": f"review-{project}",
             "split": "train",
             "query": f"query {hashlib.sha256((project + '-query').encode()).hexdigest()}",
             "positive": positive,
             "negative": negative,
-            "project_id": project,
-            "group_id": project,
-            "negative_group_id": project,
+            "project_id": group_id,
+            "group_id": group_id,
+            "negative_group_id": group_id,
+            "group_id_scheme": group_scheme,
             "query_group_id": f"query-family-{project}",
             "positive_source_sha256": hashlib.sha256(positive.encode()).hexdigest(),
             "negative_source_sha256": hashlib.sha256(negative.encode()).hexdigest(),
@@ -39,7 +45,8 @@ def _reviewed_sources(tmp_path):
         export.write_bytes(payload)
         manifest = tmp_path / f"retrieval-reviewed-{project}.manifest.json"
         manifest.write_text(json.dumps({
-            "schema": "retrieval-reviewed-train-v1",
+            "schema": "retrieval-reviewed-train-v2",
+            "group_id_scheme": group_scheme,
             "rows": 1,
             "content_sha256": hashlib.sha256(payload).hexdigest(),
             "label_source": "human_reviewed",

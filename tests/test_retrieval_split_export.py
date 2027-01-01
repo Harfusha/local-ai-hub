@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 
 import pytest
 
@@ -12,18 +13,29 @@ from tools.model_training.retrieval_split_export import (
 )
 
 
-def _row(project: str, index: int) -> dict:
+GROUP_ID_SCHEME = "project-id-sha256-v1"
+_GROUP_DOMAIN = b"local-ai-hub:retrieval-project-group:v1\0"
+
+
+def _group_id(family: str) -> str:
+    project_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"synthetic:{family}"))
+    return hashlib.sha256(_GROUP_DOMAIN + project_id.encode("ascii")).hexdigest()
+
+
+def _row(project: str, index: int, *, family: str | None = None) -> dict:
     positive = f"positive document {project} {index}"
     negative = f"negative document {project} {index}"
+    group_id = _group_id(family or project)
     return {
         "triplet_id": f"{project}-{index}",
         "split": "train",
         "query": f"query about {project} {index}",
         "positive": positive,
         "negative": negative,
-        "project_id": project,
-        "group_id": project,
-        "negative_group_id": project,
+        "project_id": group_id,
+        "group_id": group_id,
+        "negative_group_id": group_id,
+        "group_id_scheme": GROUP_ID_SCHEME,
         "query_group_id": f"query-family-{project}-{index}",
         "positive_source_sha256": hashlib.sha256(positive.encode()).hexdigest(),
         "negative_source_sha256": hashlib.sha256(negative.encode()).hexdigest(),
@@ -32,19 +44,21 @@ def _row(project: str, index: int) -> dict:
     }
 
 
+def _export(project: str, *, family: str | None = None):
+    row = _row(project, 0, family=family)
+    payload = (json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    return ({
+        "schema": "retrieval-reviewed-train-v2",
+        "group_id_scheme": GROUP_ID_SCHEME,
+        "label_source": "human_reviewed",
+        "independent_evaluation_required": True,
+        "content_sha256": hashlib.sha256(payload).hexdigest(),
+        "rows": 1,
+    }, [row])
+
+
 def _exports():
-    exports = []
-    for project in ("repo-a", "repo-b", "repo-c", "repo-d"):
-        row = _row(project, 0)
-        payload = (json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
-        exports.append(({
-            "schema": "retrieval-reviewed-train-v1",
-            "label_source": "human_reviewed",
-            "independent_evaluation_required": True,
-            "content_sha256": hashlib.sha256(payload).hexdigest(),
-            "rows": 1,
-        }, [row]))
-    return exports
+    return [_export(project) for project in ("repo-a", "repo-b", "repo-c", "repo-d")]
 
 
 def test_reviewed_exports_get_deterministic_project_grouped_splits():
@@ -55,6 +69,29 @@ def test_reviewed_exports_get_deterministic_project_grouped_splits():
     assert manifest["project_counts"] == second_manifest["project_counts"]
     assert manifest["project_counts"] == {"train": 2, "validation": 1, "holdout": 1}
     assert all(row["label_source"] == "human_reviewed" for row in rows)
+
+
+def test_clones_share_group_and_split_without_inflating_independent_count():
+    exports = [
+        _export("clone-a", family="repo-family-a"),
+        _export("clone-b", family="repo-family-a"),
+        _export("repo-c"),
+        _export("repo-d"),
+    ]
+    rows, manifest = build_grouped_splits(exports, seed=17)
+    assigned = {row["triplet_id"]: row["split"] for row in rows}
+    assert assigned["clone-a-0"] == assigned["clone-b-0"]
+    assert sum(manifest["project_counts"].values()) == 3
+
+
+def test_clones_do_not_satisfy_three_independent_group_minimum():
+    exports = [
+        _export("clone-a", family="repo-family-a"),
+        _export("clone-b", family="repo-family-a"),
+        _export("repo-c"),
+    ]
+    with pytest.raises(ValueError, match="three independent repository groups"):
+        build_grouped_splits(exports)
 
 
 def test_requires_three_projects_and_preserves_source_labels():
@@ -74,13 +111,21 @@ def test_rejects_cross_project_source_overlap_instead_of_reassigning_labels():
         build_grouped_splits(exports)
 
 
+def test_rejects_legacy_path_group_exports_as_independent_sources():
+    exports = _exports()
+    exports[0][0]["schema"] = "retrieval-reviewed-train-v1"
+    with pytest.raises(ValueError, match="frozen human-reviewed"):
+        build_grouped_splits(exports)
+
+
 def test_frozen_export_loader_verifies_bytes_and_row_count(tmp_path):
     data = json.dumps(_row("repo-a", 0), sort_keys=True, separators=(",", ":")).encode() + b"\n"
     export = tmp_path / "retrieval-reviewed-test.jsonl"
     manifest_path = tmp_path / "retrieval-reviewed-test.manifest.json"
     export.write_bytes(data)
     manifest_path.write_text(json.dumps({
-        "schema": "retrieval-reviewed-train-v1",
+        "schema": "retrieval-reviewed-train-v2",
+        "group_id_scheme": GROUP_ID_SCHEME,
         "label_source": "human_reviewed",
         "independent_evaluation_required": True,
         "content_sha256": hashlib.sha256(data).hexdigest(),

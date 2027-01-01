@@ -1,13 +1,20 @@
 from pathlib import Path
 import hashlib
 import json
+import os
+import subprocess
+import uuid
 from contextlib import closing
 
 import pytest
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.laya_training_collector import LayaTrainingCollector
 from local_ai_hub.model_pipeline import ModelPipelineStore
-from local_ai_hub.retrieval_candidates import RetrievalCandidateStore
+from local_ai_hub.retrieval_candidates import (
+    RetrievalCandidateStore,
+    observation_identity,
+    retrieval_project_group_id,
+)
 from tools.model_training.embedding_training_dataset import validate_train
 
 
@@ -34,6 +41,115 @@ def capture(policy, root, docs, rows, query='Where is reservation handled?'):
     return policy.record_retrieval_candidate(root, query, docs, rows,
         [{'index': 0, 'score': .9}, {'index': 2, 'score': .5}, {'index': 1, 'score': .1}],
         {'model': 'fixture', 'backend': 'fixture', 'device': 'cpu'})
+
+
+def _enrolled_clone(root: Path, project_id: str, relative: str, text: str) -> Path:
+    root.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    project_config = root / ".local-ai-hub"
+    project_config.mkdir()
+    (project_config / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": project_id,
+    }), encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(root), "config", "--local", "local-ai-hub.project-id", project_id],
+        check=True,
+    )
+    source = root / relative
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text(text, encoding="utf-8")
+    return root
+
+
+def test_registered_clones_share_opaque_group_but_keep_root_scoped_candidate_ids(tmp_path):
+    family = str(uuid.uuid4())
+    root_a = _enrolled_clone(tmp_path / "clone-a", family, "src/a.py", "def alpha(): return 1")
+    root_b = _enrolled_clone(tmp_path / "clone-b", family, "src/b.py", "def beta(): return 2")
+    candidate_a = observation_identity(str(root_a), "Where is alpha?", [
+        {"path": "src/a.py", "chunk_no": 0, "content_hash": "a" * 40, "text": "def alpha(): return 1"},
+    ])
+    candidate_b = observation_identity(str(root_b), "Where is beta?", [
+        {"path": "src/b.py", "chunk_no": 0, "content_hash": "b" * 40, "text": "def beta(): return 2"},
+    ])
+
+    group_a = retrieval_project_group_id(root_a)
+    group_b = retrieval_project_group_id(root_b)
+    assert group_a == group_b
+    assert len(group_a) == 64 and set(group_a) <= set("0123456789abcdef")
+    assert candidate_a != candidate_b
+
+    class Pipeline:
+        def __init__(self):
+            self.samples = []
+
+        def record(self, sample, *, capture_authorized):
+            assert capture_authorized is True
+            self.samples.append(sample)
+            return {"record_id": f"record-{len(self.samples)}", "duplicate": False, "stage": "approved"}
+
+    pipeline = Pipeline()
+    store = RetrievalCandidateStore(
+        AgentStateStore(tmp_path / "identity-state.sqlite"),
+        model_pipeline=pipeline,
+        capture_personal_roots=[root_a, root_b],
+    )
+    for index, (root, candidate, query, text) in enumerate((
+        (root_a, candidate_a, "Where is alpha?", "def alpha(): return 1"),
+        (root_b, candidate_b, "Where is beta?", "def beta(): return 2"),
+    )):
+        root_key = os.path.normcase(str(root.resolve()))
+        result = store._capture_reviewed(root_key, {
+            "query": query,
+            "documents": [
+                {"document_id": f"positive-{index}", "text": text},
+                {"document_id": f"negative-{index}", "text": f"different synthetic {index}"},
+            ],
+        }, {
+            "candidate_id": candidate,
+            "judgment_id": f"review-{index}",
+            "query": query,
+            "judgments": {f"positive-{index}": "relevant", f"negative-{index}": "nonrelevant"},
+            "source_sha256": {f"positive-{index}": "a" * 64, f"negative-{index}": "b" * 64},
+        })
+        assert result["status"] == "captured"
+    samples = pipeline.samples
+    assert samples[0]["group_id"] == samples[1]["group_id"] == group_a
+    assert samples[0]["provenance"]["repository_sha256"] == samples[1]["provenance"]["repository_sha256"] == group_a
+    assert all(sample["provenance"]["group_id_scheme"] == "project-id-sha256-v1" for sample in samples)
+    unauthorized = RetrievalCandidateStore(
+        AgentStateStore(tmp_path / "unapproved-state.sqlite"),
+        model_pipeline=pipeline,
+        capture_personal_roots=[],
+    )
+    blocked = unauthorized._capture_reviewed(root_a, {}, {})
+    assert blocked == {"status": "disabled", "record_ids": []}
+    assert len(pipeline.samples) == 2
+
+
+def test_retrieval_group_requires_matching_enrolled_git_identity(tmp_path):
+    family = str(uuid.uuid4())
+    manifest_only = tmp_path / "manifest-only"
+    manifest_only.mkdir()
+    (manifest_only / ".local-ai-hub").mkdir()
+    (manifest_only / ".local-ai-hub" / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": family,
+    }), encoding="utf-8")
+    with pytest.raises(ValueError, match="explicitly enrolled"):
+        retrieval_project_group_id(manifest_only)
+
+    missing_git_identity = tmp_path / "missing-git-identity"
+    subprocess.run(["git", "init", "-q", str(missing_git_identity)], check=True)
+    with pytest.raises(ValueError):
+        retrieval_project_group_id(missing_git_identity)
+
+    conflict = _enrolled_clone(tmp_path / "conflict", str(uuid.uuid4()), "src/conflict.py", "synthetic")
+    subprocess.run(
+        ["git", "-C", str(conflict), "config", "--local", "local-ai-hub.project-id", str(uuid.uuid4())],
+        check=True,
+    )
+    with pytest.raises(ValueError):
+        retrieval_project_group_id(conflict)
 
 
 def test_pending_then_human_labels_and_export_both_trainers(tmp_path):

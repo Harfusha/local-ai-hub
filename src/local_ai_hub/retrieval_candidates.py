@@ -18,6 +18,35 @@ from .rag_chunking import _read_bounded_file
 from .rag_text import decode_rag_text
 from .sqlite_support import connect_sqlite, write_transaction
 from .training_document_identity import EXACT_CODE_MODE, exact_document_key
+from .project_identity import project_scope_id, read_git_project_id
+
+
+RETRIEVAL_GROUP_ID_SCHEME = "project-id-sha256-v1"
+_RETRIEVAL_GROUP_DOMAIN = b"local-ai-hub:retrieval-project-group:v1\0"
+_LOCAL_TRAIN_ONLY_DOMAIN = b"local-ai-hub:retrieval-checkout-train-only:v1\0"
+_LOCAL_TRAIN_ONLY_SCHEME = "checkout-path-train-only-v1"
+
+
+def _retrieval_training_group_identity(repo_root: str | Path) -> tuple[str, str]:
+    """Keep non-Git examples train-only; only enrolled Git IDs define independent groups."""
+    root = Path(repo_root).expanduser().resolve(strict=True)
+    project_id = project_scope_id(root)
+    git_marker = root / ".git"
+    if not git_marker.exists() and not git_marker.is_symlink():
+        checkout_key = os.path.normcase(os.path.realpath(root)).encode("utf-8")
+        return hashlib.sha256(_LOCAL_TRAIN_ONLY_DOMAIN + checkout_key).hexdigest(), _LOCAL_TRAIN_ONLY_SCHEME
+    enrolled_git_id = read_git_project_id(root)
+    if enrolled_git_id is None or enrolled_git_id != project_id:
+        raise ValueError("retrieval split requires an explicitly enrolled project identity")
+    return hashlib.sha256(_RETRIEVAL_GROUP_DOMAIN + project_id.encode("ascii")).hexdigest(), RETRIEVAL_GROUP_ID_SCHEME
+
+
+def retrieval_project_group_id(repo_root: str | Path) -> str:
+    """Return opaque shared group ID only for an explicitly enrolled Git project."""
+    group_id, scheme = _retrieval_training_group_identity(repo_root)
+    if scheme != RETRIEVAL_GROUP_ID_SCHEME:
+        raise ValueError("retrieval split requires an explicitly enrolled Git project")
+    return group_id
 
 
 # Shared exact schema with the Agent State startup preflight. Optional tables,
@@ -182,7 +211,7 @@ class RetrievalCandidateStore:
                     or any(identity not in documents for identity in positive_ids + negative_ids)
                     or any(not isinstance(source_hashes.get(identity), str) for identity in candidate_ids)):
                 raise ValueError("reviewed retrieval source identity is incomplete")
-            group_id = hashlib.sha256(os.path.normcase(os.path.realpath(root)).encode("utf-8")).hexdigest()
+            group_id, group_id_scheme = _retrieval_training_group_identity(root)
             contract_version = "nomic-retrieval-observation-v1"
             label = {"positive_ids": positive_ids, "negative_ids": negative_ids}
             saved = self.model_pipeline.record({
@@ -199,6 +228,7 @@ class RetrievalCandidateStore:
                 "provenance": {
                     "source": "authorized-local-rag",
                     "repository_sha256": group_id,
+                    "group_id_scheme": group_id_scheme,
                     "candidate_order": "retrieval_observed_not_judged",
                     "candidate_id": receipt["candidate_id"],
                     "judgment_id": receipt["judgment_id"],

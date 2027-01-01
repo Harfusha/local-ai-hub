@@ -18,7 +18,8 @@ from typing import Any, Mapping, Sequence
 from tools.model_training.train_nomic_v2_moe import validate_disjoint_partitions
 
 SCHEMA = "nomic_reviewed_splits.v1"
-SOURCE_SCHEMA = "retrieval-reviewed-train-v1"
+SOURCE_SCHEMA = "retrieval-reviewed-train-v2"
+GROUP_ID_SCHEME = "project-id-sha256-v1"
 SPLITS = ("train", "validation", "holdout")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -32,7 +33,8 @@ def load_frozen_reviewed_export(manifest_path: str | Path) -> tuple[dict[str, An
     manifest_path = Path(manifest_path)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if (manifest.get("schema") != SOURCE_SCHEMA or manifest.get("label_source") != "human_reviewed"
-            or manifest.get("independent_evaluation_required") is not True):
+            or manifest.get("independent_evaluation_required") is not True
+            or manifest.get("group_id_scheme") != GROUP_ID_SCHEME):
         raise ValueError(f"not a frozen human-reviewed retrieval export: {manifest_path.name}")
     export_path = manifest_path.with_name(manifest_path.name.removesuffix(".manifest.json") + ".jsonl")
     raw = export_path.read_bytes()
@@ -53,7 +55,8 @@ def build_grouped_splits(exports: Sequence[tuple[Mapping[str, Any], Sequence[Map
     source_manifests: list[dict[str, Any]] = []
     for manifest, source_rows in exports:
         if (manifest.get("schema") != SOURCE_SCHEMA or manifest.get("label_source") != "human_reviewed"
-                or manifest.get("independent_evaluation_required") is not True):
+                or manifest.get("independent_evaluation_required") is not True
+                or manifest.get("group_id_scheme") != GROUP_ID_SCHEME):
             raise ValueError("only frozen human-reviewed retrieval exports are eligible")
         export_hash = manifest.get("content_sha256")
         if not isinstance(export_hash, str) or not _SHA256.fullmatch(export_hash):
@@ -64,8 +67,9 @@ def build_grouped_splits(exports: Sequence[tuple[Mapping[str, Any], Sequence[Map
         for raw in source_rows:
             row = dict(raw)
             project = row.get("project_id")
-            if (not isinstance(project, str) or not project.strip()
-                    or row.get("group_id") != project or row.get("negative_group_id") != project):
+            if (not isinstance(project, str) or not _SHA256.fullmatch(project)
+                    or row.get("group_id") != project or row.get("negative_group_id") != project
+                    or row.get("group_id_scheme") != GROUP_ID_SCHEME):
                 raise ValueError("reviewed triplet must bind both documents to its project group")
             if row.get("label_source") != "human_reviewed" or not row.get("label_reference"):
                 raise ValueError("reviewed triplet is missing its human judgment reference")
@@ -79,14 +83,12 @@ def build_grouped_splits(exports: Sequence[tuple[Mapping[str, Any], Sequence[Map
             "content_sha256": manifest["content_sha256"],
             "rows": manifest["rows"],
             "project_id": next(iter(project_ids)),
+            "group_id_scheme": GROUP_ID_SCHEME,
             "candidate_ids": manifest.get("candidate_ids", []),
             "document_identity_mode": manifest.get("document_identity_mode"),
         })
     if len(groups) < 3:
         raise ValueError("three independent repository groups are required for train/validation/holdout")
-    if len(groups) != len(exports):
-        raise ValueError("duplicate repository group in reviewed exports")
-
     ordered = sorted(groups, key=lambda group: hashlib.sha256(f"{seed}:{group}".encode()).hexdigest())
     assignment = {group: SPLITS[index % len(SPLITS)] for index, group in enumerate(ordered)}
     rows: list[dict[str, Any]] = []
@@ -101,6 +103,7 @@ def build_grouped_splits(exports: Sequence[tuple[Mapping[str, Any], Sequence[Map
         "schema": SCHEMA,
         "seed": seed,
         "source_label": "human_reviewed",
+        "group_id_scheme": GROUP_ID_SCHEME,
         "source_exports": sorted(source_manifests, key=lambda item: item["project_id"]),
         "project_counts": {split: sum(assignment[group] == split for group in groups) for split in SPLITS},
         "row_counts": counts,
