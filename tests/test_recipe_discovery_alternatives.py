@@ -3,6 +3,30 @@ import pytest
 from local_ai_hub.recipe_discovery_alternatives import plan_discovery_alternatives
 from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
 
+
+def test_alternatives_expose_pinned_sources_without_claiming_comparable_benchmarks():
+    candidate = {
+        "id": "candidate", "model_id": "selected", "backend_id": "llama_cpp:rev:cpu",
+        "qualification_status": "candidate", "recipe": {},
+        "artifact_provenance": [{"kind": "model", "sha256": "a" * 64, "repository": "org/model",
+                                 "revision": "rev", "size_bytes": 100}, {"sha256": "invalid"}],
+        "runtime_distribution_manifest": {"sources": [
+            {"sha256": "b" * 64, "source_url": "https://example.org/runtime", "size_bytes": 20}]},
+        "qualification_evidence": "c" * 64, "historical_evidence_scope": "different-workload",
+    }
+    plan = {"baseline": None, "rejected_candidates": [
+        {"candidate_id": "candidate", "reasons": ["candidate_not_qualified"]}]}
+    row = plan_discovery_alternatives(plan, [candidate])["alternatives"][0]
+    evidence = row["comparison_evidence"]
+    assert len(evidence["model_artifact_references"]) == 1
+    assert evidence["runtime_distribution_references"][0]["sha256"] == "b" * 64
+    assert evidence["historical_receipt_sha256"] == "c" * 64
+    assert evidence["historical_scope"] == "different-workload"
+    assert evidence["comparable_benchmark_status"] == "requires_verified_same_workload_measurements"
+    assert evidence["documentation_reviewed"] is False
+    assert row["qualification_needed"] is True
+
+
 def test_unmatched_guidance_exposes_only_declared_safe_optimization_options(tmp_path):
     import json
     from tools.recipe_discovery import _read_input

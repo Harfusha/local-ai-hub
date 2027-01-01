@@ -59,6 +59,43 @@ def _estimate_local_gguf(candidate: Mapping[str, Any], raw_path: str, model_root
         return unavailable
 
 
+def _comparison_evidence(candidate: Mapping[str, Any]) -> dict:
+    """Expose pinned references without treating historical claims as measurements."""
+    def pinned_rows(value, fields):
+        if not isinstance(value, (list, tuple)) or len(value) > 32:
+            return []
+        rows = []
+        for item in value:
+            if not isinstance(item, Mapping):
+                continue
+            digest = item.get("sha256")
+            if (type(digest) is not str or len(digest) != 64
+                    or any(char not in "0123456789abcdef" for char in digest)):
+                continue
+            rows.append({key: item[key] for key in fields if key in item
+                         and type(item[key]) in (str, int)})
+        return rows
+
+    model = pinned_rows(candidate.get("artifact_provenance"),
+                        ("kind", "filename", "size_bytes", "sha256", "repository", "revision"))
+    distribution = candidate.get("runtime_distribution_manifest")
+    runtime = pinned_rows(distribution.get("sources") if isinstance(distribution, Mapping) else None,
+                          ("filename", "size_bytes", "sha256", "source_url", "source_revision", "attestation_url"))
+    receipt = candidate.get("qualification_evidence")
+    receipt = receipt if (type(receipt) is str and len(receipt) == 64
+                          and all(char in "0123456789abcdef" for char in receipt)) else None
+    scope = candidate.get("historical_evidence_scope")
+    return {
+        "model_artifact_references": model,
+        "runtime_distribution_references": runtime,
+        "historical_receipt_sha256": receipt,
+        "historical_scope": scope if type(scope) is str else None,
+        "historical_evidence_status": "reference_only" if receipt else "unavailable",
+        "comparable_benchmark_status": "requires_verified_same_workload_measurements",
+        "documentation_reviewed": False,
+    }
+
+
 def _declared_artifact_bytes(candidate: Mapping[str, Any]) -> int | None:
     artifacts = candidate.get("artifact_provenance")
     if not isinstance(artifacts, (list, tuple)) or not artifacts:
@@ -337,6 +374,9 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             "next_actions": ["verify_runtime_and_device_capabilities", "estimate_peak_memory",
                              "obtain_artifact_and_execution_approval", "measure_repeated_baseline"],
         })
+    by_id = {candidate["id"]: candidate for candidate in candidates}
+    for row in [*alternatives, *capability_evidence_gaps]:
+        row["comparison_evidence"] = _comparison_evidence(by_id[row["candidate_id"]])
     if local_model_paths is not None:
         if (not isinstance(local_model_paths, Mapping) or len(local_model_paths) > 16
                 or any(type(k) is not str or type(v) is not str for k, v in local_model_paths.items())):
