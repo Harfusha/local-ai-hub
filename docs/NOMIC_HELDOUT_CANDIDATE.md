@@ -174,7 +174,10 @@ request must come from the loopback local operator, include no `Origin` or
 ```
 
 `device` must be `cpu` or `cuda:0` and must match the registered embedding
-owner. The requested workspace must be registered. The service builds one
+owner. The service and the registered owner must share their configuration.
+A change of owner, model, backend, device, store or build settings during
+the operation prevents a successful result. The requested workspace must
+be registered. The service builds one
 private candidate for the entire registered workspace roster. It rebuilds
 project documents from each canonical root and replays standalone submissions
 from verified originals. `source_count` counts standalone receipts across the

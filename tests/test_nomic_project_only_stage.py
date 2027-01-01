@@ -96,6 +96,7 @@ def test_admin_to_closed_stage_preserves_real_owner_receipt(tmp_path, monkeypatc
     service = ShadowServiceTests()._service(
         inventory, project_rows=[{"workspace": "project-only", "root": str(root)}])
     service.config = config
+    service.embeddings.config = config
     service.embeddings.device = device
     service.rag = store
     monkeypatch.setattr(store, "workspace_id", lambda path: "project-only" if path == str(root) else None)

@@ -277,6 +277,7 @@ class ShadowServiceTests(unittest.TestCase):
         service = object.__new__(service_repository.ServiceRepositoryMixin)
         service.embeddings = self._Owner()
         service.config = {"server": {"state_dir": "C:/state"}}
+        service.embeddings.config = service.config
         service.rag = store
         rows = (project_rows if project_rows is not None else
                 [{"root": x, "workspace": WORKSPACE} for x in roots])
@@ -436,6 +437,7 @@ class ShadowServiceTests(unittest.TestCase):
 
         def runner(*args, **kwargs):
             rows.reverse()
+            service.config["desktop"] = {"language": "cs"}
             return {"success": True, "candidate_only": True, "production_authorized": False,
                     "activation_allowed": False, "full_coverage_verified": False,
                     "owner_receipt_verified": True, "standalone_inventory_verified": True,
@@ -521,6 +523,51 @@ class ShadowServiceTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "nomic_shadow_owner_or_workspace_unavailable")
         self.assertFalse(result["activation_allowed"])
+
+    def test_detached_embedding_configuration_never_reaches_source_or_owner(self):
+        service = self._service({"status": "verified", "count": 0, "receipts": []})
+        service.embeddings.config = dict(service.config)
+        service.preprocessor._connect = Mock()
+        service._run_embedding_route = Mock()
+        result = self._call(service)
+        service.preprocessor._connect.assert_not_called()
+        service._run_embedding_route.assert_not_called()
+        self.assertEqual(result["error_code"], "nomic_shadow_owner_configuration_changed")
+
+    def test_post_cleanup_route_drift_keeps_candidate_unavailable(self):
+        for fault in ("device", "owner", "config", "state_dir", "store", "model", "backend", "rag_settings"):
+            with self.subTest(fault=fault):
+                service = self._service({"status": "verified", "count": 0, "receipts": []})
+
+                def runner(*args, **kwargs):
+                    if fault == "device":
+                        service.embeddings.device = "cuda:0"
+                    elif fault == "owner":
+                        service.embeddings = self._Owner()
+                    elif fault == "config":
+                        service.config = dict(service.config)
+                    elif fault == "state_dir":
+                        service.config["server"]["state_dir"] = "D:/different"
+                    elif fault == "model":
+                        service.embeddings.model_name = "different"
+                    elif fault == "backend":
+                        service.embeddings.backend = "different"
+                    elif fault == "rag_settings":
+                        service.config["rag"] = {"chunk_chars": 999}
+                    else:
+                        service.rag = object()
+                    return {"success": True, "candidate_only": True, "production_authorized": False,
+                            "activation_allowed": False, "full_coverage_verified": False,
+                            "owner_receipt_verified": True, "standalone_inventory_verified": True,
+                            "workspace_count": 1, "standalone_receipt_count": 0,
+                            "index_path": "private-stage.sqlite3", "artifact_binding": {"artifact_sha256": "b" * 64}}
+
+                with patch.object(nomic_candidate_execution, "run_nomic_shadow_index_candidate", runner):
+                    result = self._call(service)
+                self.assertFalse(result["success"])
+                self.assertTrue(result["stale_candidate_retained"])
+                self.assertFalse(result["activation_allowed"])
+                self.assertNotIn("operation_not_started", result)
 
     def test_owner_device_mismatch_holds_before_route_dispatch(self):
         service = self._service({"status": "verified", "count": 0, "receipts": []})
