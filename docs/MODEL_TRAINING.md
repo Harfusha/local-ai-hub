@@ -120,6 +120,14 @@ The local operator CLI can inspect and review records in the shared pipeline sto
 
 Legacy retrieval inbox import is explicit and local. `import-legacy-retrieval --confirm-local-import` reads only `state_dir/retrieval_triplets.jsonl`, validates schema and privacy bounds, preserves the source, and records accepted triplets as `raw` examples with unreviewed quality. Existing train/val/test fields appear only in aggregate import output; they do not become trusted split assignments. Exact duplicates are reported and skipped. Import does not enqueue a teacher, approve labels, build a manifest, or train.
 
+Local operator corrections can be submitted with
+`feedback RECORD_ID --task decision --correction-json correction.json --reason "Review reason" --confirm-record-id RECORD_ID`
+after the usual `--state-dir` option. The JSON object must be under the state
+directory. The command records a separate unapproved example and queues it for
+the selected teacher; repeating the same correction reuses the record and queue.
+The original result and approval remain unchanged. The teacher receives the
+correction as untrusted evidence. Human approval is still separate.
+
 Teacher proposals use a durable SQLite queue keyed by captured record and task. `teacher-claim` obtains a fenced lease; after worker crash, another worker can reclaim it once lease expires. `teacher-submit` validates proposal schema and binds decision options, contract and request to captured data; verified proposals move only to `candidate`. Human approval still requires the separate `approve` command. Proposal JSON must stay under `state_dir`; the CLI does not invoke a model.
 
 ```powershell

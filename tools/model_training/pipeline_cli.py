@@ -281,6 +281,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     approve.add_argument("record_id")
     approve.add_argument("--label", required=True)
     approve.add_argument("--reason", required=True)
+    feedback = sub.add_parser("feedback")
+    feedback.add_argument("record_id")
+    feedback.add_argument("--task", choices=("decision", "embedding", "preprocessing"), required=True)
+    feedback.add_argument("--correction-json", required=True, help="local JSON object under state-dir")
+    feedback.add_argument("--reason", required=True)
+    feedback.add_argument("--confirm-record-id", required=True)
     reject = sub.add_parser("reject")
     reject.add_argument("record_id")
     reject.add_argument("--reason", required=True)
@@ -364,6 +370,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise KeyError(args.record_id)
         elif args.command == "approve":
             result = _approve(store, args.record_id, args.label, args.reason)
+        elif args.command == "feedback":
+            if args.confirm_record_id != args.record_id:
+                raise ValueError("--confirm-record-id must exactly match record_id")
+            result = store.record_feedback(
+                args.record_id, args.task, _read_state_json(state_dir, args.correction_json),
+                reviewer=_reviewer(), reason=args.reason, capture_authorized=True,
+            )
+            if result["stage"] == "raw":
+                store.transition(result["record_id"], "normalized", {"normalizer": "local-feedback-v1"})
+            if result["stage"] in ("raw", "normalized"):
+                result["teacher"] = store.enqueue_teacher(result["record_id"], args.task, capture_authorized=True)
         elif args.command == "reject":
             result = _reject(store, args.record_id, args.reason)
         elif args.command == "delete":

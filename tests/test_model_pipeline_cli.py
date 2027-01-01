@@ -35,6 +35,31 @@ def _run(state_dir, capsys, *args):
     return code, json.loads(output)
 
 
+def test_cli_feedback_creates_review_queue_without_approving(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(pipeline_cli, "_reviewer", lambda: "fixture-operator")
+    store = _store(tmp_path)
+    sample = {**_sample(1), "task_types": ["decision", "context_budget"],
+              "result": {"suggestion": "compact"}}
+    original = store.record(sample, capture_authorized=True)
+    (tmp_path / "correction.json").write_text('{"selected":"standard"}', encoding="utf-8")
+    args = ("feedback", original["record_id"], "--task", "decision",
+            "--correction-json", "correction.json", "--reason", "Synthetic correction",
+            "--confirm-record-id")
+    code, _ = _run(tmp_path, capsys, *args, "wrong")
+    assert code != 0
+    code, result = _run(tmp_path, capsys, *args, original["record_id"])
+    assert code == 0 and result["record_id"] != original["record_id"]
+    assert result["teacher"]["status"] == "queued"
+    saved = store.get_record(result["record_id"], retrieval_authorized=True)
+    assert saved["stage"] == "normalized"
+    assert saved["sample"]["result"] == sample["result"]
+    assert saved["sample"]["feedback"]["correction"] == {"selected": "standard"}
+    assert store.get_record(original["record_id"], retrieval_authorized=True)["stage"] == "raw"
+    code, repeated = _run(tmp_path, capsys, *args, original["record_id"])
+    assert code == 0 and repeated["record_id"] == result["record_id"]
+    assert repeated["teacher"]["queue_id"] == result["teacher"]["queue_id"]
+
+
 def test_cli_lists_metadata_and_shows_only_exact_record(tmp_path, capsys):
     store = _store(tmp_path)
     inserted = store.record(_sample(1), capture_authorized=True)

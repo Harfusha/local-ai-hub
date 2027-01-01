@@ -253,6 +253,34 @@ class ModelPipelineStore:
             return {"record_id": record_id, "duplicate": False, "stage": "raw",
                     **({"variant_of": variant_of} if variant_of else {})}
 
+    def record_feedback(self, record_id: str, task: str, correction: Mapping[str, Any], *,
+                        reviewer: str, reason: str, capture_authorized: bool) -> dict[str, Any]:
+        """Capture a local correction for review without changing the original approval."""
+        if capture_authorized is not True:
+            raise PermissionError("explicit authorized local feedback is required")
+        if task not in _TEACHER_TASKS:
+            raise ValueError("unsupported feedback task")
+        if (not isinstance(correction, Mapping) or not correction
+                or not isinstance(reviewer, str) or not reviewer.strip() or len(reviewer) > 160
+                or not isinstance(reason, str) or not reason.strip() or len(reason) > 2000):
+            raise ValueError("feedback needs a correction, reviewer and reason")
+        record = self.get_record(record_id, retrieval_authorized=True)
+        if record is None:
+            raise KeyError(record_id)
+        if task not in record["task_types"]:
+            raise ValueError("feedback task does not belong to the captured record")
+        sample = dict(record["sample"])
+        sample["task_types"] = [task]
+        sample["feedback"] = {
+            "source_record_id": record_id, "task": task, "reviewer": reviewer.strip(),
+            "reason": reason.strip(), "correction": dict(correction),
+        }
+        from .training_capture import capture_payload_is_safe
+
+        if not capture_payload_is_safe(sample):
+            raise ValueError("feedback fails local capture safety checks")
+        return self.record(sample, capture_authorized=True)
+
     def transition(self, record_id: str, stage: str, details: Mapping[str, Any] | None = None) -> None:
         if stage not in _STAGE_EDGES:
             raise ValueError("unsupported dataset stage")
