@@ -14,6 +14,19 @@ Before writing lexical search results, the Hub checks the source again, includin
 
 While background work is suspended, a late watcher event confined to ignored directories such as `.serena` and `.local-ai-hub` does not request another scan. Moves into tracked paths and lost notifications still require reconciliation. Reattaching a watcher after an unobserved interval also triggers a check.
 
+### Optional Serena indexing
+
+Recovery checks the current code intelligence and Serena settings before
+probing the backend. Disabling `code_intelligence.preprocess_serena` keeps
+completed projects out of the optional retry queue. Direct agent access
+has a separate setting. For a new index run, the Hub checks background
+capacity before reading the revision and again before marking the index
+as running. If foreground work intervenes, `external_index_background_deferred`
+keeps the checkpoint for a retry after 60 seconds. A matching ready revision
+can advance to modules without launching Serena again. Only an explicit
+successful completion can mark that revision ready. A skipped or incomplete
+response leaves the built-in indexes available without counting a Serena success.
+
 ## Compare project registrations with retained RAG data
 
 Run `python -m tools.audit_preprocess_inventory --reconcile-pages` with one UTF-8

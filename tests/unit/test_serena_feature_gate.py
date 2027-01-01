@@ -11,6 +11,7 @@ import local_ai_hub
 from local_ai_hub import external_tools
 from local_ai_hub.features import FeatureSet
 from local_ai_hub.generator import generate_mcp_configs
+from local_ai_hub.preprocess import _RetryablePreprocessingError
 from local_ai_hub.preprocess_phases import PreprocessPhaseMixin
 
 
@@ -88,10 +89,18 @@ def test_serena_effective_feature_gates_runtime_preprocessing_and_direct_mcp(
             _scheduler_background_allowed=limited_scheduler,
             _external_revision=unexpected, _connect=unexpected,
         )
-        result = PreprocessPhaseMixin._step_external_index(
-            fake_preprocessor, {"root": "synthetic-project"}, "serena", "lexical",
-        )
-        assert result is not expected_runtime
+        def step():
+            return PreprocessPhaseMixin._step_external_index(
+                fake_preprocessor, {"root": "synthetic-project"}, "serena", "lexical",
+            )
+
+        if expected_runtime:
+            with pytest.raises(_RetryablePreprocessingError) as deferred:
+                step()
+            assert deferred.value.error_code == "external_index_background_deferred"
+            assert deferred.value.retry_after_seconds == 60.0
+        else:
+            assert step() is True
         assert scheduler_calls == (["scheduler"] if expected_runtime else [])
         assert progressed == ([] if expected_runtime else [("synthetic-project", {"phase": "lexical"})])
 

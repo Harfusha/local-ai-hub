@@ -3,17 +3,31 @@ from __future__ import annotations
 import sqlite3
 from typing import Any, Sequence
 
+from .features import feature_allowed
 from .preprocess_state import PreprocessState
 from .business_search_revision import delete_removed_business_paths
 from .preprocess_card_store import DETERMINISTIC_FILE_CARD_MODELS
+
+
+def _external_index_enabled(config: dict[str, Any], tools: Any, backend: str) -> bool:
+    """Apply the same optional-index policy at recovery and dispatch."""
+    if tools is None or not feature_allowed(config, "code_intelligence"):
+        return False
+    settings = config.get("code_intelligence", {})
+    return (isinstance(settings, dict)
+            and all(settings.get(key, True) is True
+                    for key in ("enabled", f"{backend}_enabled", f"preprocess_{backend}"))
+            and getattr(tools, "enabled", True) is not False
+            and getattr(tools, f"{backend}_enabled", True) is not False)
 
 
 class PreprocessIndexesMixin(PreprocessState):
     def _requeue_available_external_indexes(self) -> None:
         """Wake completed projects whose cached optional index can now run."""
         from . import preprocess as services_module
-        checker = getattr(self.external_tools, "backend_available", None)
-        if not callable(checker):
+        tools = self.external_tools
+        checker = getattr(tools, "backend_available", None)
+        if not callable(checker) or not _external_index_enabled(getattr(self, "config", {}), tools, "serena"):
             return
         try:
             # Only Serena has a runnable optional phase. Never treat a cached
@@ -29,6 +43,9 @@ class PreprocessIndexesMixin(PreprocessState):
             if not checker("serena"):
                 return
             with self._db_lock, services_module.closing(self._connect()) as con:
+                if self.external_tools is not tools or not _external_index_enabled(
+                        getattr(self, "config", {}), tools, "serena"):
+                    return
                 con.execute(
                     f"""UPDATE projects SET phase='serena_optional',status='waiting',retry_after=0,
                         next_check_at=0,updated_at=? WHERE {eligible}""",

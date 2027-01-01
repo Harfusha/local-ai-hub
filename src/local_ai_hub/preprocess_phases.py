@@ -5,6 +5,7 @@ import sqlite3
 import stat
 from typing import Any
 
+from .preprocess_indexes import _external_index_enabled
 from .preprocess_state import PreprocessState
 from .business_search_revision import delete_superseded_business_pages
 
@@ -728,19 +729,21 @@ class PreprocessPhaseMixin(PreprocessState):
     def _step_external_index(self, row: dict[str, Any], backend: str, next_phase: str) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
-        intelligence_cfg = self.config.get("code_intelligence", {})
-        enabled = bool(intelligence_cfg.get(f"preprocess_{backend}", True)) and bool(intelligence_cfg.get(f"{backend}_enabled", True))
-        if self.external_tools is None or getattr(self.external_tools, "enabled", True) is False or not enabled:
+        tools = self.external_tools
+        if tools is None or not _external_index_enabled(self.config, tools, backend):
             self._set_project(root, phase=next_phase)
             return True
-        # External language-server/graph indexing can be CPU/RAM intensive. Never
-        # start it while foreground inference is active; this is a background phase.
-        if not self._scheduler_background_allowed() or self.scheduler.foreground_busy():
-            raise services_module._RetryablePreprocessingError(
-                "Optional external index is waiting for background admission",
-                retry_after_seconds=60.0,
-                error_code="external_index_background_deferred",
-            )
+
+        def require_admission() -> None:
+            if (self.external_tools is not tools or not self._scheduler_background_allowed()
+                    or self.scheduler.foreground_busy()):
+                raise services_module._RetryablePreprocessingError(
+                    "Optional external index is waiting for background admission",
+                    retry_after_seconds=60.0,
+                    error_code="external_index_background_deferred",
+                )
+
+        require_admission()
         revision = self._external_revision(root)
         force_refresh = bool(row.get("force_refresh"))
         retry_count = 0
@@ -778,6 +781,12 @@ class PreprocessPhaseMixin(PreprocessState):
         if not services_module.Path(root).is_dir():
             result = {"success": False, "skipped": True, "error": "project root is missing"}
         else:
+            # Revision hashing and state reads can outlast the initial grant.
+            # Cached results above never start an external process.
+            if not _external_index_enabled(self.config, self.external_tools, backend):
+                self._set_project(root, phase=next_phase)
+                return True
+            require_admission()
             # Publish the active state before the potentially long subprocess so
             # desktop clients cannot display a stale prior failure as RUNNING.
             with self._db_lock, services_module.closing(self._connect()) as con:
@@ -787,15 +796,18 @@ class PreprocessPhaseMixin(PreprocessState):
                 )
                 con.commit()
             try:
-                result = self.external_tools.index(backend, root)
+                result = tools.index(backend, root)
             except Exception as exc:
                 # Optional external indexes must degrade to built-in preprocessing when
                 # their client crashes, just like an explicit unsuccessful response.
                 result = {"success": False, "error": f"{type(exc).__name__}: {exc}"}
         if not isinstance(result, dict):
             result = {"success": False, "error": f"invalid {backend} index response"}
-        success = bool(result.get("success"))
-        unavailable = bool(result.get("skipped"))
+        success = (result.get("success") is True and result.get("backend", backend) == backend
+                   and all(result.get(key, False) is False for key in (
+                       "skipped", "partial", "outcome_unknown", "in_progress", "cancelled",
+                       "timed_out", "unavailable")))
+        unavailable = result.get("skipped") is True
         error = "" if success else str(result.get("error") or result.get("reason") or "index failed")[:1000]
         if not success and not unavailable and self._external_error_is_revision_scoped(error):
             unavailable = True
