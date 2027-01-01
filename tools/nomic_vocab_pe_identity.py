@@ -97,9 +97,9 @@ def inspect_pe(data: bytes, *, allowed_imports, required_exports=()):
                 return raw + delta
         raise ValueError("unmapped RVA")
 
-    def string(rva):
+    def string(rva, limit=256):
         out = bytearray()
-        for i in range(256):
+        for i in range(limit):
             c = data[locate(rva + i, 1)]
             if c == 0:
                 need(out, "empty PE string")
@@ -149,7 +149,8 @@ def inspect_pe(data: bytes, *, allowed_imports, required_exports=()):
         ot = locate(ordinal_table, names * 2)
         seen = set()
         for i in range(names):
-            name = string(u32(nt + 4 * i))
+            # MSVC-mangled exports can exceed the DLL-name bound.
+            name = string(u32(nt + 4 * i), 4096)
             ordinal = u16(ot + 2 * i)
             need(ordinal < funcs and name not in seen, "invalid named export")
             seen.add(name)

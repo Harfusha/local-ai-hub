@@ -88,6 +88,16 @@ def test_rejects_truncated_and_missing_exports():
         check(b)
 
 
+def test_long_msvc_export_names_do_not_hide_required_exports():
+    b = image()
+    long_name = b"?" + b"x" * 400 + b"\0"
+    b[0x900:0x900 + len(long_name)] = long_name
+    struct.pack_into("<I", b, 0x440, 0x1000 + 0x900 - 512)
+    required = {sorted(CARRIER_EXPORTS)[1]}
+    result = inspect_pe(bytes(b), allowed_imports=("kernel32.dll",), required_exports=required)
+    assert set(result["verified_exports"]) == required
+
+
 def test_rejects_unterminated_import_directory():
     b = image()
     struct.pack_into("<II", b, 0x98 + 120, 0x1400, 20)
