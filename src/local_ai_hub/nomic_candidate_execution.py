@@ -553,6 +553,10 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
         auxiliary_preflight(config, kind="embedding", model=logical, purpose=purpose)
         if measured:
             auxiliary_preflight(config, kind="embedding", model=logical, purpose="document")
+            try:
+                measurement_workload.preflight_runtime(config)
+            except (OSError, RuntimeError, TypeError, ValueError, AttributeError, KeyError, OverflowError):
+                return _rejection("nomic_candidate_runtime_preflight_failed")
         gate = embedder._embedding_gpu_gate
         # Same existing GPU gate order as ordinary local execution. Never
         # acquire encoder first and wait for the GPU gate behind another load.

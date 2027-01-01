@@ -1147,7 +1147,11 @@ class MeasuredWorkloadTests(unittest.TestCase):
               patch.object(w, "_RUNTIME_BYTES", 27),
               patch.object(w, "_resource", resource),
               patch.object(w, "_runtime_ready", runtime_check),
-              patch.object(w, "_ordinary_roster", lambda *a: None),
+              patch.object(w, "_configured_cuda_bin", return_value=PureWindowsPath(
+                  r"C:\other\bin" if mode == "projected_wrong_root" else r"C:\virtual\bin")),
+              patch.object(w, "_ordinary_roster", side_effect=(
+                  adapter.MeasurementHold("candidate_runtime_roster_drift") if mode == "projected_extra_files"
+                  else OSError("private path") if mode == "projected_missing_bin" else None)),
               patch.object(w, "_observe_loaded", lambda *a: sorted(w._REQUIRED_MODULES)),
               patch.object(w, "_log_anchor", lambda *a: ("virtual log", None, 0, 0)),
               patch.object(w, "_observe_startup_placement", placement),
@@ -1218,6 +1222,39 @@ class MeasuredWorkloadTests(unittest.TestCase):
                     self.assertEqual(owner.events, [])
                 else:
                     self.assertEqual(owner.events[-1], "parent_release")
+
+    @unittest.skipUnless(os.name == "nt", "Windows CUDA measurement")
+    def test_cuda_preflight_matches_managed_bin_and_refuses_other_files(self):
+        import tempfile
+        from local_ai_hub import nomic_candidate_workload as w
+        from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+
+        with tempfile.TemporaryDirectory() as state:
+            cfg = {**config(), "server": {"state_dir": state}}
+            root = LlamaCppManagedRuntime(cfg).runtime_dir / "bin"
+            self.assertEqual(w._configured_cuda_bin(cfg), root)
+            root.mkdir(parents=True)
+            _, _, names = self.virtual_manifest()
+            workload = object.__new__(w.NomicHeldOutMeasurementWorkload)
+            workload.root = str(root)
+            workload.runtime_manifest = {name.casefold(): {"name": name, "bytes": 1} for name in names}
+            for name in names:
+                (root / name).write_bytes(b"x")
+            workload.preflight_runtime(cfg)
+            (root / "unlisted.dll").write_bytes(b"x")
+            with self.assertRaisesRegex(w.MeasurementHold, "candidate_runtime_roster_drift"):
+                workload.preflight_runtime(cfg)
+
+    def test_measured_runtime_drift_never_claims_gpu(self):
+        for mode in ("projected_wrong_root", "projected_extra_files", "projected_missing_bin"):
+            with self.subTest(mode=mode):
+                result, owner, usage = self.measured_case(mode)
+                self.assertEqual(result.get("error_code"), "nomic_candidate_runtime_preflight_failed")
+                self.assertTrue(result["operation_not_started"])
+                self.assertTrue(result["request_not_sent"])
+                self.assertNotIn("private path", str(result))
+                self.assertEqual(owner.events, [])
+                self.assertEqual(usage["physical_calls"], 0)
 
     def test_exact_runtime_manifest_and_loaded_path_rejections(self):
         from pathlib import PureWindowsPath

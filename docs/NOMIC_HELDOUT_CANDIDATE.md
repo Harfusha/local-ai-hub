@@ -39,6 +39,12 @@ The BGE owner must be `Harfusha/local-ai-hub-bge-small-en-v1-5-code`,
 unloaded with no snapshot pin or in-flight work. CUDA measurement requires
 backend `auto` or `sentence-transformers` and device `auto`, `cuda` or
 `cuda:0`. It uses the owner's existing locks and exclusive GPU reservation.
+Both synthetic and held-out CUDA measurements check the configured server
+directory against the pinned manifest before requesting GPU capacity.
+A different root, extra files or changed sizes stop the request with
+`nomic_candidate_runtime_preflight_failed`. The owner still verifies the
+complete file digest before startup and checks for drift during measurement.
+
 A CPU profile can use an idle OpenVINO NPU registration. CPU inference
 requires a scheduler lease and the installed CPU manifest. The service checks
 the declared runtime and CPU capabilities, and the runner checks the lease

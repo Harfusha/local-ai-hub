@@ -110,6 +110,15 @@ def _ordinary_roster(root: Path, manifest: dict[str, dict[str, Any]]) -> None:
               "candidate_runtime_file_drift")
 
 
+def _configured_cuda_bin(config: dict[str, Any]) -> Path:
+    from .llama_cpp_runtime import CUDA_VERSION
+
+    # Mirror the dedicated owner's unmodified engine_dir, not its private PID/log directory.
+    _need(os.name == "nt", "candidate_runtime_root_mismatch")
+    state = config.get("server", {}).get("state_dir", "~/.local-ai-hub/state")
+    return Path(str(state)).expanduser().resolve() / "runtime" / f"llama.cpp-{CUDA_VERSION}-cuda" / "bin"
+
+
 def _runtime_ready(root: Path, expected_root: str, manifest: dict[str, dict[str, Any]],
                    expected_digest: str, check: Any):
     from .model_file_identity import snapshot_digest_info_for_load
@@ -340,6 +349,12 @@ class NomicMeasuredWorkload:
         self.fragment = self.durable = None
         self.host_fingerprint = None
         self.log_anchor = self.placement = None
+
+    def preflight_runtime(self, config: dict[str, Any]) -> None:
+        """Reject obvious drift before waiting for or claiming GPU capacity."""
+        root = _configured_cuda_bin(config)
+        _need(ntpath.normcase(str(root)) == ntpath.normcase(self.root), "candidate_runtime_root_mismatch")
+        _ordinary_roster(root, self.runtime_manifest)
 
     def _manifest_current(self) -> None:
         _need(canonical_digest({"schema": "nomic_synthetic_measurement_workload.v1",
