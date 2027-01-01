@@ -108,6 +108,10 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
             from tools.desktop_dispatch_teacher_queue import dispatch_teacher_queue
 
             return dispatch_teacher_queue(control, args)
+        if action == "prepare_qualified_stock_recipe":
+            from tools.desktop_dispatch_recipe_staging import dispatch_recipe_staging
+
+            return dispatch_recipe_staging(control, {key: value for key, value in args.items() if key != "action"})
         if action in ("evaluate_cpu_preprocessing_recipes", "smoke_staged_cpu_preprocessing",
                       "preview_qualified_cpu_preprocessing_settings", "apply_qualified_cpu_preprocessing_settings",
                       "rollback_qualified_cpu_preprocessing_settings"):

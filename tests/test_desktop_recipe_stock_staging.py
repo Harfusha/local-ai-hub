@@ -67,6 +67,21 @@ def test_staging_rejects_embedded_authorization_and_unknown_role(tmp_path):
             staging.prepare_request(request_file(tmp_path, **changes), root=tmp_path)
 
 
+def test_desktop_model_manage_routes_stock_preparation(monkeypatch):
+    from tools import desktop_dispatch_models as models
+    from tools import desktop_dispatch_recipe_staging as staging
+
+    calls = []
+    monkeypatch.setattr(staging, "dispatch_recipe_staging",
+                        lambda control, args: calls.append((control, args)) or {"success": True})
+    args = {"action": "prepare_qualified_stock_recipe", "confirmed": True,
+            "downloads_confirmed": False, "smoke_confirmed": True, "memory_limit_mib": 1024}
+    assert models.dispatch_models(None, "control", "model_manage", args)["success"]
+    assert calls == [("control", {key: value for key, value in args.items() if key != "action"})]
+    with pytest.raises(ValueError, match="confirmation"):
+        models.dispatch_models(None, "control", "model_manage", {**args, "confirmed": False})
+
+
 def test_staging_dispatch_never_retries_uncertain_request(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(staging, "prepare_request", lambda *a, **k: {"run_id": "a" * 32})

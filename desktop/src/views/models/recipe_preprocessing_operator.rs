@@ -139,6 +139,68 @@ pub(super) fn controls(
         },
     );
     ctx.data_mut(|data| data.insert_temp(id, inputs));
+    stock_controls(ui, ctx, locale, id.with("stock_preparation")).or(request)
+}
+
+#[derive(Clone, Default)]
+struct StockInputs {
+    path: String,
+    sha256: String,
+    memory: String,
+    vram: String,
+    revision: String,
+    confirmed: bool,
+    smoke: bool,
+    downloads: bool,
+    settings: bool,
+}
+
+fn stock_controls(ui: &mut egui::Ui, ctx: &egui::Context, locale: Locale, id: egui::Id) -> Option<Value> {
+    let mut inputs = ctx.data(|data| data.get_temp::<StockInputs>(id)).unwrap_or_default();
+    let mut request = None;
+    ui.collapsing(label(locale, "Prepare qualified stock recipe", "Připravit kvalifikovaný stock recept"), |ui| {
+        ui.small(label(locale, "Uses reviewed request. Native smoke needs a separate consent and resource budget.",
+            "Použije zkontrolovaný požadavek. Nativní smoke vyžaduje samostatný souhlas a limit zdrojů."));
+        let mut changed = false;
+        for (caption, value) in [
+            (label(locale, "Request file under C:/AI/benchmarks", "Požadavek v C:/AI/benchmarks"), &mut inputs.path),
+            (label(locale, "Request SHA-256", "SHA-256 požadavku"), &mut inputs.sha256),
+            (label(locale, "RAM limit MiB", "Limit RAM MiB"), &mut inputs.memory),
+            (label(locale, "VRAM limit MiB (CUDA only)", "Limit VRAM MiB (jen CUDA)"), &mut inputs.vram),
+            (label(locale, "Config revision (preprocessing settings only)", "Revize konfigurace (jen preprocessing)"), &mut inputs.revision),
+        ] {
+            ui.label(caption);
+            changed |= ui.text_edit_singleline(value).changed();
+        }
+        changed |= ui.checkbox(&mut inputs.downloads, label(locale, "Allow missing artifact downloads", "Povolit stažení chybějících artefaktů")).changed();
+        changed |= ui.checkbox(&mut inputs.settings, label(locale, "Write pending preprocessing settings", "Zapsat čekající preprocessing nastavení")).changed();
+        if changed {
+            inputs.confirmed = false;
+            inputs.smoke = false;
+        }
+        ui.checkbox(&mut inputs.smoke, label(locale, "I authorize bounded native smoke", "Schvaluji omezený nativní smoke"));
+        ui.checkbox(&mut inputs.confirmed, label(locale, "I confirm this exact staging request and selected writes", "Potvrzuji tento přesný požadavek a zvolené zápisy"));
+        let memory = inputs.memory.parse::<u32>().ok().filter(|n| (512..=32768).contains(n));
+        let vram = inputs.vram.parse::<u32>().ok().filter(|n| (512..=131072).contains(n));
+        let ready = inputs.confirmed && inputs.smoke && !inputs.path.trim().is_empty()
+            && valid_sha256(&inputs.sha256) && memory.is_some()
+            && (inputs.vram.is_empty() || vram.is_some())
+            && (!inputs.settings || valid_sha256(&inputs.revision));
+        if ui.add_enabled(ready, egui::Button::new(label(locale, "Stage and smoke", "Připravit a ověřit"))).clicked() {
+            let mut args = json!({"action": "prepare_qualified_stock_recipe", "confirmed": true,
+                "downloads_confirmed": inputs.downloads, "smoke_confirmed": true,
+                "memory_limit_mib": memory, "request_path": inputs.path, "request_sha256": inputs.sha256});
+            if let Some(value) = vram { args["vram_budget_mib"] = json!(value); }
+            if inputs.settings {
+                args["settings_confirmed"] = json!(true);
+                args["expected_config_revision"] = json!(inputs.revision);
+            }
+            inputs.confirmed = false;
+            inputs.smoke = false;
+            request = Some(super::request("model_manage", args));
+        }
+    });
+    ctx.data_mut(|data| data.insert_temp(id, inputs));
     request
 }
 
