@@ -53,6 +53,11 @@ def prepare_request(args: dict, *, root: Path) -> dict:
 
 def dispatch_recipe_preprocessing(control: Any, args: dict) -> dict:
     payload = prepare_request(args, root=Path("C:/AI/benchmarks"))
+    return send_recipe_request(control, payload)
+
+
+def send_recipe_request(control: Any, payload: dict) -> dict:
+    """Send one journaled desktop request; uncertain outcomes must not be retried."""
     client = control._client()
     connection = None
     sent = False

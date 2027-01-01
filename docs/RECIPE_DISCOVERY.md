@@ -229,6 +229,14 @@ choose canonical model storage. Browser-origin requests and unjournaled requests
 are rejected. Once staging starts, a disconnected client must inspect the request
 journal before retrying. This route returns pending-smoke evidence only.
 
+To submit through the desktop journal, put the request JSON under
+`C:/AI/benchmarks` and run
+`python tools/desktop_dispatch_recipe_staging.py --request <absolute-file> --sha256 <digest> --confirm`.
+The file contains `role`, `expected_plan_sha256`, `artifact_store_root`,
+`model_root`, and `runtime_root`, plus optional `artifact_paths` and
+`selection_policy`. Add `--authorize-downloads` only after reviewing the
+download. A transport failure after submission requires checking the journal.
+
 After inspecting `--plan-qualified-install ROLE --state-dir <absolute-state-dir>`,
 an operator can stage the exact signed plan with
 `python tools/recipe_discovery.py --stage-qualified-install request.json --state-dir <absolute-state-dir> --authorize-staging`.
