@@ -38,10 +38,12 @@ def manifest_preflight(database: Path, roles: tuple[str, ...]) -> dict:
         "no approved examples for task_type": "no_approved_examples",
         "at least three independent groups are required for train/dev/test": "too_few_groups",
         "too few independent groups for non-empty train/dev/test": "too_few_groups",
+        "labels unavailable at forward split cutoff": "labels_unavailable_at_cutoff",
+        "capture-time split has overlapping group boundaries": "overlapping_capture_groups",
     }
     for role in roles:
         try:
-            manifest = store.build_manifest(task_type=role)
+            manifest = store.build_manifest(task_type=role, split_policy="forward_available_v1")
         except ValueError as exc:
             results[role] = {"status": "not_buildable", "reason": reasons.get(str(exc), "validation_failed")}
             continue
@@ -51,7 +53,7 @@ def manifest_preflight(database: Path, roles: tuple[str, ...]) -> dict:
             selected = [row for row in examples if row["split"] == split]
             splits[split] = {"examples": len(selected), "declared_groups": len({row["group_id"] for row in selected})}
         results[role] = {"status": "buildable", "manifest_sha256": manifest["sha256"], "splits": splits}
-    return {"roles": results, "qualification": "not_assessed",
+    return {"roles": results, "split_policy": "forward_available_v1", "qualification": "not_assessed",
             "note": "Declared groups may be merged by leakage checks. Buildable does not establish label quality."}
 
 

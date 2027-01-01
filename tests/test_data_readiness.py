@@ -7,6 +7,26 @@ from tools.model_training.data_readiness import _ReadOnlyPipeline, manifest_pref
 from local_ai_hub.model_pipeline import ModelPipelineStore
 
 
+def test_manifest_preflight_rejects_retrospective_labels(tmp_path):
+    database = tmp_path / "pipeline.sqlite3"
+    store = ModelPipelineStore(database)
+    records = []
+    for index, value in enumerate(("astronomy", "ceramic glazing", "railway signals", "bread baking", "piano tuning")):
+        record = store.record({"task_types": ["decision"], "role": "fixture",
+            "input": {"request": value}, "allowed_options": ["a", "b"], "contract_version": "v1",
+            "group_id": f"group-{index}", "provenance": {"source": "synthetic-fixture"}},
+            capture_authorized=True)
+        records.append(record["record_id"])
+    for record_id in records:
+        store.transition(record_id, "normalized", {"normalizer": "fixture"})
+        store.transition(record_id, "candidate", {"task": "decision", "teacher_verified": True})
+        store.transition(record_id, "approved", {"reviewer": "fixture", "reason": "synthetic", "label": "a"})
+    assert store.build_manifest(task_type="decision")["examples"]
+    report = manifest_preflight(database, ("decision",))
+    assert report["split_policy"] == "forward_available_v1"
+    assert report["roles"]["decision"] == {"status": "not_buildable", "reason": "labels_unavailable_at_cutoff"}
+
+
 def test_manifest_preflight_uses_real_split_builder_without_writes(tmp_path):
     database = tmp_path / "pipeline.sqlite3"
     store = ModelPipelineStore(database)
@@ -18,7 +38,7 @@ def test_manifest_preflight_uses_real_split_builder_without_writes(tmp_path):
         store.transition(record["record_id"], "normalized", {"normalizer": "fixture"})
         store.transition(record["record_id"], "candidate", {"task": "decision", "teacher_verified": True})
         store.transition(record["record_id"], "approved", {"reviewer": "fixture", "reason": "synthetic", "label": "a"})
-    expected = store.build_manifest(task_type="decision")
+    expected = store.build_manifest(task_type="decision", split_policy="forward_available_v1")
     report = manifest_preflight(database, ("decision", "embedding"))
     assert report["roles"]["decision"]["manifest_sha256"] == expected["sha256"]
     assert report["roles"]["embedding"] == {"status": "not_buildable", "reason": "no_approved_examples"}
