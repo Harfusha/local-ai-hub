@@ -50,6 +50,19 @@ def _teacher_digest(value: Any) -> str | None:
     return digest if re.fullmatch(r"[0-9a-f]{64}", digest) else None
 
 
+def _unique_teacher_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value: dict[str, Any] = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("teacher response contains duplicate JSON keys")
+        value[key] = item
+    return value
+
+
+def _reject_teacher_json_constant(value: str) -> None:
+    raise ValueError(f"teacher response contains invalid JSON constant: {value}")
+
+
 class OllamaTeacherGenerator:
     """Use an already-configured local Ollama client and exact model identity."""
 
@@ -97,8 +110,12 @@ class OllamaTeacherGenerator:
         if not isinstance(content, str):
             return {"_invalid_response": "local teacher returned no text content"}
         try:
-            proposal = json.loads(content)
-        except json.JSONDecodeError:
+            proposal = json.loads(
+                content,
+                object_pairs_hook=_unique_teacher_json_object,
+                parse_constant=_reject_teacher_json_constant,
+            )
+        except ValueError:
             return {"_invalid_response": content}
         return proposal if isinstance(proposal, Mapping) else {"_invalid_response": content}
 

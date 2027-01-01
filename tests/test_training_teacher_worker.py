@@ -214,3 +214,21 @@ def test_ollama_adapter_uses_existing_chat_client_and_rejects_non_json_safely() 
     assert client.call[0] == "teacher-4b"
     assert client.call[1]["role"] == "teacher"
     assert client.call[1]["options"]["num_predict"] == 1024
+
+
+@pytest.mark.parametrize("content", [
+    '{"label":"first","label":"second"}',
+    '{"confidence":NaN}',
+    '{"confidence":Infinity}',
+])
+def test_local_teacher_rejects_ambiguous_or_nonstandard_json(content):
+    class Client:
+        model_digest = lambda self, model, **kwargs: "a" * 64
+
+        def chat(self, model, **kwargs):
+            return {"message": {"content": content}}
+
+    result = OllamaTeacherGenerator(Client(), "teacher-4b", "a" * 64)(
+        "preprocessing", {"input": {"source": "synthetic source"}},
+    )
+    assert result == {"_invalid_response": content}
