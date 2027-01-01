@@ -183,19 +183,23 @@ def _nvidia() -> list[dict[str, Any]]:
     if not smi:
         return []
     cp = _run([
-        smi, "--query-gpu=name,memory.total,memory.free,driver_version,compute_cap", "--format=csv,noheader,nounits"
+        smi, "--query-gpu=name,memory.total,memory.free,driver_version,compute_cap,uuid", "--format=csv,noheader,nounits"
     ])
     has_free_vram = True
     if not cp or cp.returncode != 0:
         cp = _run([
-            smi, "--query-gpu=name,memory.total,driver_version,compute_cap", "--format=csv,noheader,nounits"
+            smi, "--query-gpu=name,memory.total,driver_version,compute_cap,uuid", "--format=csv,noheader,nounits"
         ])
         has_free_vram = False
     if not cp or cp.returncode != 0:
         return []
+    from .cuda_device_properties import cuda_integrated_by_uuid
+
+    lines = [[x.strip() for x in line.split(",")] for line in cp.stdout.splitlines()]
+    identities = [parts[-1] for parts in lines if parts and parts[-1].startswith("GPU-")]
+    topology = cuda_integrated_by_uuid(identities)
     out: list[dict[str, Any]] = []
-    for line in cp.stdout.splitlines():
-        parts = [x.strip() for x in line.split(",")]
+    for parts in lines:
         if len(parts) < 2:
             continue
         try:
@@ -227,6 +231,11 @@ def _nvidia() -> list[dict[str, Any]]:
             "compute_cap": compute_cap,
             "has_fp4": has_fp4,
         }
+        # CUDA's integrated attribute is bound by UUID, never by enumeration
+        # order. A missing driver or mismatched UUID leaves topology unknown.
+        integrated = topology.get(parts[-1]) if parts else None
+        if type(integrated) is bool:
+            entry.update(integrated=integrated, shared_memory=integrated)
         out.append(entry)
     return out
 
