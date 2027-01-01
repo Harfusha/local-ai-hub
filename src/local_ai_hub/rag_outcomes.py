@@ -37,8 +37,13 @@ def shadow_refusal_not_sent(result: dict[str, Any]) -> bool:
 def shadow_outcome_unconfirmed(result: Any) -> bool:
     """Check owner completion before cancellation or HTTP projection drops evidence."""
     return (type(result) is not dict or type(result.get("success")) is not bool
+            or type(result.get("staging_retained", False)) is not bool
+            or (result.get("staging_retained") is True and result.get("stale_candidate_retained") is True)
+            or (result["success"] and any(result.get(key, False) is not False for key in (
+                "operation_not_started", "request_not_sent", "cancelled", "timed_out",
+                "partial", "degraded", "fallback", "stale_candidate_retained", "staging_retained")))
             or any(result.get(key, False) is not False for key in
-                   ("outcome_unknown", "cleanup_unconfirmed", "in_progress"))
+                   ("outcome_unknown", "cleanup_unconfirmed", "source_cleanup_unconfirmed", "in_progress"))
             or result.get("terminal", True) is not True
             or result.get("cleanup_confirmed", True) is not True)
 
@@ -61,16 +66,14 @@ def cancelled_after_dispatch(result: dict[str, Any] | None = None) -> dict[str, 
     return {"success": False, "error_code": "nomic_shadow_cancelled", "cancelled": True,
             "candidate_only": True, "production_authorized": False, "qualified": False,
             "activation_allowed": False, "terminal": True, "retryable": False,
+            **({"staging_retained": True} if result and result.get("success") is False
+               and result.get("staging_retained") is True else {}),
             **retained_candidate_reference(result)}
 
 
 def released_shadow_result(result: dict[str, Any], *, stopped: bool) -> dict[str, Any]:
     """A released parent lease cannot establish the callback's outcome."""
-    contradictory = result.get("success") is True and any(
-        result.get(key, False) is not False for key in (
-            "operation_not_started", "request_not_sent", "cancelled", "timed_out",
-            "partial", "degraded", "fallback", "stale_candidate_retained"))
-    if contradictory or shadow_outcome_unconfirmed(result):
+    if shadow_outcome_unconfirmed(result):
         return {"success": False, "error_code": "nomic_shadow_cleanup_unconfirmed",
                 "candidate_only": True, "production_authorized": False, "activation_allowed": False,
                 "outcome_unknown": True, "cleanup_unconfirmed": True, "terminal": False, "retryable": False}
@@ -81,6 +84,10 @@ def released_shadow_result(result: dict[str, Any], *, stopped: bool) -> dict[str
         result.pop("embeddings", None)
         result.pop("operation_not_started", None)
         result.pop("request_not_sent", None)
+        if result.get("staging_retained") is True:
+            # An unbound staging file is not a verified stale candidate.
+            result.pop("index_path", None)
+            result.pop("artifact_binding", None)
     result["cleanup_confirmed"] = True
     return result
 

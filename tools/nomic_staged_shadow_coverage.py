@@ -22,6 +22,7 @@ from local_ai_hub.nomic_shadow_finalizer import (
     _source_identity, _terminal_matches_owner, candidate_build_fingerprint,
 )
 from local_ai_hub.nomic_shadow_producer import _IDENTITY_META_KEY, _route
+from local_ai_hub.rag_outcomes import shadow_outcome_unconfirmed
 from local_ai_hub.rag_storage import _require_nomic_index_leaves_ordinary, rag_index_fingerprint
 from tools.nomic_shadow_coverage import _meta, _verify_connections
 
@@ -160,7 +161,7 @@ def verify_staged_nomic_shadow_coverage(
     Roots must be the full registered workspace roster in original build order.
     Snapshot keys are standalone (workspace, path), with original raw payloads.
     """
-    if (type(staged_result) is not dict or staged_result.get("success") is not True
+    if (shadow_outcome_unconfirmed(staged_result) or staged_result.get("success") is not True
             or staged_result.get("owner_receipt_verified") is not True
             or staged_result.get("standalone_inventory_verified") is not True
             or type(staged_result.get("standalone_receipt_count")) is not int
@@ -187,8 +188,11 @@ def verify_staged_nomic_shadow_coverage(
     path_value = staged_result.get("index_path")
     if type(path_value) is not str:
         raise ValueError("Nomic staged path invalid")
+    artifact_sha = binding.get("artifact_sha256")
+    if type(artifact_sha) is not str or re.fullmatch(r"[a-f0-9]{64}", artifact_sha) is None:
+        raise ValueError("Nomic staged artifact digest differs")
     return _verify_closed_stage(
-        build_config, stage=Path(path_value), device=device, artifact_sha=binding.get("artifact_sha256"),
+        build_config, stage=Path(path_value), device=device, artifact_sha=artifact_sha,
         workspace_roots=workspace_roots, source_snapshot=source_snapshot, staged_result=staged_result,
     )
 

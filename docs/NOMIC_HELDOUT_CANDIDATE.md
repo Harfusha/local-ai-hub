@@ -356,8 +356,12 @@ chunk outside the declared file range rejects the stage. These checks do
 not replace the independent coverage scan after the owner has closed.
 
 A successful response is an allowlisted metadata summary with status
-`candidate_index_prepared_unqualified`. It may include standalone
-`source_count` and candidate/owner receipt digests. It omits database paths,
+`candidate_index_prepared_unqualified`. It requires an integer standalone
+`source_count` (including verified zero) and candidate, owner and artifact
+digests. On failure, `staging_retained: true` signals an unbound staging file
+or unresolved journal requiring review. This flag survives late cancellation
+and grants no artifact reference. A successful result with this flag or
+unconfirmed source cleanup is rejected. The response omits database paths,
 source text, raw receipts, vectors and other owner internals. The action always
 returns candidate-only state: `qualified: false`, `production_authorized:
 false` and `activation_allowed: false`. It does not claim full coverage or

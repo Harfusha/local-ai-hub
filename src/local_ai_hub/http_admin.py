@@ -1100,6 +1100,8 @@ class HTTPAdminMixin:
                             "request_dispatched": True}
                 if result.get("cancelled") is True:
                     response["cancelled"] = True
+                if result.get("staging_retained") is True:
+                    response["staging_retained"] = True
                 binding = result.get("artifact_binding")
                 if (result.get("stale_candidate_retained") is True and type(binding) is dict
                         and type(binding.get("artifact_sha256")) is str
@@ -1114,9 +1116,7 @@ class HTTPAdminMixin:
             binding = result.get("artifact_binding")
             if (type(identity) is not dict or identity.get("device") != payload["device"]
                     or type(binding) is not dict
-                    or any(result.get(key, False) is not False for key in (
-                        "partial", "degraded", "fallback", "cancelled", "timed_out",
-                        "stale_candidate_retained"))):
+                    or type(result.get("source_count")) is not int or result["source_count"] < 0):
                 return held("nomic_shadow_result_unconfirmed", 503, unknown=True)
             receipts = {"candidate_identity_sha256": identity.get("identity_sha256"),
                         "owner_receipt_sha256": binding.get("terminal_receipt_sha256"),
@@ -1128,11 +1128,8 @@ class HTTPAdminMixin:
                 "success": True, "status": "candidate_index_prepared_unqualified",
                 "candidate_only": True, "production_authorized": False,
                 "qualified": False, "activation_allowed": False, "terminal": True, "retryable": False,
-                **receipts,
+                "source_count": result["source_count"], **receipts,
             }
-            source_count = result.get("source_count")
-            if type(source_count) is int and source_count >= 0:
-                safe["source_count"] = source_count
             return safe
 
         try:
