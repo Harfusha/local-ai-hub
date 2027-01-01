@@ -281,6 +281,7 @@ class ModelPipelineStore:
         if not isinstance(record_id, str) or _RECORD_ID.fullmatch(record_id) is None:
             raise ValueError("record_id must be an exact pipeline record identifier")
         with self._connect() as db:
+            db.execute("BEGIN")
             row = db.execute("SELECT * FROM examples WHERE record_id=?", (record_id,)).fetchone()
             if row is None:
                 return None
@@ -298,7 +299,7 @@ class ModelPipelineStore:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "events": [
-                {"stage": item["stage"], **json.loads(item["event_json"]), "created_at": item["created_at"]}
+                {**json.loads(item["event_json"]), "stage": item["stage"], "created_at": item["created_at"]}
                 for item in events
             ],
         }
@@ -610,8 +611,22 @@ class ModelPipelineStore:
                for value in (dev_fraction, test_fraction)) or dev_fraction + test_fraction >= 0.5:
             raise ValueError("dev_fraction and test_fraction must be positive and sum below 0.5")
         with self._connect() as db:
+            # SELECT alone does not start a SQLite transaction. Pin the rows and
+            # their evidence to one snapshot while concurrent writers continue.
+            db.execute("BEGIN")
             rows = db.execute("SELECT * FROM examples WHERE stage='approved' ORDER BY record_id").fetchall()
-        selected = [row for row in rows if task_type in json.loads(row["task_types"])]
+            selected = [row for row in rows if task_type in json.loads(row["task_types"])]
+            selected_ids = {row["record_id"] for row in selected}
+            events_by_record: dict[str, list[dict[str, Any]]] = {}
+            for item in db.execute(
+                "SELECT e.record_id, e.stage, e.event_json, e.created_at FROM example_events e "
+                "JOIN examples x ON x.record_id=e.record_id WHERE x.stage='approved' ORDER BY e.seq"
+            ):
+                if item["record_id"] in selected_ids:
+                    events_by_record.setdefault(item["record_id"], []).append({
+                        **json.loads(item["event_json"]),
+                        "stage": item["stage"], "created_at": item["created_at"],
+                    })
         if not selected:
             raise ValueError("no approved examples for task_type")
         group_ids = sorted({row["group_id"] for row in selected},
@@ -698,14 +713,6 @@ class ModelPipelineStore:
         split_by_group.update({group: "dev" for group in independent_groups[test_count:test_count + dev_count]})
         split_by_group.update({group: "train" for group in independent_groups[test_count + dev_count:]})
         examples = []
-        with self._connect() as db:
-            event_rows = db.execute("SELECT record_id, stage, event_json, created_at FROM example_events ORDER BY seq").fetchall()
-        events_by_record: dict[str, list[dict[str, Any]]] = {}
-        for item in event_rows:
-            events_by_record.setdefault(item["record_id"], []).append({
-                "stage": item["stage"], "created_at": item["created_at"],
-                **json.loads(item["event_json"]),
-            })
         for row in selected:
             sample = json.loads(row["sample_json"])
             group = row["group_id"]

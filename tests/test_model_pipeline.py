@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import sqlite3
@@ -20,6 +21,55 @@ def _sample(index: int, *, task: str = "routing") -> dict:
         "provenance": {"source": "authorized-local", "source_id": f"event-{index}"},
         "quality": {"status": "unreviewed"},
     }
+
+
+@pytest.mark.parametrize("operation", ["manifest", "record"])
+def test_reads_keep_evidence_in_one_snapshot(tmp_path, monkeypatch, operation):
+    path = tmp_path / "pipeline.sqlite"
+    store = ModelPipelineStore(path)
+    ids = []
+    for index in range(3):
+        row = store.record(_sample(index), capture_authorized=True)
+        ids.append(row["record_id"])
+        store.transition(ids[-1], "normalized", {"normalizer": "fixture"})
+        store.transition(ids[-1], "candidate", {"stage": "approved", "created_at": -1})
+        store.transition(ids[-1], "approved", {
+            "reviewer": "fixture", "reason": "synthetic", "label": "fast",
+        })
+    candidate = store.get_record(ids[0], retrieval_authorized=True)["events"][2]
+    assert candidate["stage"] == "candidate" and candidate["created_at"] > 0
+
+    original_connect = store._connect
+    deleted = []
+    errors = []
+
+    @contextmanager
+    def connect():
+        with original_connect() as db:
+            db.set_trace_callback(trace)
+            yield db
+
+    def trace(sql):
+        if deleted or not ("JOIN examples x" in sql or
+                           "SELECT stage, event_json, created_at FROM example_events" in sql):
+            return
+        try:
+            with closing(sqlite3.connect(path)) as writer, writer:
+                writer.execute("DELETE FROM example_events WHERE record_id=?", (ids[0],))
+                writer.execute("DELETE FROM examples WHERE record_id=?", (ids[0],))
+            deleted.append(True)
+        except sqlite3.Error as exc:
+            errors.append(str(exc))
+
+    monkeypatch.setattr(store, "_connect", connect)
+    if operation == "manifest":
+        result = store.build_manifest(task_type="routing")
+        events = next(row["events"] for row in result["examples"] if row["record_id"] == ids[0])
+    else:
+        events = store.get_record(ids[0], retrieval_authorized=True)["events"]
+    assert not errors and deleted == [True]
+    assert [event["stage"] for event in events] == ["raw", "normalized", "candidate", "approved"]
+    assert store.get_record(ids[0], retrieval_authorized=True) is None
 
 
 def test_capture_requires_authorization_and_deduplicates_across_roles(tmp_path):
