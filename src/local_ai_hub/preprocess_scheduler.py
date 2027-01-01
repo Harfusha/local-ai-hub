@@ -325,8 +325,10 @@ class PreprocessSchedulerMixin(PreprocessState):
                            retry_after=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE retry_after END
                        WHERE paused=0
                          AND inventory_request_generation>inventory_completed_generation
+                         AND (status<>'waiting' OR retry_after<=?)
                          AND NOT (status='waiting' AND phase='inventory'
                                   AND instr(coalesce(last_error,''),'inventory_incomplete:')=1)""",
+                    (now,),
                 )
                 for root, count in pending_inventory_requests.items():
                     cursor = con.execute(
@@ -983,7 +985,12 @@ class PreprocessSchedulerMixin(PreprocessState):
             }
             if saved_stats is not None:
                 updates["stats_json"] = services_module.json_dumps(saved_stats)
-            self._set_project(root, _expected_registration=registration, **updates)
+            snapshot = getattr(exc, "denied_rag_snapshot", None)
+            if snapshot is not None:
+                self._set_project(root, _expected_registration=registration, _expected_snapshot=snapshot,
+                                  _recheck_denied_rag=True, **updates)
+            else:
+                self._set_project(root, _expected_registration=registration, **updates)
         except Exception as record_exc:
             services_module.logger.error("Could not record deferred preprocessing state (%s)", type(record_exc).__name__)
             self._wait_after_state_write_failure(record_exc, poll)

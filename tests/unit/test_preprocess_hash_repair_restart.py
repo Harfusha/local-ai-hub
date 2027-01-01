@@ -15,7 +15,15 @@ def test_refresh_during_final_checkpoint_survives_restart(tmp_path):
     _exercise_repair(tmp_path, interrupt_at="diagnostics")
 
 
-def _exercise_repair(tmp_path, *, interrupt_at):
+def test_gpu_denial_during_content_change_resumes_cpu_index_after_restart(tmp_path, monkeypatch):
+    from local_ai_hub.code_index import CodeIndex
+
+    config = {"server": {"state_dir": str(tmp_path / "state")}}
+    with closing(CodeIndex(config, RepositoryTools(config))) as index:
+        _exercise_repair(tmp_path, interrupt_at="denied", monkeypatch=monkeypatch, index=index)
+
+
+def _exercise_repair(tmp_path, *, interrupt_at, monkeypatch=None, index=None):
     root = tmp_path / "project"
     root.mkdir()
     source = root / "changed.py"
@@ -42,7 +50,7 @@ def _exercise_repair(tmp_path, *, interrupt_at):
             acquire_background_cpu=lambda *_args, **_kwargs: {"state": "accepted", "lease_id": "fixture"},
             release_background_cpu=lambda *_args: None,
         )
-        prep = ProjectPreprocessor(config, services, rag, scheduler, None, tools)
+        prep = ProjectPreprocessor(config, services, rag, scheduler, None, tools, index)
         prep.enabled = True
         return prep, rag
 
@@ -99,34 +107,66 @@ def _exercise_repair(tmp_path, *, interrupt_at):
         assert any("oldneedle" in item["text"] for item in lookup(rag, initial["workspace"], "oldneedle"))
         # Change the source twice, so the first RAG batch observes a real
         # inventory mismatch with a larger sibling still awaiting its turn.
-        source.write_bytes(b"def interim(): return 1\n")
+        source.write_bytes(b"def interim(): return previous_call()\n")
         sibling.write_bytes(b"def sibling(): return 'still pending after the first batch'\n")
         assert prep.request_project_inventory(root_text, content_recheck=True)
         ready = advance(prep, "rag")
-        source.write_bytes(b"def newneedle(): return 'newneedle'\n")
-        assert prep.request_project_inventory(root_text, content_recheck=True)
-        assert prep._run_project_step(ready) is True
-        with closing(prep._connect()) as con:
-            pending = con.execute(
-                "SELECT path,needs_hash FROM file_refs WHERE root=? "
-                "AND coalesce(rag_hash,'')<>content_hash ORDER BY path", (root_text,),
-            ).fetchall()
-            assert [tuple(row) for row in pending] == [("changed.py", 1), ("pending.py", 0)]
-        selected = prep._next_cpu_project(rebalance=False, cpu_index_only=True)
-        assert selected is not None
-        snapshot = dict(selected)
-        assert snapshot["root"] == root_text and snapshot["phase"] == "rag"
-        assert snapshot["inventory_request_generation"] > snapshot["inventory_completed_generation"]
-        assert prep._run_project_step(snapshot, cpu_index_only=True) is True
-        repaired = dict(prep._project_row(root_text))
-        assert repaired["phase"] == "hash"
-        assert repaired["inventory_request_generation"] == snapshot["inventory_request_generation"]
-        assert repaired["inventory_completed_generation"] == snapshot["inventory_completed_generation"]
+        if interrupt_at == "denied":
+            assert index.find_callers(root_text, "previous_call")["callers"]
+
+            def deny_during_edit(*args, **kwargs):
+                source.write_bytes(b"def newneedle(): return revised_call()\n")
+                assert prep.request_project_inventory(root_text, content_recheck=True)
+                return {"success": False, "error_code": "gpu_reserved", "retryable": True,
+                        "operation_not_started": True, "gpu_admission_reason": "gpu_capacity_lease_blocked"}
+
+            rag.index_paths_step = deny_during_edit
+            assert prep._run_project_step(ready) is None
+            snapshot = dict(prep._project_row(root_text))
+            assert snapshot["phase"] == "inventory" and snapshot["status"] == "waiting"
+            assert snapshot["inventory_content_recheck_generation"] > snapshot["inventory_completed_generation"]
+            assert snapshot["retry_after"] > snapshot["updated_at"]
+        else:
+            source.write_bytes(b"def newneedle(): return 'newneedle'\n")
+            assert prep.request_project_inventory(root_text, content_recheck=True)
+            assert prep._run_project_step(ready) is True
+            with closing(prep._connect()) as con:
+                pending = con.execute(
+                    "SELECT path,needs_hash FROM file_refs WHERE root=? "
+                    "AND coalesce(rag_hash,'')<>content_hash ORDER BY path", (root_text,),
+                ).fetchall()
+                assert [tuple(row) for row in pending] == [("changed.py", 1), ("pending.py", 0)]
+            selected = prep._next_cpu_project(rebalance=False, cpu_index_only=True)
+            assert selected is not None
+            snapshot = dict(selected)
+            assert snapshot["root"] == root_text and snapshot["phase"] == "rag"
+            assert snapshot["inventory_request_generation"] > snapshot["inventory_completed_generation"]
+            assert prep._run_project_step(snapshot, cpu_index_only=True) is True
+            repaired = dict(prep._project_row(root_text))
+            assert repaired["phase"] == "hash"
+            assert repaired["inventory_request_generation"] == snapshot["inventory_request_generation"]
+            assert repaired["inventory_completed_generation"] == snapshot["inventory_completed_generation"]
     finally:
         prep.close()
 
     prep, rag = open_preprocessor()
     try:
+        if interrupt_at == "denied":
+            assert prep._next_cpu_project(cpu_index_only=True) is None
+            with monkeypatch.context() as clock:
+                clock.setattr("local_ai_hub.preprocess.time.time", lambda: snapshot["retry_after"] + 1)
+                selected = prep._next_cpu_project(cpu_index_only=True)
+            assert selected is not None and selected["phase"] == "inventory"
+            assert prep._run_project_step(dict(selected), cpu_index_only=True) is True
+            for _ in range(20):
+                current = dict(prep._project_row(root_text))
+                if current["phase"] == "deterministic":
+                    break
+                assert current["phase"] in ("inventory", "hash", "code_index")
+                assert prep._run_project_step(current, cpu_index_only=True) is True
+            assert not index.find_callers(root_text, "previous_call")["callers"]
+            calls = index.find_callers(root_text, "revised_call")["callers"]
+            assert [(item["path"], item["line"]) for item in calls] == [("changed.py", 1)]
         finished = advance(prep)
         assert finished["status"] == "complete"
         assert finished["inventory_completed_generation"] >= snapshot["inventory_request_generation"]

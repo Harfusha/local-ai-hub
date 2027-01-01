@@ -727,9 +727,16 @@ class PreprocessRAGMixin(PreprocessState):
                     retry_after = float(retry_after)
                 except (TypeError, ValueError):
                     retry_after = 60.0
-                raise services_module._RetryablePreprocessingError(
+                deferred = services_module._RetryablePreprocessingError(
                     message, retry_after, error_code=error_code,
                 )
+                if (error_code == "gpu_reserved" and result.get("success") is False
+                        and result.get("operation_not_started") is True
+                        and row.get("phase") == "rag" and row.get("registered_at") is not None):
+                    # Only a confirmed pre-dispatch refusal can yield this
+                    # publication checkpoint to a queued content recheck.
+                    vars(deferred)["denied_rag_snapshot"] = dict(row)
+                raise deferred
             if result.get("retryable") is False:
                 raise services_module._NonRetryablePreprocessingError(
                     message, error_code=error_code,

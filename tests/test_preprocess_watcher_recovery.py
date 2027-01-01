@@ -364,8 +364,9 @@ def test_dirty_watcher_path_between_check_and_claim_redirects_before_phase(tmp_p
 
         original_claim = prep._claim_project_step
 
-        def claim_then_notify(path, phase):
-            claimed = original_claim(path, phase)
+        def claim_then_notify(path, phase, snapshot):
+            assert snapshot == row
+            claimed = original_claim(path, phase, snapshot)
             assert prep.notify_path_changed(str(source), root_hint=root_key, watcher_event="created")
             return claimed
 

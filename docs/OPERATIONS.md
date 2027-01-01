@@ -25,9 +25,15 @@ the project back through hashing and code indexing before the remaining
 embedding batches finish. When GPU work is blocked, the scheduler gives
 this repair the same slot priority as other CPU indexing work. A held
 project slot, pause or retry deadline still takes precedence. The CPU
-indexing worker cannot run an embedding batch. A newer watcher request
-remains queued for a subsequent inventory. Replacing the project prevents
-the old step from changing the phase.
+indexing worker cannot run an embedding batch. Replacing the project
+prevents the old step from changing the phase.
+
+A newer inventory request normally waits for the current snapshot to
+publish. If GPU admission explicitly rejects a batch before it starts and
+a content recheck is pending, the scheduler saves the retry deadline and
+resumes at inventory. This lets the CPU refresh source hashes and the code
+graph. The rejected batch contributes no embedding progress. An uncertain
+outcome still requires inspection.
 Check semantic coverage separately after the code graph updates.
 
 When a missing file reappears during RAG cleanup, the Hub requests a new

@@ -818,6 +818,7 @@ class PreprocessStorageMixin(PreprocessState):
                      _force_generation: int | None = None,
                      _expected_inventory_generation: int | None = None,
                      _expected_snapshot: dict[str, Any] | None = None,
+                     _recheck_denied_rag: bool = False,
                      _expected_registration: Registration | None = None, **values: Any) -> bool:
         from . import preprocess as services_module
         if not values:
@@ -853,6 +854,17 @@ class PreprocessStorageMixin(PreprocessState):
             else:
                 assignments.append(f"{key}=?")
             params.append(value)
+        if _recheck_denied_rag:
+            if (_expected_snapshot is None or _expected_snapshot.get("phase") != "rag"
+                    or values.get("status") != "waiting" or "phase" in values):
+                return False
+            # A watcher request can race the rejected batch. Test its durable
+            # content intent in the same write as the original retry deadline.
+            assignments.append(
+                "phase=CASE WHEN inventory_completed_generation < inventory_content_recheck_generation "
+                "AND inventory_content_recheck_generation <= inventory_request_generation "
+                "THEN 'inventory' ELSE phase END"
+            )
         columns = ",".join(assignments)
         condition: tuple[object, ...] = (root,)
         where = "root=?"
@@ -862,6 +874,9 @@ class PreprocessStorageMixin(PreprocessState):
                 return False
             where = _SNAPSHOT_GUARD
             condition = _snapshot_args(_expected_snapshot)
+            if _recheck_denied_rag:
+                where += " AND paused=0 AND status IN ('queued','running') AND retry_after<=?"
+                condition += (values["updated_at"],)
         if _expected_inventory_generation is not None:
             # Never park a newer watch reconciliation behind an older scan.
             where += " AND inventory_request_generation=?"
