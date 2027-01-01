@@ -1,8 +1,12 @@
 import hashlib
 import sqlite3
 
+from types import SimpleNamespace
+
 from local_ai_hub.model_pipeline import ModelPipelineStore
+from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.preprocess_card_store import PreprocessCardStoreMixin
+from local_ai_hub.repo_tools import RepositoryTools
 
 
 def _capture_owner(root, pipeline):
@@ -135,3 +139,47 @@ def test_preprocessing_capture_rejects_excluded_and_sensitive_paths(tmp_path):
         assert captured is None
 
     assert pipeline.list_records(retrieval_authorized=True) == []
+
+
+def test_preprocessor_constructor_wires_model_pipeline_to_training_capture(tmp_path):
+    root = tmp_path / "personal"
+    source_path = root / "src" / "module.py"
+    source_path.parent.mkdir(parents=True)
+    source_text = "def reserve():\n    return True\n"
+    source_path.write_text(source_text, encoding="utf-8")
+    source_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
+    pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    config = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "preprocessing": {"enabled": False, "fs_watcher_enabled": False},
+        "training_capture": {
+            "enabled": True,
+            "mode": "personal",
+            "personal_roots": [str(root)],
+        },
+    }
+    preprocessor = ProjectPreprocessor(
+        config,
+        None,
+        None,
+        SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False),
+        None,
+        RepositoryTools(config),
+        model_pipeline=pipeline,
+    )
+    try:
+        captured = preprocessor._capture_preprocessing_training_example(
+            str(root),
+            {"path": "src/module.py"},
+            "f" * 64,
+            {"summary": "Defines reserve behavior.", "symbols": ["reserve"]},
+            "preprocess-fixture-model@revision",
+            source_hash,
+        )
+
+        assert captured is not None
+        record = pipeline.get_record(captured["record_id"], retrieval_authorized=True)
+        assert record["sample"]["input"]["source"] == source_text
+        assert record["sample"]["result"]["summary"] == "Defines reserve behavior."
+    finally:
+        preprocessor.close()

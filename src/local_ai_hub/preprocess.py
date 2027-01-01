@@ -516,7 +516,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         progress = base + (curr_weight * (max(0.0, min(100.0, phase_pct)) / 100.0))
         return round(max(0.0, min(99.9, progress)), 1)
 
-    def __init__(self, config: dict[str, Any], services: Any, rag: Any, scheduler: Any, runtime: Any, repo_tools: Any, code_index: Any | None = None, learner: Any | None = None, deterministic: Any | None = None, telemetry: Any | None = None, background_gpu: Any | None = None, external_tools: Any | None = None, debug_traces: Any | None = None):
+    def __init__(self, config: dict[str, Any], services: Any, rag: Any, scheduler: Any, runtime: Any, repo_tools: Any, code_index: Any | None = None, learner: Any | None = None, deterministic: Any | None = None, telemetry: Any | None = None, background_gpu: Any | None = None, external_tools: Any | None = None, debug_traces: Any | None = None, model_pipeline: Any | None = None):
         self.config = config
         self.services = services
         self.rag = rag
@@ -534,6 +534,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
             background_gpu.admission_hold = self.background_admission_hold
         self.external_tools = external_tools
         self.debug_traces = debug_traces
+        self.model_pipeline = model_pipeline
         self.cfg = config.get("preprocessing", {}) if isinstance(config, dict) else {}
         if not isinstance(self.cfg, dict):
             self.cfg = {}
