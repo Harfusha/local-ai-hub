@@ -65,9 +65,11 @@ def _fit_stumps(rows, options):
     return splits, {option: 0.0 for option in options}, weights
 
 
-def train(manifest, role, seed=17, *, evaluate_test=True):
+def train(manifest, role, seed=17, *, evaluate_test=True, teacher_quality=None):
     if type(seed) is not int or seed < 0:
         raise ValueError("seed must be non-negative")
+    from .decision_training_admission import decision_training_admission
+    data_class = decision_training_admission(manifest, role, teacher_quality)
     rows, options, digest = _validated_rows(manifest, role)
     splits, bias, weights = _fit_stumps([row for row in rows if row["split"] == "train"], options)
     transformed = {name: [{**row, "features": stump_features(row["features"], splits)}
@@ -76,7 +78,7 @@ def train(manifest, role, seed=17, *, evaluate_test=True):
     linear = {"format": _FORMAT, "role": role, "options": options, "bias": bias, "weights": weights,
               "temperature": temperature, "min_probability": minimum, "min_margin": dev["min_margin"]}
     artifact = {"format": FORMAT, "linear": linear, "splits": splits}
-    report = {"schema_version": 1, "role": role, "dataset_manifest_sha256": digest,
+    report = {"schema_version": 1, "data_class": data_class, "role": role, "dataset_manifest_sha256": digest,
               "recipe": {"algorithm": "multinomial-gradient-boosted-stumps", "max_stumps": MAX_STUMPS,
                          "learning_rate": 0.3, "feature_limit": 64, "threshold_limit": 8,
                          "class_weighting": "inverse_frequency"},

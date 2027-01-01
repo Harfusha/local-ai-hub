@@ -31,9 +31,10 @@ def _contract(manifest, *, role, output_dir, output_root, limits, seed=17, inclu
     return digest, recipe, policy, destination, root
 
 
-def register_selected_decision(orchestrator, *, manifest, **settings):
+def register_selected_decision(orchestrator, *, manifest, teacher_quality=None, **settings):
     """Keep approved rows in the worker, never in the durable job recipe."""
     snapshot = json.loads(_canonical(manifest))
+    quality_snapshot = json.loads(_canonical(teacher_quality))
     digest, recipe, policy, destination, root = _contract(snapshot, **settings)
 
     def run(job):
@@ -47,7 +48,8 @@ def register_selected_decision(orchestrator, *, manifest, **settings):
                 staged = Path(tmp) / "candidate"
                 result = train_selected(snapshot, policy["role"], policy["limits"], staged,
                     seed=policy["seed"], include_tfidf=policy["include_tfidf"], include_stumps=policy.get("include_stumps", False),
-                    include_mlp=policy.get("include_mlp", False), include_hybrid=policy.get("include_hybrid", False))
+                    include_mlp=policy.get("include_mlp", False), include_hybrid=policy.get("include_hybrid", False),
+                    teacher_quality=quality_snapshot)
                 if not result["written"]:
                     raise ValueError("no Decision candidate passed development limits")
                 staged.rename(destination)

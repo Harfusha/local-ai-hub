@@ -285,6 +285,7 @@ def make_local_nomic_trainer(
 
     def train(run_manifest_path: str | Path, *, dataset_path: str | Path,
               approved_manifest_path: str | Path | None = None,
+              teacher_quality: Mapping[str, Any] | None = None,
               allow_model_download: bool = False,
               epoch_callback: Callable[[Path, int], None] | None = None,
               resume_checkpoint: Path | None = None) -> Mapping[str, Any]:
@@ -303,7 +304,20 @@ def make_local_nomic_trainer(
                 label_counts[source] = label_counts.get(source, 0) + 1
         from .pipeline_nomic_export import validate_nomic_training_approval
 
-        validate_nomic_training_approval(manifest, approved_manifest_path)
+        approved_path = validate_nomic_training_approval(manifest, approved_manifest_path)
+        # Native entry points must enforce the same gate as shared dispatch.
+        # Revalidate the source after reading it, binding review to the exact
+        # approved pipeline manifest before any model access.
+        from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
+        from .shared_training_service import _require_teacher_quality
+
+        approved = json.loads(approved_path.read_text(encoding="utf-8"))
+        validate_pipeline_manifest(approved, task_type="embedding")
+        if approved["sha256"] != manifest.get("approved_pipeline_sha256"):
+            raise ValueError("Nomic approved pipeline identity changed")
+        _require_teacher_quality({"training": {"data_class": manifest.get("data_class"),
+                                               "teacher_quality": teacher_quality}},
+                                 approved, task="embedding")
         revision = manifest["base_model_revision"]
         model_path = snapshots / revision
         if not _inside(model_path, store) or not model_path.is_dir():

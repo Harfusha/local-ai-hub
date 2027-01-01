@@ -85,14 +85,9 @@ def _decision_teacher_preflight(job: dict, approved: dict, role: str, quality: d
 
     if job.get("manifest_sha256") != _decision_manifest_identity(approved, role=role):
         raise ValueError("queued Decision manifest identity changed")
-    sources = [row["sample"].get("provenance", {}).get("source") for row in approved["examples"]]
-    if sources and all(source == "synthetic-fixture" for source in sources):
-        return
-    if not sources or any(not isinstance(source, str) or not source.strip() or
-                          source.casefold().startswith("synthetic") for source in sources):
-        raise ValueError("mixed or missing Decision provenance")
-    _require_teacher_quality({"training": {"data_class": "operator-reviewed-local",
-                                           "teacher_quality": quality}}, approved, task="decision")
+    from .decision_training_admission import decision_training_admission
+
+    decision_training_admission(approved, role, quality)
 
 
 def _nomic_teacher_preflight(job: dict) -> None:
@@ -338,7 +333,7 @@ class SharedTrainingService:
             from .orchestrator_adapters import _decision_manifest_identity
 
             spec = {**spec, "manifest": json.loads(json.dumps(spec["manifest"], allow_nan=False))}
-            register_classical_decision_trainer(self.orchestrator, **spec)
+            register_classical_decision_trainer(self.orchestrator, **spec, teacher_quality=quality_by_role.get(spec["role"]))
             role = spec["role"]
             approved = spec["manifest"]
             guard(f"decision_classical:{role}", lambda job, a=approved, r=role:
@@ -350,7 +345,7 @@ class SharedTrainingService:
             from .selected_decision_adapter import _contract, register_selected_decision
             for spec in decision_selection_specs:
                 spec = {**spec, "manifest": json.loads(json.dumps(spec["manifest"], allow_nan=False))}
-                register_selected_decision(self.orchestrator, **spec)
+                register_selected_decision(self.orchestrator, **spec, teacher_quality=quality_by_role.get(spec["role"]))
                 digest, recipe, _, destination, _ = _contract(**spec)
                 approved, role = spec["manifest"], spec["role"]
                 guard(recipe["trainer"], lambda job, a=approved, r=role:

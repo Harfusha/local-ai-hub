@@ -58,7 +58,7 @@ def test_paired_cpu_evidence_from_approved_manifest(tmp_path, monkeypatch):
                          "task_types": ["context_budget"], "sample": {
                              "role": "context_budget", "input": {"features": {"size": len(rows) + 1}},
                              "allowed_options": ["compact", "expanded", "standard"], "contract_version": "v1",
-                             "provenance": {"source": "synthetic"}},
+                             "provenance": {"source": "synthetic-fixture"}},
                          "events": [{"stage": "approved", "reviewer": "fixture", "reason": "fixture", "label": label}]})
     manifest = {"schema_version": 1, "task_type": "context_budget", "examples": rows}
     manifest["sha256"] = hashlib.sha256(json.dumps(manifest, ensure_ascii=False, sort_keys=True,

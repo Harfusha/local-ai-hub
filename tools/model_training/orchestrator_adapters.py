@@ -184,7 +184,7 @@ def register_classical_decision_trainer(
     artifact_path: str | Path,
     report_path: str | Path,
     seed: int = 17,
-    output_root: str | Path | None = None,
+    output_root: str | Path | None = None, teacher_quality=None,
 ) -> None:
     """Register one sealed, role-bound CPU Decision trainer callback."""
     _decision_job_recipe(role, seed)
@@ -199,7 +199,7 @@ def register_classical_decision_trainer(
         report_path=report_path,
         seed=seed,
         output_root=output_root,
-        trainer_id=trainer_id,
+        trainer_id=trainer_id, teacher_quality=teacher_quality,
     ))
 
 
@@ -348,6 +348,7 @@ def register_nomic_contrastive_trainer(
             if native:
                 options["approved_manifest_path"] = approved_path
         if native:
+            options["teacher_quality"] = recipe.get("teacher_quality")
             options["epoch_callback"] = epoch_control(job)
             saved = job.get("checkpoint") or {}
             if saved.get("checkpoint_path"):

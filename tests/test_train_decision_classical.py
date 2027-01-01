@@ -92,7 +92,7 @@ def _manifest() -> dict:
                     }},
                     "allowed_options": ["compact", "standard"],
                     "contract_version": "laya-decision-v1",
-                    "provenance": {"source": "operator-reviewed", "event": str(index)},
+                    "provenance": {"source": "synthetic-fixture", "event": str(index)},
                 },
                 "events": [{"stage": "approved", "reviewer": "reviewer-1",
                             "reason": "verified expected result", "label": label}],
@@ -301,7 +301,7 @@ def test_manifest_requires_human_approved_labels_and_disjoint_groups():
 def test_manifest_digest_and_atomic_no_overwrite_output(tmp_path):
     manifest = _manifest()
     manifest["examples"][0]["sample"]["provenance"]["event"] = "tampered"
-    with pytest.raises(ValueError, match="sha256"):
+    with pytest.raises(ValueError, match="SHA-256"):
         train_manifest(manifest, role="context_budget")
 
     artifact, _report = train_manifest(_manifest(), role="context_budget")

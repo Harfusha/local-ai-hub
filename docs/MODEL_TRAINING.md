@@ -68,7 +68,7 @@ Production quality targets require representative reviewed data and explicit
 acceptance criteria.
 
 
-## Teacher quality before reviewed preprocessing training
+## Teacher quality before reviewed training
 
 The shared Qwen and Gemma preflight requires `training.teacher_quality` for
 `operator-reviewed-local` jobs. Supply absolute local `database_path`,
@@ -91,8 +91,13 @@ The shared Decision service accepts the same quality fields in
 `decision_teacher_quality`, keyed by role. For Nomic, pass them in the
 `teacher_quality` job recipe through `enqueue_nomic_contrastive` with the
 approved manifest path. Shared workers recheck evidence on dispatch and
-completed-result reuse. Synthetic fixtures remain separate. Standalone
-trainers outside the shared service do not inherit this admission gate.
+completed-result reuse. Synthetic fixtures remain separate. Direct CPU Decision trainers also require this evidence for non-fixture data.
+Pass `--teacher-quality` to the typed or selected Decision CLI, or
+`teacher_quality` to the Python training API. The Nomic native runner accepts
+the same argument. Qwen reads the evidence from the pinned run manifest.
+Gemma accepts `teacher_quality` in its Python entry point and shared job recipe.
+All paths require the exact approved manifest. Synthetic results remain
+unqualified and cannot be promoted.
 
 ## Teacher queue selection
 

@@ -64,9 +64,11 @@ def _fit(rows, options, seed):
     return network
 
 
-def train(manifest, role, seed=17, *, evaluate_test=True):
+def train(manifest, role, seed=17, *, evaluate_test=True, teacher_quality=None):
     if type(seed) is not int or seed < 0:
         raise ValueError("seed must be non-negative")
+    from .decision_training_admission import decision_training_admission
+    data_class = decision_training_admission(manifest, role, teacher_quality)
     rows, options, digest = _validated_rows(manifest, role)
     network = _fit([row for row in rows if row["split"] == "train"], options, seed)
     transformed = {name: [{**row, "features": {f"logit{i}": value for i, value in enumerate(
@@ -78,7 +80,7 @@ def train(manifest, role, seed=17, *, evaluate_test=True):
     linear = {"format": _FORMAT, "role": role, "options": options, "bias": bias, "weights": weights,
               "temperature": temperature, "min_probability": minimum, "min_margin": dev["min_margin"]}
     artifact = {"format": FORMAT, "linear": linear, "network": network}
-    report = {"schema_version": 1, "role": role, "dataset_manifest_sha256": digest,
+    report = {"schema_version": 1, "data_class": data_class, "role": role, "dataset_manifest_sha256": digest,
               "recipe": {"algorithm": "one-hidden-layer-tanh-sgd", "hidden": MAX_HIDDEN,
                          "input_limit": MAX_INPUTS, "epochs": 60, "learning_rate": 0.03,
                          "class_weighting": "inverse_frequency"},

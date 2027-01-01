@@ -15,9 +15,11 @@ def _fold(fit, held):
     return transform(fit), transform(held)
 
 
-def train(manifest, role, seed=17, *, evaluate_test=True):
+def train(manifest, role, seed=17, *, evaluate_test=True, teacher_quality=None):
     if type(seed) is not int or seed < 0:
         raise ValueError("seed must be non-negative")
+    from .decision_training_admission import decision_training_admission
+    data_class = decision_training_admission(manifest, role, teacher_quality)
     rows, options, digest = _validated_rows(manifest, role)
     seen = {}
     for row, example in zip(rows, manifest["examples"], strict=True):
@@ -40,7 +42,7 @@ def train(manifest, role, seed=17, *, evaluate_test=True):
     linear = {"format": _FORMAT, "role": role, "options": options, "bias": bias, "weights": weights,
               "temperature": temperature, "min_probability": minimum, "min_margin": dev["min_margin"]}
     artifact = {"format": FORMAT, "linear": linear, "idf": idf}
-    report = {"schema_version": 1, "role": role, "dataset_manifest_sha256": digest,
+    report = {"schema_version": 1, "data_class": data_class, "role": role, "dataset_manifest_sha256": digest,
               "recipe": {"algorithm": "typed-tfidf-sparse-multinomial-logistic-sgd",
                          "vocabulary_limit": 1024, "typed_transform": "signed-log1p-clipped",
                          "epochs": 400, "learning_rate": rate, "l2": l2, "class_weighting": weighting},

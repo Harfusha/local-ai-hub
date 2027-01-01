@@ -11,24 +11,26 @@ from .train_decision_classical import train_manifest, write_artifact, write_repo
 from .train_decision_tfidf import train as train_tfidf
 
 
-def train_selected(manifest, role, limits, output_dir, *, seed=17, include_tfidf=False, include_stumps=False, include_mlp=False, include_hybrid=False):
+def train_selected(manifest, role, limits, output_dir, *, seed=17, include_tfidf=False, include_stumps=False, include_mlp=False, include_hybrid=False, teacher_quality=None):
     """Write an unqualified winner only if it passes the explicit dev limits."""
+    from .decision_training_admission import decision_training_admission
+    decision_training_admission(manifest, role, teacher_quality)
     output = Path(output_dir)
     artifact_path, report_path = output / "decision.json", output / "training.json"
     if artifact_path.exists() or report_path.exists() or artifact_path.is_symlink() or report_path.is_symlink():
         raise FileExistsError("decision output already exists")
-    trainers = [("typed", lambda evaluate: train_manifest(manifest, role=role, seed=seed, evaluate_test=evaluate))]
+    trainers = [("typed", lambda evaluate: train_manifest(manifest, role=role, seed=seed, evaluate_test=evaluate, teacher_quality=teacher_quality))]
     if include_tfidf:
-        trainers.append(("tfidf", lambda evaluate: train_tfidf(manifest, role, seed, evaluate_test=evaluate)))
+        trainers.append(("tfidf", lambda evaluate: train_tfidf(manifest, role, seed, evaluate_test=evaluate, teacher_quality=teacher_quality)))
     if include_stumps:
         from .train_decision_stumps import train as train_stumps
-        trainers.append(("stumps", lambda evaluate: train_stumps(manifest, role, seed, evaluate_test=evaluate)))
+        trainers.append(("stumps", lambda evaluate: train_stumps(manifest, role, seed, evaluate_test=evaluate, teacher_quality=teacher_quality)))
     if include_mlp:
         from .train_decision_mlp import train as train_mlp
-        trainers.append(("mlp", lambda evaluate: train_mlp(manifest, role, seed, evaluate_test=evaluate)))
+        trainers.append(("mlp", lambda evaluate: train_mlp(manifest, role, seed, evaluate_test=evaluate, teacher_quality=teacher_quality)))
     if include_hybrid:
         from .train_decision_hybrid import train as train_hybrid
-        trainers.append(("hybrid", lambda evaluate: train_hybrid(manifest, role, seed, evaluate_test=evaluate)))
+        trainers.append(("hybrid", lambda evaluate: train_hybrid(manifest, role, seed, evaluate_test=evaluate, teacher_quality=teacher_quality)))
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="decision-selection-", dir=output) as temporary:
         candidates = []
@@ -78,6 +80,7 @@ def main(argv=None):
     parser.add_argument("--limits", type=Path, required=True, help="JSON development selection limits")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=17)
+    parser.add_argument("--teacher-quality", type=Path, help="Pinned teacher quality evidence JSON")
     parser.add_argument("--include-tfidf", action="store_true", help="Requires authorized text in all examples")
     parser.add_argument("--include-stumps", action="store_true", help="Compare a bounded boosted-stump candidate")
     parser.add_argument("--include-mlp", action="store_true", help="Compare a compact CPU MLP candidate")
@@ -85,6 +88,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     result = train_selected(json.loads(args.manifest.read_text(encoding="utf-8")), args.role,
                             json.loads(args.limits.read_text(encoding="utf-8")), args.output_dir,
+                            teacher_quality=json.loads(args.teacher_quality.read_text(encoding="utf-8")) if args.teacher_quality else None,
                             seed=args.seed, include_tfidf=args.include_tfidf, include_stumps=args.include_stumps, include_mlp=args.include_mlp, include_hybrid=args.include_hybrid)
     print(json.dumps(result, sort_keys=True, allow_nan=False))
     return 0 if result["written"] else 2

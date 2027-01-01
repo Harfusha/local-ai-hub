@@ -16,9 +16,13 @@ import sys
 import tempfile
 from typing import Any, Mapping
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 try:
     from local_ai_hub.classical_decisions import _encode_features
 except ImportError:  # Running the script directly from a source checkout.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
     from local_ai_hub.classical_decisions import _encode_features
 
@@ -481,11 +485,13 @@ def _grouped_regularization(rows: list[dict[str, Any]], options: list[str], seed
                             "selected_learning_rate": selected["learning_rate"]}
 
 
-def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17, evaluate_test: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
+def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17, evaluate_test: bool = True, teacher_quality=None) -> tuple[dict[str, Any], dict[str, Any]]:
     if not isinstance(role, str) or not role.strip():
         raise ValueError("role must be non-empty")
     if type(seed) is not int or seed < 0:
         raise ValueError("seed must be a non-negative integer")
+    from tools.model_training.decision_training_admission import decision_training_admission
+    data_class = decision_training_admission(manifest, role, teacher_quality)
     rows, options, dataset_sha = _validated_rows(manifest, role)
     splits = {name: [row for row in rows if row["split"] == name] for name in _SPLITS}
     l2, grouped_validation = _grouped_regularization(splits["train"], options, seed)
@@ -502,7 +508,7 @@ def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17, ev
         "min_probability": min_probability, "min_margin": dev["min_margin"],
     }
     report = {
-        "schema_version": 1, "role": role, "dataset_manifest_sha256": dataset_sha,
+        "schema_version": 1, "data_class": data_class, "role": role, "dataset_manifest_sha256": dataset_sha,
         "recipe": {"algorithm": "sparse-multinomial-logistic-sgd", "epochs": 400,
                    "learning_rate": rate, "l2": l2, "class_weighting": weighting},
         "grouped_validation": grouped_validation,
@@ -558,7 +564,7 @@ def write_report(path: str | Path, report: Mapping[str, Any]) -> str:
 def orchestrator_adapter(
     manifest: Mapping[str, Any], *, role: str, artifact_path: str | Path,
     report_path: str | Path, seed: int = 17, output_root: str | Path | None = None,
-    trainer_id: str = "decision_classical",
+    trainer_id: str = "decision_classical", teacher_quality=None,
 ):
     """Bind an approved manifest to the shared durable CPU training runner.
 
@@ -569,6 +575,7 @@ def orchestrator_adapter(
     if not isinstance(manifest, Mapping):
         raise ValueError("approved decision manifest must be an object")
     manifest_snapshot = json.loads(_canonical(dict(manifest)).decode("utf-8"))
+    quality_snapshot = json.loads(_canonical(teacher_quality))
     artifact_target = Path(artifact_path)
     report_target = Path(report_path)
     output_root_path = Path(output_root).resolve() if output_root is not None else None
@@ -607,7 +614,7 @@ def orchestrator_adapter(
         }
         if not isinstance(recipe, Mapping) or dict(recipe) != expected_recipe:
             raise ValueError("orchestrator recipe does not match bound Decision trainer")
-        artifact, report = train_manifest(manifest_snapshot, role=role, seed=seed)
+        artifact, report = train_manifest(manifest_snapshot, role=role, seed=seed, teacher_quality=quality_snapshot)
         artifact_file_sha = persist(artifact_target, artifact, write_artifact, _MAX_RUNTIME_ARTIFACT_BYTES)
         report["artifact_sha256"] = artifact_file_sha
         report_file_sha = persist(report_target, report, write_report, _MAX_REPORT_BYTES)
@@ -637,11 +644,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--report-output", required=True, type=Path)
     parser.add_argument("--seed", type=int, default=17)
+    parser.add_argument("--teacher-quality", type=Path, help="Pinned teacher quality evidence JSON for reviewed data")
     args = parser.parse_args(argv)
     if args.output.resolve() == args.report_output.resolve():
         raise ValueError("artifact and report output paths must differ")
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-    artifact, report = train_manifest(manifest, role=args.role, seed=args.seed)
+    quality = json.loads(args.teacher_quality.read_text(encoding="utf-8")) if args.teacher_quality else None
+    artifact, report = train_manifest(manifest, role=args.role, seed=args.seed, teacher_quality=quality)
     artifact_sha = write_artifact(args.output, artifact)
     report["artifact_sha256"] = artifact_sha
     write_report(args.report_output, report)
