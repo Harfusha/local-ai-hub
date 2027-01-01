@@ -1,5 +1,15 @@
 # Local Model Fine-Tuning
 
+## Time-aware dataset splits
+
+`build-manifest` and `train-decision` accept `--split-policy capture_time_v1`.
+The default remains `hash` for existing workflows. The time policy orders
+deduplicated groups by local record creation time and rejects overlapping or
+tied boundaries. The manifest binds each capture timestamp and the policy.
+This measures ingestion order, which may differ from source event time.
+It does not prove that labels were available at the historical cutoff.
+Check label availability and source provenance separately for forward tests.
+
 ## Annotation group planning
 
 Run `python -m tools.model_training.annotation_plan --policy POLICY_JSON`.

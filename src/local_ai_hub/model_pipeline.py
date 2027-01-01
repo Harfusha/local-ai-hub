@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -662,7 +663,9 @@ class ModelPipelineStore:
         }
 
     def build_manifest(self, *, task_type: str, dev_fraction: float = 0.1,
-                       test_fraction: float = 0.1) -> dict[str, Any]:
+                       test_fraction: float = 0.1, split_policy: str = "hash") -> dict[str, Any]:
+        if split_policy not in ("hash", "capture_time_v1"):
+            raise ValueError("unsupported split policy")
         if not isinstance(task_type, str) or not _ID.fullmatch(task_type):
             raise ValueError("task_type must be a valid task identifier")
         if any(not isinstance(value, (int, float)) or not 0 < value < 0.5
@@ -767,22 +770,51 @@ class ModelPipelineStore:
                     shingle_buckets.setdefault(shingle, []).append(index)
         independent_groups = sorted({find(group) for group in group_ids},
                                     key=lambda group: _sha256(group.encode("utf-8")))
+        if split_policy == "capture_time_v1":
+            # Use local ingestion time, not untrusted timestamps in sample payloads.
+            intervals = {}
+            for row in selected:
+                stamp = row["created_at"]
+                if type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp <= 0:
+                    raise ValueError("invalid capture timestamp")
+                group = find(row["group_id"])
+                low, high = intervals.get(group, (stamp, stamp))
+                intervals[group] = (min(low, stamp), max(high, stamp))
+            independent_groups.sort(key=lambda group: (intervals[group][1], group))
         test_count = max(1, round(len(independent_groups) * test_fraction))
         dev_count = max(1, round(len(independent_groups) * dev_fraction))
         if test_count + dev_count >= len(independent_groups):
             raise ValueError("too few independent groups for non-empty train/dev/test")
-        split_by_group = {group: "test" for group in independent_groups[:test_count]}
-        split_by_group.update({group: "dev" for group in independent_groups[test_count:test_count + dev_count]})
-        split_by_group.update({group: "train" for group in independent_groups[test_count + dev_count:]})
+        if split_policy == "capture_time_v1":
+            train_end = len(independent_groups) - test_count - dev_count
+            dev_end = len(independent_groups) - test_count
+            for boundary in (train_end, dev_end):
+                earlier = independent_groups[:boundary]
+                later = independent_groups[boundary:]
+                if max(intervals[g][1] for g in earlier) >= min(intervals[g][0] for g in later):
+                    raise ValueError("capture-time split has overlapping group boundaries")
+            split_by_group = {
+                group: ("train" if index < train_end else "dev" if index < dev_end else "test")
+                for index, group in enumerate(independent_groups)
+            }
+        else:
+            split_by_group = {group: "test" for group in independent_groups[:test_count]}
+            split_by_group.update({group: "dev" for group in independent_groups[test_count:test_count + dev_count]})
+            split_by_group.update({group: "train" for group in independent_groups[test_count + dev_count:]})
         examples = []
         for row in selected:
             sample = json.loads(row["sample_json"])
             group = row["group_id"]
             split = split_by_group[find(group)]
-            examples.append({"record_id": row["record_id"], "group_id": group, "split": split,
-                             "task_types": json.loads(row["task_types"]), "sample": sample,
-                             "events": events_by_record[row["record_id"]]})
+            example = {"record_id": row["record_id"], "group_id": group, "split": split,
+                       "task_types": json.loads(row["task_types"]), "sample": sample,
+                       "events": events_by_record[row["record_id"]]}
+            if split_policy == "capture_time_v1":
+                example["capture_time"] = row["created_at"]
+            examples.append(example)
         body = {"schema_version": 1, "task_type": task_type, "examples": examples}
+        if split_policy == "capture_time_v1":
+            body["split_policy"] = split_policy
         body["sha256"] = _sha256(_json(body).encode("utf-8"))
         return body
 

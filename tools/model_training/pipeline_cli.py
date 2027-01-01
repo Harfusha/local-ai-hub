@@ -214,14 +214,14 @@ def _import_legacy_retrieval(state_dir: Path) -> dict[str, Any]:
 
 
 def _run_decision_training(store: ModelPipelineStore, state_dir: Path, *, task_type: str,
-                           job_id: str, seed: int) -> dict[str, Any]:
+                           job_id: str, seed: int, split_policy: str = "hash") -> dict[str, Any]:
     if not isinstance(job_id, str) or not job_id or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for char in job_id):
         raise ValueError("job_id must contain only letters, digits, dot, underscore, or hyphen")
     if type(seed) is not int or not 0 <= seed <= 2**31 - 1:
         raise ValueError("seed must be an integer from 0 through 2147483647")
     if not task_type or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for char in task_type):
         raise ValueError("task_type must contain only letters, digits, dot, underscore, or hyphen")
-    manifest = store.build_manifest(task_type=task_type)
+    manifest = store.build_manifest(task_type=task_type, split_policy=split_policy)
     manifest_sha = manifest["sha256"]
     model_dir = state_dir / "model_training"
     datasets = model_dir / "datasets"
@@ -298,10 +298,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     manifest = sub.add_parser("build-manifest")
     manifest.add_argument("--task-type", required=True)
     manifest.add_argument("--output")
+    manifest.add_argument("--split-policy", choices=("hash", "capture_time_v1"), default="hash")
     train = sub.add_parser("train-decision")
     train.add_argument("--task-type", required=True)
     train.add_argument("--job-id", required=True)
     train.add_argument("--seed", type=int, default=17)
+    train.add_argument("--split-policy", choices=("hash", "capture_time_v1"), default="hash")
     enqueue = sub.add_parser("teacher-enqueue")
     enqueue.add_argument("record_id")
     enqueue.add_argument("--task", choices=("decision", "embedding", "preprocessing"), required=True)
@@ -395,14 +397,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 result = store.reset_captured_data(args.confirm_plan, deletion_authorized=True)
         elif args.command == "build-manifest":
-            value = store.build_manifest(task_type=args.task_type)
+            value = store.build_manifest(task_type=args.task_type, split_policy=args.split_policy)
             target = _manifest_target(state_dir, args.output, args.task_type, value["sha256"])
             byte_digest = store.write_manifest(target, value)
             result = {"output": str(target), "manifest_sha256": value["sha256"],
                       "file_sha256": byte_digest, "examples": len(value["examples"])}
         elif args.command == "train-decision":
             result = _run_decision_training(store, state_dir, task_type=args.task_type,
-                                            job_id=args.job_id, seed=args.seed)
+                                            job_id=args.job_id, seed=args.seed,
+                                            split_policy=args.split_policy)
         elif args.command == "teacher-enqueue":
             result = store.enqueue_teacher(args.record_id, args.task, capture_authorized=True)
         elif args.command == "teacher-list":
