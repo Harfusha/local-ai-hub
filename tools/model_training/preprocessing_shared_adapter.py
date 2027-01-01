@@ -27,12 +27,11 @@ TARGETS = {
 }
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def _read_manifest(path: Path) -> tuple[dict, str]:
+    """Bind the manifest identity to the exact bytes parsed."""
+    raw = path.read_bytes()
+    value = json.loads(raw.decode("utf-8"))
+    return value, hashlib.sha256(raw).hexdigest()
 
 
 def preprocessing_job_contract(
@@ -52,10 +51,9 @@ def preprocessing_job_contract(
         raise ValueError(f"unsupported preprocessing target: {target}")
     run_path = Path(run_manifest_path).resolve(strict=True)
     approved_path = Path(approved_manifest_path).resolve(strict=True)
-    run_digest, approved_digest = _sha256(run_path), _sha256(approved_path)
     try:
-        run = json.loads(run_path.read_text(encoding="utf-8"))
-        approved = json.loads(approved_path.read_text(encoding="utf-8"))
+        run, run_digest = _read_manifest(run_path)
+        approved, approved_digest = _read_manifest(approved_path)
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError("run and approved manifests must be readable JSON") from exc
     if not isinstance(run, dict) or not isinstance(approved, dict):

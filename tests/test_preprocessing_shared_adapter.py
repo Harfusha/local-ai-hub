@@ -53,6 +53,25 @@ def test_contract_pins_manifests_and_reports_real_trainer_blockers(tmp_path):
     assert not any("checkpoint resume" in blocker for blocker in contract["blockers"])
 
 
+def test_contract_hashes_the_same_bytes_it_parses(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    run, approved = _manifests(tmp_path)
+    original_read = Path.read_bytes
+    reads = {}
+
+    def read_once(path):
+        reads[path] = reads.get(path, 0) + 1
+        if reads[path] > 1:
+            return b'{}'
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_once)
+    contract = preprocessing_job_contract(run, target="qwen35_4b_q4_dflash2", approved_manifest_path=approved)
+    assert reads == {run.resolve(): 1, approved.resolve(): 1}
+    assert contract["approved_split_counts"]["train"] == 2
+
+
 def test_manifest_mutation_invalidates_pinned_approval(tmp_path):
     run, approved = _manifests(tmp_path)
     value = json.loads(run.read_text(encoding="utf-8"))
