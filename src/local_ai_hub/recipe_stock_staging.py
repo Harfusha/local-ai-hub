@@ -24,7 +24,7 @@ def stage_local_qualified_stock_recipe(
     state: Path, role: str, *, expected_plan_sha256: str, artifact_store_root: Path,
     model_root: Path, runtime_root: Path, staging_authorized: bool,
     downloads_authorized: bool = False, artifact_paths: dict[str, str] | None = None,
-    trusted_public_keys: tuple[str, ...] = (),
+    trusted_public_keys: tuple[str, ...] = (), selection_policy: dict | None = None,
 ) -> dict:
     """Stage verified bytes only. No smoke, process launch, registry or settings write."""
     if staging_authorized is not True or type(downloads_authorized) is not bool:
@@ -41,7 +41,10 @@ def stage_local_qualified_stock_recipe(
     for path in (state, artifact_store_root, model_root, runtime_root):
         if not isinstance(path, Path) or not path.is_absolute() or path.resolve() != path:
             raise PortablePackError("qualified_staging_path_invalid")
-    local = plan_local_qualified_stock_installation(state, role, trusted_public_keys=trusted_public_keys)
+    local = plan_local_qualified_stock_installation(
+        state, role, trusted_public_keys=trusted_public_keys,
+        **({"selection_policy": selection_policy} if selection_policy is not None else {}),
+    )
     plan, hardware = local["plan"], local["hardware_evidence"]
     if plan["plan_sha256"] != expected_plan_sha256:
         raise PortablePackError("qualified_install_plan_changed")
@@ -66,4 +69,5 @@ def stage_local_qualified_stock_recipe(
         raise QualifiedStageReceiptUnconfirmed(stage) from exc
     return {"status": "staged_pending_smoke", "stage_receipt_sha256": digest,
             "plan_sha256": plan["plan_sha256"], "qualified_version": plan["qualified_version"],
+            **({"selection_policy": plan["selection_policy"]} if "selection_policy" in plan else {}),
             "activation_authorized": False, "runtime_active": False, "smoke_performed": False}

@@ -9,6 +9,43 @@ from local_ai_hub import recipe_stock_staging as staging
 from local_ai_hub.selected_pack_installer import PortablePackError
 
 
+def test_staging_revalidates_exact_selection_policy_before_writes(tmp_path, monkeypatch):
+    policy = {"priority": ["speed"], "quality_floor": 0.9}
+    seen = {}
+
+    def select(state, role, **kwargs):
+        seen.update(kwargs)
+        return {"plan": {"plan_sha256": "a" * 64}, "hardware_evidence": {}}
+
+    monkeypatch.setattr(staging, "plan_local_qualified_stock_installation", select)
+    monkeypatch.setattr(staging, "compose_portable_stock_pack",
+                        lambda *_: pytest.fail("staging must not start for a changed plan"))
+    with pytest.raises(PortablePackError, match="plan_changed"):
+        staging.stage_local_qualified_stock_recipe(
+            tmp_path, "embedding", expected_plan_sha256="b" * 64,
+            artifact_store_root=tmp_path / "store", model_root=tmp_path / "models",
+            runtime_root=tmp_path / "runtime", staging_authorized=True, selection_policy=policy,
+        )
+    assert seen["selection_policy"] == policy
+
+
+def test_cli_staging_forwards_selection_policy(tmp_path, monkeypatch, capsys):
+    from tools import recipe_discovery
+
+    seen = {}
+    monkeypatch.setattr(staging, "stage_local_qualified_stock_recipe",
+                        lambda *a, **kw: seen.update(kw) or {"status": "staged_pending_smoke"})
+    policy = {"priority": ["speed"], "quality_floor": 0.9}
+    request = {"role": "embedding", "expected_plan_sha256": "b" * 64, "selection_policy": policy,
+               "artifact_store_root": str(tmp_path / "store"), "model_root": str(tmp_path / "models"),
+               "runtime_root": str(tmp_path / "runtime")}
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request), encoding="utf-8")
+    assert recipe_discovery.main(["--stage-qualified-install", str(path), "--state-dir", str(tmp_path)]) == 0
+    assert seen["selection_policy"] == policy and seen["staging_authorized"] is False
+    assert json.loads(capsys.readouterr().out)["status"] == "staged_pending_smoke"
+
+
 def test_staging_rechecks_plan_and_records_only_pending_evidence(tmp_path, monkeypatch):
     plan = {"profile_id": "fixture", "manifest_sha256": "a" * 64,
             "plan_sha256": "b" * 64, "qualified_version": "c" * 64,

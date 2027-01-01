@@ -497,14 +497,15 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("qualified_staging_request_too_large")
             request = json.loads(request_path.read_text(encoding="utf-8"))
             required = {"role", "expected_plan_sha256", "artifact_store_root", "model_root", "runtime_root"}
-            if not isinstance(request, dict) or not required <= set(request) or set(request) - required - {"artifact_paths"}:
+            if (not isinstance(request, dict) or not required <= set(request)
+                    or set(request) - required - {"artifact_paths", "selection_policy"}):
                 raise ValueError("qualified_staging_request_invalid")
             result = stage_local_qualified_stock_recipe(
                 Path(args.state_dir), request["role"], expected_plan_sha256=request["expected_plan_sha256"],
                 artifact_store_root=Path(request["artifact_store_root"]), model_root=Path(request["model_root"]),
                 runtime_root=Path(request["runtime_root"]), artifact_paths=request.get("artifact_paths"),
                 staging_authorized=args.authorize_staging, downloads_authorized=args.authorize_artifact_downloads,
-                trusted_public_keys=tuple(args.trusted_public_key),
+                trusted_public_keys=tuple(args.trusted_public_key), selection_policy=request.get("selection_policy"),
             )
         elif args.preprocessing_settings is not None:
             if not args.state_dir or not args.config_path:
