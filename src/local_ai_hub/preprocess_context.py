@@ -32,16 +32,45 @@ def find_file_neighbors(
     root: str,
     file_rel_path: str,
     limit: int = 3,
+    *,
+    facts_con: sqlite3.Connection | None = None,
+    expected_content_hash: str = "",
 ) -> list[NeighborSummary]:
-    """Retrieve top neighboring files and their summarized purpose from cards."""
+    """Retrieve distinct neighboring facts and matching card hints.
+
+    Production supplies separate deterministic and preprocessing snapshots.
+    The same-connection form is retained for existing combined-store callers.
+    """
     norm_path = str(file_rel_path).replace("\\", "/").strip("/")
     from .preprocess_card_store import path_file_card_identity_matches
     neighbors: list[NeighborSummary] = []
+    fact_db = facts_con if facts_con is not None else db_con
+
+    def indexed_hash(path: str) -> str:
+        row = fact_db.execute(
+            "SELECT content_hash FROM files WHERE root=? AND path=?", (root, path),
+        ).fetchone()
+        return str(row[0]) if row and row[0] else ""
+
+    def matching_ref(path: str) -> bool:
+        if facts_con is None:
+            return True
+        digest = indexed_hash(path)
+        row = db_con.execute(
+            "SELECT content_hash, needs_hash FROM file_refs WHERE root=? AND path=?", (root, path),
+        ).fetchone()
+        return bool(digest and row and row[0] == digest and row[1] == 0)
 
     try:
-        # 1. Files imported by this file
-        imported_rows = db_con.execute(
-            "SELECT value FROM facts WHERE root=? AND path=? AND kind='import' LIMIT ?",
+        if facts_con is not None and (
+            not expected_content_hash or indexed_hash(norm_path) != expected_content_hash
+        ):
+            return []
+        # 1. Files imported by this exact indexed target. Distinct values,
+        # in first-observed order, occupy the bounded neighborhood slots.
+        imported_rows = fact_db.execute(
+            "SELECT value FROM facts WHERE root=? AND path=? AND kind='import' AND TRIM(value)<>'' "
+            "GROUP BY value ORDER BY MIN(rowid), value LIMIT ?",
             (root, norm_path, limit),
         ).fetchall()
 
@@ -53,13 +82,25 @@ def find_file_neighbors(
                 SELECT c.card_json,f.path,f.content_hash,c.card_key,c.model FROM content_cards c
                 JOIN file_refs f ON c.card_key = f.card_key
                 WHERE f.root=? AND (f.path LIKE ? OR f.path LIKE ?)
-                LIMIT 32
+                LIMIT 33
                 """,
                 (root, f"%/{imp_name}.py", f"%/{imp_name}/__init__.py"),
             ).fetchall()
-            card_row = next((candidate for candidate in card_rows if path_file_card_identity_matches(
-                str(candidate[3]), str(candidate[2]), str(candidate[4]), root, str(candidate[1]),
-            )), None)
+            # A stem lookup is not a module resolver. Only one exact literal,
+            # current, identity-matching candidate may supply a card hint.
+            valid_cards = []
+            if len(card_rows) <= 32:
+                for candidate in card_rows:
+                    candidate_path = str(candidate[1])
+                    if (
+                        candidate_path.endswith((f"/{imp_name}.py", f"/{imp_name}/__init__.py"))
+                        and matching_ref(candidate_path)
+                        and path_file_card_identity_matches(
+                            str(candidate[3]), str(candidate[2]), str(candidate[4]), root, candidate_path,
+                        )
+                    ):
+                        valid_cards.append(candidate)
+            card_row = valid_cards[0] if len(valid_cards) == 1 else None
 
             purpose = f"Module {imp_name}"
             syms: tuple[str, ...] = ()
@@ -84,14 +125,15 @@ def find_file_neighbors(
 
         # 2. Files that import this file (reverse lookup)
         stem = Path(norm_path).stem
-        caller_rows = db_con.execute(
-            "SELECT path FROM facts WHERE root=? AND kind='import' AND value=? LIMIT ?",
-            (root, stem, limit),
+        caller_rows = fact_db.execute(
+            "SELECT path FROM facts WHERE root=? AND kind='import' AND value=? AND path<>? "
+            "GROUP BY path ORDER BY MIN(rowid), path LIMIT ?",
+            (root, stem, norm_path, limit),
         ).fetchall()
 
         for r in caller_rows:
             caller_path = str(r[0]).replace("\\", "/").strip("/")
-            if caller_path != norm_path:
+            if caller_path != norm_path and matching_ref(caller_path):
                 neighbors.append(NeighborSummary(
                     rel_path=caller_path,
                     relation="imported_by",

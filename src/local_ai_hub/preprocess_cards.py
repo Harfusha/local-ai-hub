@@ -2526,10 +2526,24 @@ class PreprocessCardsMixin(PreprocessState):
                 neighborhood_section = ""
                 try:
                     from .preprocess_context import find_file_neighbors, format_neighborhood_prompt_section
-                    with self._db_lock, services_module.closing(self._connect()) as con:
-                        neighbors = find_file_neighbors(con, root, str(item["path"]))
-                        if neighbors:
-                            neighborhood_section = format_neighborhood_prompt_section(neighbors) + "\n\n"
+                    if self.deterministic is not None:
+                        deadline = services_module.time.monotonic() + 1.0
+                        with services_module.closing(services_module.connect_sqlite(
+                            self.deterministic.db_path,
+                            timeout_seconds=min(1.0, self._sqlite_busy_seconds),
+                            read_only=True, wal=False,
+                        )) as facts_con:
+                            facts_con.set_progress_handler(
+                                lambda: int(services_module.time.monotonic() >= deadline), 1000,
+                            )
+                            facts_con.execute("BEGIN")
+                            with self._db_lock, services_module.closing(self._read_connection(deadline=deadline)) as con:
+                                neighbors = find_file_neighbors(
+                                    con, root, str(item["path"]), facts_con=facts_con,
+                                    expected_content_hash=source_hash,
+                                )
+                                if neighbors:
+                                    neighborhood_section = format_neighborhood_prompt_section(neighbors) + "\n\n"
                 except Exception as exc:
                     services_module.logger.debug("Neighborhood resolution failed for %s: %s", item["path"], exc)
 
