@@ -18,6 +18,39 @@ class _CaptureHandler:
         self.sent = (status_code, payload)
 
 
+def test_training_status_projects_recent_receipts_without_runtime_claims(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    job = {
+        "job_id": "job-one", "state": "complete", "revision": 4, "manifest_sha256": "a" * 64,
+        "recipe": {"task_type": "preprocessing_sft", "target": "qwen35_4b_q4_dflash2",
+                   "private_path": "private-path"},
+        "checkpoint": {"training_receipt": {"task_type": "preprocessing_sft",
+                       "adapter_sha256": "b" * 64, "private_path": "private-path"}},
+    }
+    store = SimpleNamespace(
+        list_training_jobs=lambda **_: [{"job_id": "job-one", "state": "complete", "revision": 4}],
+        get_job=lambda _: job,
+    )
+    app = SimpleNamespace(config={}, model_pipeline=store, _model_training_pipeline_status=lambda: {
+        "storage_status": "available", "example_count": 0, "by_stage": {},
+        "teacher_queue_count": 0, "teacher_queue_by_status": {},
+        "training_job_count": 1, "training_jobs_by_status": {"complete": 1},
+    })
+    monkeypatch.setattr(http_api_get.services_module, "APP", app)
+    handler = _CaptureHandler()
+    HttpGetMixin._handle_get_model_training_status(handler, {})
+    lifecycle = handler.sent[1]["model_lifecycle"]
+    assert lifecycle["preprocessing_qwen"]["artifact_status"] == "receipt_recorded"
+    assert lifecycle["preprocessing_qwen"]["artifact_sha256"] == "b" * 64
+    assert lifecycle["preprocessing_qwen"]["activation_status"] == "not_assessed"
+    assert lifecycle["preprocessing_qwen"]["qualification_status"] == "not_assessed"
+    assert lifecycle["embedding_nomic"]["artifact_status"] == "not_assessed"
+    assert "private-path" not in json.dumps(handler.sent[1])
+    job["revision"] = 5
+    assert http_api_get._training_recent_artifacts(store, [{"job_id": "job-one", "state": "complete", "revision": 4}]) == {}
+
+
 def test_training_status_is_aggregate_only_and_gaming_read(monkeypatch) -> None:
     status = {
         "storage_status": "available",

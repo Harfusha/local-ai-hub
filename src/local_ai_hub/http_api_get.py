@@ -146,7 +146,34 @@ def _training_decision_artifacts(value: Any) -> dict[str, Any]:
             "runtime_execution": runtime_execution}
 
 
-def _training_model_lifecycle(decision_artifacts: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _training_recent_artifacts(store: Any, items: list[dict] | None) -> dict[str, dict]:
+    """Project recorded receipts from at most the 25 most recent jobs."""
+    import sqlite3
+
+    from .training_role_artifact_status import training_role_artifact_status
+
+    read = getattr(store, "get_job", None)
+    if not callable(read) or not isinstance(items, list):
+        return {}
+    roles = {"nomic": "embedding_nomic", "qwen": "preprocessing_qwen", "gemma": "preprocessing_gemma"}
+    result = {}
+    for item in items[:25]:
+        if item.get("state") != "complete":
+            continue
+        try:
+            job = read(item["job_id"])
+            if not isinstance(job, dict) or job.get("state") != "complete" or job.get("revision") != item["revision"]:
+                continue
+            status = training_role_artifact_status(job)
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, sqlite3.Error):
+            continue
+        role = roles.get(status.get("role"))
+        if role and status.get("artifact_status") == "receipt_recorded" and role not in result:
+            result[role] = {key: value for key, value in status.items() if key != "role"}
+    return result
+
+
+def _training_model_lifecycle(decision_artifacts: dict[str, Any], recorded: dict | None = None) -> dict[str, dict[str, Any]]:
     """Expose per-role evidence states without inventing qualification or benchmark results."""
     registry_available = decision_artifacts.get("status") == "available"
     registered_roles = decision_artifacts.get("roles") if registry_available else {}
@@ -183,12 +210,16 @@ def _training_model_lifecycle(decision_artifacts: dict[str, Any]) -> dict[str, d
         "qualification_id": None,
         "activated_revision": None,
     }
-    return {
+    roles = {
         "decision": decision_state,
         "embedding_nomic": dict(unassessed),
         "preprocessing_qwen": dict(unassessed),
         "preprocessing_gemma": dict(unassessed),
     }
+    for role in ("embedding_nomic", "preprocessing_qwen", "preprocessing_gemma"):
+        if recorded and role in recorded:
+            roles[role] = recorded[role]
+    return roles
 
 
 def _training_capture_configuration(config: object) -> dict | None:
@@ -339,7 +370,9 @@ class HttpGetMixin:
             "artifact_status": "not_assessed",
             "activation_status": "not_assessed",
             "decision_artifacts": decision_artifacts,
-            "model_lifecycle": _training_model_lifecycle(decision_artifacts),
+            "model_lifecycle": _training_model_lifecycle(
+                decision_artifacts, _training_recent_artifacts(getattr(app, "model_pipeline", None), job_items)
+            ),
         })
 
     def _handle_host_stop_decision(self, root: str, query: dict[str, list[str]]) -> None:

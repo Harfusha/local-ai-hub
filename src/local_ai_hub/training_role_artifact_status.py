@@ -1,0 +1,84 @@
+"""Privacy-safe projection of durable training jobs. No model or file loading."""
+
+from collections.abc import Mapping
+import math
+import re
+from typing import Any
+
+_SHA = re.compile(r"[0-9a-f]{64}\Z")
+_TARGETS = {"qwen35_4b_q4_dflash2": "qwen", "gemma4_e2b_qat_q4": "gemma"}
+
+
+def _digest(value: Any) -> str | None:
+    return value if isinstance(value, str) and _SHA.fullmatch(value) else None
+
+
+def _metrics_recorded(value: Any) -> bool:
+    # Nomic records metrics by dimension. Presence does not establish quality.
+    if not isinstance(value, Mapping):
+        return False
+    for dimension, metrics in value.items():
+        if (not isinstance(dimension, str) or not re.fullmatch(r"[1-9][0-9]{0,4}", dimension)
+                or not isinstance(metrics, Mapping)):
+            continue
+        accuracy = metrics.get("triplet_accuracy")
+        count = metrics.get("triplet_count")
+        if (type(accuracy) in (int, float) and 0 <= accuracy <= 1
+                and math.isfinite(accuracy) and type(count) is int and count > 0):
+            return True
+    return False
+
+
+def training_role_artifact_status(job: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Project one stored job, never treating recorded metadata as verified files.
+
+    Caller selects the job from the durable store. Unknown recipes are ignored.
+    Runtime activation and qualification require separate authoritative evidence.
+    """
+    result = {"role": None, "artifact_status": "not_assessed",
+              "qualification_status": "not_assessed", "benchmark_status": "not_assessed",
+              "hardware_compatibility_status": "not_assessed", "activation_status": "not_assessed",
+              "artifact_sha256": None, "qualification_id": None, "activated_revision": None}
+    if not isinstance(job, Mapping) or not isinstance(job.get("recipe"), Mapping):
+        return result
+    recipe = job["recipe"]
+    task = recipe.get("task_type")
+    if task == "embedding_nomic_contrastive":
+        role = "nomic"
+    elif task == "preprocessing_sft":
+        role = _TARGETS.get(recipe.get("target")) if isinstance(recipe.get("target"), str) else None
+        if "target" not in recipe and recipe.get("trainer") == "preprocessing_sft_qwen35":
+            role = "qwen"
+    elif recipe.get("kind") == "decision_selected" and isinstance(recipe.get("role"), str):
+        role = "decision"
+    else:
+        role = None
+    if role is None:
+        return result
+    result["role"] = role
+    if job.get("state") != "complete" or not _digest(job.get("manifest_sha256")):
+        return result
+    checkpoint = job.get("checkpoint")
+    if not isinstance(checkpoint, Mapping):
+        return result
+    if role == "decision":
+        digest = _digest(checkpoint.get("artifact_sha256"))
+        if digest and _digest(checkpoint.get("report_sha256")):
+            result.update(artifact_status="receipt_recorded", artifact_sha256=digest)
+        return result
+    receipt = checkpoint.get("training_receipt")
+    if not isinstance(receipt, Mapping) or receipt.get("task_type") != task:
+        return result
+    if role == "nomic":
+        if receipt.get("run_manifest_sha256") != job["manifest_sha256"]:
+            return result
+        digest = _digest(receipt.get("model_tree_sha256"))
+    else:
+        digest = _digest(receipt.get("adapter_sha256"))
+        if digest is None and isinstance(receipt.get("adapter_sha256"), Mapping):
+            digest = _digest(receipt["adapter_sha256"].get("adapter_model.safetensors"))
+    if digest:
+        result.update(artifact_status="receipt_recorded", artifact_sha256=digest)
+        if role == "nomic" and _metrics_recorded(receipt.get("candidate_holdout")):
+            result["benchmark_status"] = "metrics_recorded"
+    return result
