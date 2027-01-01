@@ -31,8 +31,8 @@ def run(roles: list[str], seed: int, fixture: str = "legacy") -> dict:
     if (not roles or len(set(roles)) != len(roles) or not set(roles) <= allowed
             or type(seed) is not int or seed < 0):
         raise ValueError("distinct registered roles and nonnegative seed required")
-    if fixture not in ("legacy", "structured") or (fixture == "structured" and roles != ["context_budget"]):
-        raise ValueError("structured fixture requires context_budget only")
+    if fixture not in ("legacy", "structured") or (fixture == "structured" and not set(roles) <= {"context_budget", "retrieval_strategy"}):
+        raise ValueError("structured fixture supports context_budget and retrieval_strategy only")
     if any(not root.is_absolute() or root.resolve() != root.absolute()
            for root in (BENCHMARK_ROOT, MODEL_ROOT)):
         raise ValueError("canonical absolute AI storage paths required")
@@ -59,7 +59,7 @@ def run(roles: list[str], seed: int, fixture: str = "legacy") -> dict:
         role_models.mkdir()
         fixture_dir = role_evidence / "fixture"
         fixture_dir.mkdir()
-        manifest = (structured_manifest(fixture_dir, seed=seed) if fixture == "structured"
+        manifest = (structured_manifest(fixture_dir, seed=seed, role=role) if fixture == "structured"
                     else synthetic_manifest(fixture_dir, include_text=True, role=role))
         manifest_path = role_evidence / "manifest.json"
         _write_json(manifest_path, manifest)

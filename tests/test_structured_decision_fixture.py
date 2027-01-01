@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from tools.model_training.structured_decision_fixture import scenarios, structured_manifest
+from tools.model_training.structured_decision_fixture import retrieval_scenarios, scenarios, structured_manifest
 from tools.model_training.train_decision_classical import train_manifest
 from tools.model_training.train_decision_tfidf import train
 
@@ -24,6 +24,14 @@ def test_scenarios_are_reproducible_grouped_and_have_no_target_tokens():
     for sample, _ in rows:
         serialized = json.dumps(sample["input"]).lower()
         assert not any(option in serialized for option in sample["allowed_options"])
+
+
+def test_retrieval_signals_do_not_contain_target_labels():
+    rows = list(retrieval_scenarios())
+    assert rows == list(retrieval_scenarios())
+    assert {label for _, label in rows} == {None, "ast_graph", "hybrid", "lexical_bm25", "dense_rag"}
+    for sample, _ in rows:
+        assert not any(option in json.dumps(sample["input"]) for option in sample["allowed_options"])
 
 
 def test_structured_fixture_trains_both_cpu_candidates(tmp_path):
