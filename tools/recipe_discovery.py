@@ -91,6 +91,17 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         attempted_experiment_ids=attempted_experiment_ids,
         schedule_candidate_id=value.get("schedule_candidate_id"),
     )
+    if "tuning_policy" in value:
+        from local_ai_hub.recipe_autotuning import plan_discovery_tuning
+        from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
+
+        policy = value["tuning_policy"]
+        required = {"quality_floor", "maximum_quality_spread", "maximum_duration_ratio"}
+        if not isinstance(policy, dict) or not required <= set(policy) or set(policy) - required - {"max_proposals", "priorities"}:
+            raise ValueError("recipe_tuning_policy_invalid")
+        if state_dir is None:
+            raise ValueError("recipe_tuning_state_unavailable")
+        result.update(plan_discovery_tuning(RecipeCandidateStore(Path(state_dir)), result, policy))
     if probe_request is not None:
         if candidate_catalog != "selected_stock_models" or probe_request == "-":
             raise ValueError("runtime probe requires the stock catalog and a separate request file")

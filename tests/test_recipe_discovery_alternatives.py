@@ -81,6 +81,30 @@ def test_unmatched_custom_catalog_guidance_reaches_cli_and_api(tmp_path):
     ]
 
 
+def test_cli_tuning_policy_matches_api_and_requires_state(tmp_path, monkeypatch):
+    import json
+    from tools.recipe_discovery import _read_input
+    from local_ai_hub.http_routes_post import build_recipe_discovery_response
+    from local_ai_hub import state_paths
+
+    payload = {"role": "fast_code", "hardware": {}, "candidates": [],
+               "tuning_policy": {"quality_floor": 0.9, "maximum_quality_spread": 0.02,
+                                 "maximum_duration_ratio": 1.1}}
+    source = tmp_path / "request.json"
+    source.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda *_a, **_kw: tmp_path)
+    with pytest.raises(ValueError, match="recipe_tuning_state_unavailable"):
+        _read_input(str(source))
+    cli = _read_input(str(source), state_dir=str(tmp_path))
+    api = build_recipe_discovery_response(payload, config={})
+    for key in ("tuning", "tuning_by_candidate", "tuning_deferred_candidate_ids"):
+        assert cli[key] == api[key]
+    payload["tuning_policy"] = {"unexpected": True}
+    source.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="recipe_tuning_policy_invalid"):
+        _read_input(str(source), state_dir=str(tmp_path))
+
+
 def test_nearest_qualified_recipes_are_separate_from_unqualified_candidates(tmp_path):
     import json
     from tools.recipe_discovery import _read_input
