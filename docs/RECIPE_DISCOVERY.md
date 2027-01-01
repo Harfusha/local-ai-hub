@@ -313,6 +313,20 @@ The selected action must match the file. The Hub checks the local operator,
 journal identity, expiry and configuration revision. No action restarts a
 service or proves runtime activation.
 
+## Combined stock preparation
+
+For qualified embedding or vision plans, the local operator can request staging
+and bounded native smoke together using
+`tools/desktop_dispatch_recipe_staging.py --request <file> --sha256 <digest> --confirm
+--authorize-smoke --memory-limit-mib <limit>`. CUDA also requires
+`--vram-budget-mib <limit>`. Add `--authorize-downloads` only when downloads
+are approved. The request uses the existing staging fields and canonical model
+and runtime roots. The Hub rechecks the plan and exclusive capacity before
+smoke. The result retains stage and signed smoke evidence; settings and runtime
+activation remain separate. If smoke is unconfirmed, inspect the returned
+stage receipt and journal before any further operation. CPU preprocessing
+continues to use its dedicated smoke operation.
+
 ## Local CPU embedding comparison
 
 The same local operator route accepts `evaluate_cpu_embedding_recipes` for

@@ -1,0 +1,87 @@
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from local_ai_hub import recipe_stock_preparation as prep
+
+
+@pytest.fixture
+def setup_preparation(tmp_path, monkeypatch):
+    from local_ai_hub import (http_server, operational_mode, recipe_stock_staging,
+                              recipe_stock_installation, recipe_staged_stock_smoke,
+                              recipe_cpu_smoke_admission, selected_pack_installer)
+
+    model_root, runtime_root = tmp_path / "models", tmp_path / "runtime"
+    model_root.mkdir()
+    runtime_root.mkdir()
+    model, runtime = model_root / "model", runtime_root / "runtime"
+    model.write_bytes(b"model")
+    runtime.write_bytes(b"runtime")
+    stage = SimpleNamespace(members=[
+        SimpleNamespace(kind="model", destination=str(model)),
+        SimpleNamespace(kind="runtime", destination=str(runtime)),
+    ])
+    mode, events = object(), []
+    monkeypatch.setattr(operational_mode, "load_operational_mode", lambda _: mode)
+    monkeypatch.setattr(selected_pack_installer, "selected_stock_recipe_candidates",
+                        lambda _: [{"id": "cpu", "recipe": {"threads": 4}}])
+    monkeypatch.setattr(selected_pack_installer, "parse_stage_receipt", lambda *a, **k: stage)
+    monkeypatch.setattr(recipe_stock_installation, "_read_evidence", lambda *a: b"stage")
+    def stage_pack(*a, **kw):
+        events.append("stage")
+        return {"stage_receipt_sha256": "b" * 64, "activation_authorized": False}
+    monkeypatch.setattr(recipe_stock_staging, "stage_local_qualified_stock_recipe", stage_pack)
+    monkeypatch.setattr(recipe_cpu_smoke_admission, "CpuStockSmokeAdmission", lambda **kw: kw)
+    monkeypatch.setattr(http_server, "_invoke_cancellable_request",
+                        lambda registry, run, payload, **kw: run(payload, cancel_event=SimpleNamespace(is_set=lambda: False)))
+    def smoke(*a, **kw):
+        assert kw["authority_current"]() and kw["cpu_admission"]["cpu_threads"] == 4
+        assert kw["model_root"] == model_root and kw["runtime_root"] == runtime_root
+        events.append("smoke")
+        return {"status": "native_smoke_passed", "smoke_receipt_sha256": "c" * 64}
+    monkeypatch.setattr(recipe_staged_stock_smoke, "run_staged_stock_smoke", smoke)
+    args = dict(local={"plan": {"profile_id": "cpu", "plan_sha256": "a" * 64,
+                              "manifest_sha256": "d" * 64, "actual_capability": {"backend": "cpu"}},
+                       "hardware_evidence": {"static_capabilities": {"installed_physical_ram_bytes": 8192 * 1024**2}}},
+                expected_plan_sha256="a" * 64, artifact_store_root=tmp_path / "cas",
+                model_root=model_root, runtime_root=runtime_root, staging_authorized=True,
+                smoke_authorized=True, downloads_authorized=False,
+                memory_limit_mib=1024, vram_budget_mib=None, trusted_public_keys=(),
+                selection_policy=None, scheduler=object(), mode=mode,
+                expiry=datetime.now(timezone.utc) + timedelta(minutes=5), connection=object())
+    return args, events
+
+
+def test_prepare_stages_then_smokes_without_activation(tmp_path, setup_preparation):
+    args, events = setup_preparation
+    result = prep.prepare_qualified_stock_recipe(tmp_path, "embedding", **args)
+    assert events == ["stage", "smoke"]
+    assert result["status"] == "native_smoke_passed" and result["smoke_receipt_sha256"] == "c" * 64
+    assert result["activation_authorized"] is False and result["runtime_active"] is False
+
+
+def test_failed_smoke_retains_stage_and_prevents_retry(tmp_path, setup_preparation, monkeypatch):
+    from local_ai_hub import recipe_staged_stock_smoke
+    args, events = setup_preparation
+    def fail(*a, **kw):
+        raise RuntimeError("unconfirmed")
+    monkeypatch.setattr(recipe_staged_stock_smoke, "run_staged_stock_smoke", fail)
+    result = prep.prepare_qualified_stock_recipe(tmp_path, "embedding", **args)
+    assert events == ["stage"] and result["stage_receipt_sha256"] == "b" * 64
+    assert result["do_not_retry"] and result["activation_authorized"] is False
+
+
+def test_missing_consent_never_stages(tmp_path, setup_preparation):
+    args, events = setup_preparation
+    for flag in ("staging_authorized", "smoke_authorized"):
+        with pytest.raises(ValueError, match="authorization_required"):
+            prep.prepare_qualified_stock_recipe(tmp_path, "embedding", **{**args, flag: False})
+    assert events == []
+
+
+def test_invalid_budget_never_stages(tmp_path, setup_preparation):
+    args, events = setup_preparation
+    with pytest.raises(ValueError, match="plan_or_budget_invalid"):
+        prep.prepare_qualified_stock_recipe(tmp_path, "embedding", **{**args, "memory_limit_mib": 100000})
+    assert events == []

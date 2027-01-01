@@ -26,16 +26,27 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
     from .selected_stock_packs import RECIPE_MANIFESTS
 
     supported_roles = {manifest.role for manifest in RECIPE_MANIFESTS.values()}
+    preparing = type(payload) is dict and payload.get("action") == "prepare_qualified_stock_recipe"
     required = {"action", "confirm", "run_id", "valid_until", "role", "expected_plan_sha256",
                 "artifact_store_root", "model_root", "runtime_root", "authorize_downloads"}
+    if preparing:
+        required |= {"authorize_smoke", "memory_limit_mib"}
+    optional = {"artifact_paths", "selection_policy"} | ({"vram_budget_mib"} if preparing else set())
     if (type(payload) is not dict or not required <= set(payload)
-            or set(payload) - required - {"artifact_paths", "selection_policy"}
-            or payload.get("action") != "stage_qualified_stock_recipe" or payload.get("confirm") is not True
+            or set(payload) - required - optional
+            or payload.get("action") not in ("stage_qualified_stock_recipe", "prepare_qualified_stock_recipe")
+            or (preparing and payload.get("authorize_smoke") is not True)
+            or payload.get("confirm") is not True
             or type(payload.get("authorize_downloads")) is not bool
             or type(payload.get("role")) is not str or payload["role"] not in supported_roles
             or type(payload.get("expected_plan_sha256")) is not str
             or not _SHA.fullmatch(payload["expected_plan_sha256"])):
         return _hold("qualified_staging_request_invalid", 400)
+    if preparing and (payload["role"] not in ("embedding", "vision")
+            or type(payload["memory_limit_mib"]) is not int or not 512 <= payload["memory_limit_mib"] <= 32768
+            or ("vram_budget_mib" in payload and (type(payload["vram_budget_mib"]) is not int
+                or not 512 <= payload["vram_budget_mib"] <= 131072))):
+        return _hold("qualified_preparation_request_invalid", 400)
     run_id = payload["run_id"]
     if (type(run_id) is not str or not _RUN.fullmatch(run_id)
             or headers.get("X-LocalAI-Request-ID") != run_id
@@ -65,6 +76,8 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
         mode = load_operational_mode(state)
         if mode.degraded or mode.mode not in ("active", "preprocessing"):
             return _hold("qualified_staging_mode_unavailable")
+        if preparing and (paths[1] != Path("C:/AI/models") or paths[2] != state / "runtime"):
+            return _hold("qualified_preparation_request_invalid", 400)
         jobs = app.async_jobs
         token = jobs.try_begin_exclusive_resource_release()
         if type(token) is not str or not _RUN.fullmatch(token):
@@ -74,6 +87,36 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
         if jobs.inference_actions_active() is not False or load_operational_mode(state) != mode:
             return _hold("qualified_staging_resource_busy")
         keys = app.config.get("recipe_discovery", {}).get("trusted_public_keys", [])
+        if preparing:
+            status, stats = app.scheduler.status(), jobs.stats()
+            counts = stats.get("counts") if type(stats) is dict else None
+            if (type(status) is not dict or any(type(status.get(k)) is not int or status[k] != 0
+                    for k in ("inflight", "queued", "pending_jobs_total"))
+                    or status.get("switching") is not False or status.get("background_gpu_lease") is not False
+                    or status.get("gpu_admission_state") != "available"
+                    or type(status.get("background_cpu")) is not dict
+                    or status["background_cpu"].get("active_leases") != 0
+                    or type(counts) is not dict or stats.get("counts_truncated") is not False
+                    or any(counts.get(k, 0) != 0 for k in ("queued", "running"))
+                    or services._ACTIVE_DELEGATES.active_count() != 0):
+                return _hold("qualified_staging_resource_busy")
+            from .recipe_stock_installation import plan_local_qualified_stock_installation
+            from .recipe_stock_preparation import prepare_qualified_stock_recipe
+            policy = payload.get("selection_policy")
+            local = plan_local_qualified_stock_installation(state, payload["role"], trusted_public_keys=keys,
+                **({"selection_policy": policy} if policy is not None else {}))
+            if local["plan"]["plan_sha256"] != payload["expected_plan_sha256"]:
+                return _hold("qualified_install_plan_changed")
+            dispatched = True
+            return prepare_qualified_stock_recipe(
+                state, payload["role"], local=local, expected_plan_sha256=payload["expected_plan_sha256"],
+                artifact_store_root=paths[0], model_root=paths[1], runtime_root=paths[2],
+                staging_authorized=payload["confirm"], smoke_authorized=payload["authorize_smoke"],
+                downloads_authorized=payload["authorize_downloads"], memory_limit_mib=payload["memory_limit_mib"],
+                vram_budget_mib=payload.get("vram_budget_mib"), trusted_public_keys=keys,
+                selection_policy=policy, artifact_paths=payload.get("artifact_paths"), scheduler=app.scheduler, mode=mode, expiry=expiry,
+                connection=handler.connection,
+            )
         from .recipe_stock_staging import stage_local_qualified_stock_recipe
 
         # Complete transactional writes even if the client disconnects.

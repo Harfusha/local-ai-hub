@@ -32,6 +32,21 @@ def test_staging_request_binds_confirmation_and_digest(tmp_path):
         staging.prepare_request(args, root=tmp_path / "elsewhere")
 
 
+def test_combined_preparation_requires_explicit_smoke_and_budget(tmp_path):
+    args = request_file(tmp_path)
+    prepared = staging.prepare_request({**args, "smoke_confirmed": True, "memory_limit_mib": 1024}, root=tmp_path)
+    assert prepared["action"] == "prepare_qualified_stock_recipe" and prepared["authorize_smoke"] is True
+    assert prepared["authorize_downloads"] is False
+    for extra in ({"smoke_confirmed": True}, {"memory_limit_mib": 1024},
+                  {"smoke_confirmed": True, "memory_limit_mib": True},
+                  {"smoke_confirmed": False, "vram_budget_mib": 1024}):
+        with pytest.raises(ValueError):
+            staging.prepare_request({**args, **extra}, root=tmp_path)
+    with pytest.raises(ValueError):
+        staging.prepare_request({**request_file(tmp_path, role="preprocessing"),
+                                 "smoke_confirmed": True, "memory_limit_mib": 1024}, root=tmp_path)
+
+
 def test_staging_rejects_embedded_authorization_and_unknown_role(tmp_path):
     for changes in ({"authorize_downloads": True}, {"role": "unknown"}, {"expected_plan_sha256": "bad"}):
         with pytest.raises(ValueError):

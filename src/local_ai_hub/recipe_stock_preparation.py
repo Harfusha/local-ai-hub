@@ -1,0 +1,108 @@
+"""Prepare an exact qualified pack and smoke it under one operator request."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+import time
+from typing import Any
+
+
+def prepare_qualified_stock_recipe(
+    state: Path, role: str, *, local: dict, expected_plan_sha256: str,
+    artifact_store_root: Path, model_root: Path, runtime_root: Path,
+    staging_authorized: bool, smoke_authorized: bool, downloads_authorized: bool,
+    memory_limit_mib: int, vram_budget_mib: int | None,
+    artifact_paths: dict[str, str] | None = None,
+    trusted_public_keys: tuple[str, ...], selection_policy: dict | None,
+    scheduler: Any, mode: Any, expiry: datetime, connection: Any,
+) -> dict:
+    """Caller owns the exclusive resource fence and explicit stage/smoke consent."""
+    from . import http_server as services
+    from .operational_mode import load_operational_mode
+    from .recipe_cpu_smoke_admission import CpuStockSmokeAdmission
+    from .recipe_staged_stock_smoke import run_staged_stock_smoke
+    from .recipe_staged_stock_smoke_http import _cuda_admission
+    from .recipe_stock_installation import _read_evidence
+    from .recipe_stock_staging import stage_local_qualified_stock_recipe
+    from .selected_pack_installer import PortablePackError, parse_stage_receipt, selected_stock_recipe_candidates
+
+    if staging_authorized is not True or smoke_authorized is not True or type(downloads_authorized) is not bool:
+        raise PortablePackError("qualified_preparation_authorization_required")
+    plan = local["plan"]
+    ram = local["hardware_evidence"]["static_capabilities"]["installed_physical_ram_bytes"]
+    backend = plan["actual_capability"].get("backend")
+    candidates = [c for c in selected_stock_recipe_candidates(role) if c["id"] == plan["profile_id"]]
+    threads = candidates[0]["recipe"].get("threads") if len(candidates) == 1 else None
+    if (role not in ("embedding", "vision") or plan["plan_sha256"] != expected_plan_sha256
+            or type(ram) is not int or type(memory_limit_mib) is not int
+            or not 512 <= memory_limit_mib <= min(32768, ram // 1024**2)
+            or type(threads) is not int or threads < 1
+            or backend not in ("cpu", "cuda")
+            or (backend == "cpu" and (role != "embedding" or vram_budget_mib is not None))
+            or (backend == "cuda" and (type(vram_budget_mib) is not int
+                                       or not 512 <= vram_budget_mib <= 131072))):
+        raise PortablePackError("qualified_preparation_plan_or_budget_invalid")
+
+    cancel = [None]
+    deadline = time.monotonic() + 180
+
+    def current():
+        return (not (cancel[0] is not None and cancel[0].is_set())
+                and time.monotonic() < deadline and datetime.now(timezone.utc) < expiry
+                and load_operational_mode(state) == mode)
+
+    if not current():
+        raise PortablePackError("qualified_preparation_authority_lost")
+    if backend == "cuda":
+        _cuda_admission(scheduler, local, current, vram_budget_mib)
+    staged = stage_local_qualified_stock_recipe(
+        state, role, expected_plan_sha256=expected_plan_sha256, artifact_store_root=artifact_store_root,
+        model_root=model_root, runtime_root=runtime_root, staging_authorized=True,
+        downloads_authorized=downloads_authorized, artifact_paths=artifact_paths, trusted_public_keys=trusted_public_keys,
+        selection_policy=selection_policy,
+    )
+    digest = staged["stage_receipt_sha256"]
+    # Staging may take longer than the smoke budget. Start that budget only now.
+    deadline = time.monotonic() + 180
+    try:
+        if not current():
+            raise PortablePackError("qualified_preparation_authority_lost")
+        raw = _read_evidence(state, "stage", digest)
+        stage = parse_stage_receipt(raw, expected_sha256=digest)
+        roots = {"model": set(), "runtime": set()}
+        for member in stage.members:
+            path = Path(member.destination)
+            base = model_root if member.kind == "model" else runtime_root if member.kind == "runtime" else None
+            if (base is None or path.resolve(strict=True) != path or not path.is_relative_to(base)
+                    or not path.is_file()):
+                raise PortablePackError("qualified_preparation_stage_path_invalid")
+            roots[member.kind].add(path.parent)
+        if any(len(paths) != 1 for paths in roots.values()):
+            raise PortablePackError("qualified_preparation_stage_path_invalid")
+
+        def run(_payload, *, cancel_event):
+            cancel[0] = cancel_event
+            if not current():
+                raise PortablePackError("qualified_preparation_authority_lost")
+            cpu = gpu = None
+            if backend == "cpu":
+                cpu = CpuStockSmokeAdmission(scheduler=scheduler, profile_id=plan["profile_id"],
+                    manifest_sha256=plan["manifest_sha256"], required_memory_bytes=memory_limit_mib * 1024**2,
+                    cpu_threads=threads, authority_current=current)
+            else:
+                gpu = _cuda_admission(scheduler, local, current, vram_budget_mib)
+            return run_staged_stock_smoke(
+                state, role, expected_plan_sha256=expected_plan_sha256, stage_receipt_sha256=digest,
+                model_root=next(iter(roots["model"])), runtime_root=next(iter(roots["runtime"])),
+                authority_current=current, smoke_authorized=True, trusted_public_keys=trusted_public_keys,
+                selection_policy=selection_policy, cpu_admission=cpu, gpu_admission=gpu,
+            )
+
+        smoke = services._invoke_cancellable_request(services._ACTIVE_DELEGATES, run, {}, connection=connection)
+        if not isinstance(smoke, dict) or smoke.get("status") != "native_smoke_passed":
+            raise PortablePackError("qualified_preparation_smoke_unconfirmed")
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError, OverflowError):
+        return {"success": False, "status": "staged_smoke_unconfirmed", "stage_receipt_sha256": digest,
+                "plan_sha256": expected_plan_sha256, "do_not_retry": True, "activation_authorized": False}
+    return {"success": True, **staged, **smoke, "status": "native_smoke_passed",
+            "activation_authorized": False, "runtime_active": False}

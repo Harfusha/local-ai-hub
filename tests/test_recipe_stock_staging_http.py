@@ -38,6 +38,29 @@ def test_staging_roles_follow_recipe_manifests(tmp_path, monkeypatch):
     assert handle_qualified_stock_staging(handler, {**payload, "role": []})["status_code"] == 400
 
 
+def test_preparation_requires_separate_smoke_consent_and_idle_resources(tmp_path, monkeypatch):
+    from pathlib import Path
+    from local_ai_hub import http_server, operational_mode, state_paths
+
+    handler, payload = request(tmp_path)
+    payload.update(action="prepare_qualified_stock_recipe", authorize_smoke=True, memory_limit_mib=1024,
+                   model_root="C:/AI/models", runtime_root=str(tmp_path / "runtime"))
+    assert handle_qualified_stock_staging(handler, {**payload, "authorize_smoke": False})["status_code"] == 400
+    assert handle_qualified_stock_staging(handler, {**payload, "memory_limit_mib": True})["status_code"] == 400
+    releases = []
+    jobs = SimpleNamespace(try_begin_exclusive_resource_release=lambda: "c" * 32,
+                           register_resource_release_worker=lambda *a: True,
+                           end_resource_release=lambda token: releases.append(token),
+                           inference_actions_active=lambda: False,
+                           stats=lambda: {"counts": {}, "counts_truncated": False})
+    scheduler = SimpleNamespace(status=lambda: {"inflight": 1})
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={}, async_jobs=jobs, scheduler=scheduler))
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(operational_mode, "load_operational_mode", lambda _: SimpleNamespace(mode="active", degraded=False))
+    result = handle_qualified_stock_staging(handler, payload)
+    assert result["error_code"] == "qualified_staging_resource_busy" and releases == ["c" * 32]
+
+
 def test_staging_rejects_nonlocal_and_unjournaled_requests(tmp_path):
     handler, payload = request(tmp_path)
     handler.headers["Origin"] = "https://example.org"
