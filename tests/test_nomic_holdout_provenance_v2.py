@@ -177,6 +177,38 @@ def test_cross_scope_duplicate_prior_identity_requires_exact_metadata():
         _verify(_setup(candidate, prior))
 
 
+@pytest.mark.parametrize("field", ["source_family", "query_family", "source_sha256", "text"])
+def test_distinct_prior_ids_cannot_contradict_lineage_across_scopes(field):
+    first = _row("training", kind="query")
+    second = _row("previous", kind="query")
+    second[field] = first[field]
+    if field == "text":
+        second[field] = "search_query: " + first[field].upper()
+    prior = {"train": [first], "prior_eval": [_row("evaluation")], "tuning": [second]}
+    calls = []
+    with pytest.raises(ValueError, match="lineage"):
+        _verify(_setup(prior=prior), callback=lambda *args: calls.append(args) or True)
+    assert not calls
+
+
+@pytest.mark.parametrize("count", [True, 1.0])
+def test_independent_inventory_count_must_be_an_integer(count):
+    parts = _setup()
+    expected = parts[3]
+    inventory = expected["prior_inventory"]
+    # Independent records must not alias the receipt under test.
+    expected["prior_inventory"] = {**inventory, "train": {**inventory["train"], "count": count}}
+    with pytest.raises(ValueError, match="independent"):
+        _verify(parts)
+
+
+def test_normalized_query_role_prefix_cannot_mask_prior_exposure():
+    prior = {"train": [_row("training", text="  SEARCH_QUERY:\tShort phrase")],
+             "prior_eval": [_row("evaluation")], "tuning": [_row("tune")]}
+    with pytest.raises(ValueError, match="overlap"):
+        _verify(_setup([_row("candidate", kind="query", text="short phrase")], prior))
+
+
 def test_identical_duplicate_id_within_one_roster_is_rejected():
     candidate = [_row("candidate-only")]
     shared = _row("shared-prior")

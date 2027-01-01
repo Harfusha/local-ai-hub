@@ -5,6 +5,7 @@ authenticate custody, signatures, split completeness or promotion eligibility.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
 import json
@@ -53,22 +54,30 @@ def _timestamp(value: Any, label: str) -> str:
 
 
 def _normalize(text: str) -> str:
-    for prefix in ("search_query: ", "search_document: "):
-        if text.startswith(prefix):
-            text = text[len(prefix):]
-            break
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+    normalized = " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+    for prefix in ("search_query:", "search_document:"):
+        if normalized == prefix:
+            return ""
+        if normalized.startswith(prefix + " "):
+            return normalized[len(prefix) + 1:]
+    return normalized
 
 
-def _row_roster(rows: Any, label: str) -> tuple[list[dict[str, Any]], list[str]]:
+@dataclass
+class _Lineage:
+    source_group: dict[str, str] = field(default_factory=dict)
+    source_hash: dict[str, str] = field(default_factory=dict)
+    query_group: dict[str, str] = field(default_factory=dict)
+    normalized_lineage: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+
+def _row_roster(rows: Any, label: str, lineage: _Lineage) -> tuple[list[dict[str, Any]], list[str]]:
     if type(rows) is not list or not rows or len(rows) > 10_000:
         raise ValueError(f"{label} roster unavailable or outside bounds")
     by_id: dict[str, dict[str, Any]] = {}
     texts = []
-    source_group: dict[str, str] = {}
-    source_hash: dict[str, str] = {}
-    query_group: dict[str, str] = {}
-    normalized_lineage: dict[str, tuple[str, str]] = {}
+    source_group, source_hash = lineage.source_group, lineage.source_hash
+    query_group, normalized_lineage = lineage.query_group, lineage.normalized_lineage
     total_bytes = 0
     for row in rows:
         if type(row) is not dict or set(row) != _ROW_KEYS:
@@ -164,7 +173,7 @@ def verify_nomic_holdout_provenance_v2(*, receipt: dict[str, Any], candidate_row
     manifest_sha = _require_sha(receipt["manifest_sha256"], "manifest_sha256")
     _require_sha(expected.get("dataset_sha256"), "expected dataset_sha256")
     _require_sha(expected.get("manifest_sha256"), "expected manifest_sha256")
-    candidate, candidate_texts = _row_roster(candidate_rows, "candidate")
+    candidate, candidate_texts = _row_roster(candidate_rows, "candidate", _Lineage())
     if (type(receipt["candidate_roster"]) is not dict
             or type(receipt["candidate_roster"].get("count")) is not int
             or receipt["candidate_roster"] != {"count": len(candidate), "sha256": _digest(candidate)}):
@@ -175,8 +184,10 @@ def verify_nomic_holdout_provenance_v2(*, receipt: dict[str, Any], candidate_row
         raise ValueError("receipt prior inventory incomplete")
     all_prior_metadata = {}
     prior_texts = []
+    # Historical scopes share lineage even when their local row IDs differ.
+    prior_lineage = _Lineage()
     for scope in _SCOPES:
-        rows, texts = _row_roster(prior_rosters[scope], f"prior {scope}")
+        rows, texts = _row_roster(prior_rosters[scope], f"prior {scope}", prior_lineage)
         inventory = receipt["prior_inventory"][scope]
         if (type(inventory) is not dict or set(inventory) != {"count", "sha256"}
                 or type(inventory["count"]) is not int):
@@ -189,7 +200,11 @@ def verify_nomic_holdout_provenance_v2(*, receipt: dict[str, Any], candidate_row
                 raise ValueError("historic prior identity conflicts")
             all_prior_metadata[row["id"]] = row
         prior_texts.extend(texts)
-    expected_inventory = expected.get("prior_inventory")
+    expected_inventory = expected["prior_inventory"]
+    if (type(expected_inventory) is not dict or set(expected_inventory) != set(_SCOPES)
+            or any(type(entry) is not dict or type(entry.get("count")) is not int
+                   for entry in expected_inventory.values())):
+        raise ValueError("independent prior inventory invalid")
     if (dataset_sha != expected["dataset_sha256"] or manifest_sha != expected["manifest_sha256"]
             or receipt["prior_inventory"] != expected_inventory):
         raise ValueError("receipt differs from independently supplied expected pins")
