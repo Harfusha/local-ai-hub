@@ -114,3 +114,24 @@ def test_preprocessing_capture_fails_closed_for_unapproved_root_secrets_and_chan
         *args, {"summary": "safe"}, "preprocess-fixture-model", "0" * 64
     ) is None
     assert pipeline.list_records(retrieval_authorized=True) == []
+
+
+def test_preprocessing_capture_rejects_excluded_and_sensitive_paths(tmp_path):
+    root = tmp_path / "personal"
+    root.mkdir()
+    pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    owner = _capture_owner(root, pipeline)
+    excluded_paths = ("docs/module.py", ".private/module.py", "src/api_key.py")
+
+    for index, relative_path in enumerate(excluded_paths):
+        source_path = root / relative_path
+        source_path.parent.mkdir(parents=True, exist_ok=True)
+        source_path.write_text("def reserve(): return True\\n", encoding="utf-8")
+        source_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
+        captured = owner._capture_preprocessing_training_example(
+            str(root), {"path": relative_path}, str(index) * 64,
+            {"summary": "safe"}, "preprocess-fixture-model", source_hash,
+        )
+        assert captured is None
+
+    assert pipeline.list_records(retrieval_authorized=True) == []

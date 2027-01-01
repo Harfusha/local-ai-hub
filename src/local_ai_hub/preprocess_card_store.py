@@ -768,7 +768,11 @@ class PreprocessCardStoreMixin(PreprocessState):
         if (pipeline is None or not isinstance(capture_cfg, dict)
                 or capture_cfg.get("enabled") is not True or capture_cfg.get("mode") != "personal"):
             return None
-        from .laya_training_collector import _canonical_personal_root
+        from .laya_training_collector import (
+            _SENSITIVE_FILENAME,
+            _canonical_personal_root,
+            _excluded_components,
+        )
         from .training_capture import capture_payload_is_safe
         import hashlib
         from pathlib import Path
@@ -788,12 +792,19 @@ class PreprocessCardStoreMixin(PreprocessState):
                 or not isinstance(model, str) or not model.strip()):
             return None
         relative = Path(str(item["path"]))
-        if relative.is_absolute() or not relative.parts or any(part in ("", ".", "..") for part in relative.parts):
+        if (relative.is_absolute() or not relative.parts
+                or any(part in ("", ".", "..") for part in relative.parts)
+                or _excluded_components(relative.parts)
+                or _SENSITIVE_FILENAME.search(relative.stem)):
             return None
         root_path = Path(scope)
         try:
             source_path = (root_path / relative).resolve(strict=True)
-            source_path.relative_to(root_path)
+            resolved_relative = source_path.relative_to(root_path)
+            if (resolved_relative != relative
+                    or _excluded_components(resolved_relative.parts)
+                    or _SENSITIVE_FILENAME.search(resolved_relative.stem)):
+                return None
             if source_path.stat().st_size > 16_384:
                 return None
             raw_source = source_path.read_bytes()
