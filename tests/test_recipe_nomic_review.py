@@ -228,6 +228,7 @@ def test_recorded_owner_bridge_preserves_three_distinct_runs(tmp_path, monkeypat
             actual_capability=actual, artifact_store=ManagedArtifactStore(tmp_path / "cas"),
             model_root=str(tmp_path / "models"), runtime_root=str(tmp_path / "runtime"),
             prior_active_revision=None, owner_idle=lambda: False, register=lambda _: {},
+            smoke=lambda *_: pytest.fail("A busy owner must prevent native smoke"),
             unregister=lambda _: True, activate=lambda *_: "active", restore_active=lambda _: True,
             qualification_state_dir=tmp_path, qualified_version=version, qualification_hardware=hardware,
             activation_authorized=True,
@@ -247,9 +248,11 @@ def test_recorded_owner_bridge_preserves_three_distinct_runs(tmp_path, monkeypat
 
     tuning = plan_recipe_tuning(store, candidate, group_spec, quality_floor=0.85,
                                 maximum_quality_spread=0.02, maximum_duration_ratio=1.1)
-    assert tuning["baseline"]["status"] == "verified_stable"
+    # The legacy Nomic group does not bind retrieval metric, k and query count.
+    # It cannot authorize embedding tuning without that evidence.
+    assert tuning["baseline"]["status"] == "retrieval_evidence_required"
     assert tuning["baseline"]["id"] == group_id
-    assert tuning["proposals"] and tuning["proposals"][0]["kind"] == "single"
+    assert tuning["proposals"] == []
     assert published["candidate_version"]["qualification_review"]["review_sha256"] == report["review_sha256"]
     from local_ai_hub.recipe_qualification_signatures import export_signed_recipe, import_signed_recipe
 
