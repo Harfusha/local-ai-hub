@@ -894,6 +894,7 @@ class LocalAgentPipeline:
                         preference=mode, task_strategy=explorer_strategy,
                         seed_context=str(packed.get("context", "")),
                         bootstrap={"deterministic": deterministic, "code_index": graph},
+                        _internal_bootstrap_projection=True,
                         system_suffix=(preparation_prompt if preparation else "Return compact JSON when possible: hypotheses[{claim,confidence,evidence_ids}], candidate_files, missing_evidence. Identify only the minimum relevant surface."),
                         **laya_tool_callback_kwargs,
                     ) if can_use_tool_agent() else
@@ -1004,6 +1005,7 @@ class LocalAgentPipeline:
                         preference=mode, task_strategy=worker_strategy,
                         seed_context=f"EXPLORER STATE:\n{json_dumps(explorer.get('structured') or {'summary': explorer.get('text','')}, ensure_ascii=False, separators=(',',':'))}\n\nEVIDENCE:\n{packed.get('context','')}",
                         bootstrap={"deterministic": deterministic, "code_index": graph},
+                        _internal_bootstrap_projection=True,
                         system_suffix="Produce the smallest correct diagnosis/implementation plan, exact file/symbol actions, edge cases and validation. Return a concise flat list. Never nest bullet points or repeat section headers. Do not repeat evidence.",
                         **laya_tool_callback_kwargs,
                     )
@@ -1057,6 +1059,7 @@ class LocalAgentPipeline:
                             preference=mode, task_strategy=worker_strategy,
                             seed_context=f"FIRST PASS:\n{json_dumps(first_state, ensure_ascii=False, separators=(',',':'))}\n\nEVIDENCE:\n{packed.get('context','')}",
                             bootstrap={"deterministic": deterministic, "code_index": graph},
+                            _internal_bootstrap_projection=True,
                             system_suffix="Refinement of the same model: recheck the first result, correct concrete mistakes, remove unsupported claims, and return only the improved final actions/risks/validation as a concise flat list without nested bullets or repeating headers.",
                             **laya_tool_callback_kwargs,
                         )
@@ -1113,6 +1116,7 @@ class LocalAgentPipeline:
                         preference=mode, task_strategy=worker_strategy,
                         seed_context=f"CANDIDATE STATE:\n{json_dumps(worker.get('structured') or {'summary': worker.get('text','')}, ensure_ascii=False, separators=(',',':'))}\n\nEVIDENCE:\n{packed.get('context','')}",
                         bootstrap={"deterministic": deterministic, "code_index": graph},
+                        _internal_bootstrap_projection=True,
                         system_suffix="Terse technical output only: zero conversational filler. Recheck only material correctness gaps, unsafe assumptions, missed edge cases or missing validation. Return a flat list without nested bullets. If none, say NO_MATERIAL_ISSUE. Do not praise or restate.",
                         **laya_tool_callback_kwargs,
                     )

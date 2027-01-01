@@ -711,6 +711,7 @@ class ToolAwareLocalAgent:
         seed_context: str = "",
         system_suffix: str = "",
         bootstrap: dict[str, Any] | None = None,
+        _internal_bootstrap_projection: bool = False,
         profile: OllamaSubagentProfile | None = None,
         cancel_event: threading.Event | None = None,
         max_model_steps: int | None = None,
@@ -934,11 +935,19 @@ class ToolAwareLocalAgent:
             if pre:
                 context_parts.append(f"PREPROCESSED CACHE:\n{pre}")
             if prepared_bootstrap:
-                prompt_bootstrap = (prepared_bootstrap if bootstrap_snapshot else
-                                    _bootstrap_prompt_projection(prepared_bootstrap))
+                # Only a known internal pipeline producer can opt its ordinary
+                # explicit bootstrap into the existing prompt-only projection.
+                # Keep the original bootstrap for direct synthesis and policy,
+                # and preserve externally supplied bootstrap byte-for-byte.
+                internal_ordinary = (_internal_bootstrap_projection is True
+                                     and isinstance(prepared_bootstrap.get("deterministic"), dict)
+                                     and prepared_bootstrap["deterministic"].get("direct_answer") is False)
+                project_prompt = not bootstrap_snapshot or internal_ordinary
+                prompt_bootstrap = (_bootstrap_prompt_projection(prepared_bootstrap)
+                                    if project_prompt else prepared_bootstrap)
                 bounded_bootstrap = (
                     _bounded_ordinary_bootstrap(prompt_bootstrap, self.max_tool_chars)
-                    if not bootstrap_snapshot and prompt_bootstrap is prepared_bootstrap else None
+                    if project_prompt and prompt_bootstrap is prepared_bootstrap else None
                 )
                 context_parts.append("PRECOMPUTED INTELLIGENCE:\n" + (
                     bounded_bootstrap if bounded_bootstrap is not None else self._trim(prompt_bootstrap)
