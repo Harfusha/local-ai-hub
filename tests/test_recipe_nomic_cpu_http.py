@@ -109,17 +109,25 @@ def test_recipe_request_uses_existing_operator_fence_and_never_repeats(tmp_path,
         for _ in range(80):
             with auxiliary_call(model=NOMIC_V2_MOE_MODEL, kind="embedding", input_tokens=512):
                 pass
-        rows = [{"request_id": f"{i:064x}", "input_sha256": "a" * 64, "latency_ms": 1.0,
-                 "role": "query", "owner_identity_sha256": "b" * 64, "runtime_fingerprint": "c" * 64,
-                 "cleanup_confirmed": True, "cleanup_receipt_id": "d" * 64} for i in range(80)]
+        from local_ai_hub.embedding_retrieval_eval import parse_heldout_retrieval_dataset
+        from local_ai_hub.nomic_candidate_measurements import canonical_digest, holdout_request_identities
+
+        parsed, _ = parse_heldout_retrieval_dataset(inputs["dataset_raw"])
+        rows = [{"request_id": key, "input_sha256": sha, "latency_ms": 1.0, "language": language,
+                 "role": role, "owner_identity_sha256": "b" * 64, "runtime_fingerprint": "c" * 64,
+                 "cleanup_confirmed": True, "cleanup_receipt_id": "d" * 64}
+                for key, (role, language, sha) in holdout_request_identities(parsed, run_id).items()]
         return {"status": "observed_unreviewed", "activation_authorized": False, "owner_result": {
             "success": True, "candidate_only": True, "production_authorized": False,
             "cleanup_confirmed": True, "held_out_claimed_by_operator": True,
+            "schema": "nomic_embedding_retrieval_candidate.v1", "operator_id": parsed["operator_id"],
             "dataset_sha256": payload["dataset_sha256"], "host_fingerprint": "e" * 64,
             "runtime_fingerprint": "c" * 64, "total_elapsed_ms": 100.0, "request_count": 80,
             "requests": rows, "candidate_measurement": {
                 "peak_memory_bytes": 100, "peak_memory_basis": "retained_windows_job_peak_memory_used_bytes",
                 "cold_load_ms": 1.0, "terminal_sha256": "f" * 64,
+                "operator_attestation_sha256": canonical_digest(payload["heldout_attestation"]),
+                "producer": dict.fromkeys(("source_sha256", "service_sha256", "evaluator_sha256"), "d" * 64),
                 "provenance_status": "unverified_operator_assertion"},
             "qualification_receipt_issued": False, "activation_allowed": False,
             "model_digest": NOMIC_Q5_SHA256, "backend": "llama_cpp", "device": "cpu",

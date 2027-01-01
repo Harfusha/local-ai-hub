@@ -150,12 +150,16 @@ runtime fingerprints, one retained-owner peak, cold-load time, and terminal
 cleanup digests, plus rankings and retrieval metrics. It contains no vectors
 or source text. The service submits the entire request set through one
 registered-owner workload and validates its observation and terminal receipt.
-CPU responses also require the original terminal digest with exact JSON types.
-For CUDA, the HTTP handler and offline reviewer replay the same owner evidence
-against the ordered document and query inputs. An unexpected result field or
-extra public request field, including input text, causes the handler to withhold
+The HTTP handler checks both devices against the original operator ID,
+attestation digest and ordered document and query inputs. CPU responses
+also require the original terminal digest with exact JSON types. For CUDA,
+the HTTP handler and offline reviewer replay the same owner evidence.
+Unexpected fields in the result, measurement, producer or public request
+records, including input text, cause the handler to withhold
 the measurement and report an unconfirmed outcome. Failure responses allow
 only the error code, dataset digest, lifecycle flags and call accounting.
+Conflicting cleanup or terminal states and claims of production authority
+on a failure produce an unconfirmed outcome.
 It remains candidate-only: the operator
 declarations are not independent provenance proof, and the action does not
 issue qualification, change model configuration, publish an embedding space,

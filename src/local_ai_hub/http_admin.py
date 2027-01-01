@@ -58,6 +58,46 @@ _HOLDOUT_RESULT_FIELDS = {
 }
 
 
+def _valid_nomic_holdout_submission(
+    result: dict[str, Any], raw: bytes, *, run_id: str, operator_id: str,
+    attestation_sha256: str, cpu: bool,
+) -> bool:
+    """Bind the owner response to immutable inputs captured before dispatch."""
+    import re
+    from .embedding_retrieval_eval import parse_heldout_retrieval_dataset
+    from .nomic_candidate_measurements import holdout_request_identities, validated_cuda_holdout_session
+
+    fields = {"producer", "cold_load_ms", "peak_memory_bytes", "peak_memory_basis",
+              "runtime_manifest_sha256", "owner_identity_sha256", "terminal_sha256",
+              "operator_attestation_sha256", "provenance_status"}
+    fields.update({"cpu_capabilities_sha256", "preclose_peak_rss_bytes", "runtime_roster_sha256",
+                   "cpu_runtime_receipt", "cpu_terminal_receipt"} if cpu else {"observation_sha256", "cuda_session"})
+    try:
+        measurement = result["candidate_measurement"]
+        producer = measurement["producer"]
+        if (result.get("schema") != "nomic_embedding_retrieval_candidate.v1"
+                or result.get("operator_id") != operator_id
+                or measurement["operator_attestation_sha256"] != attestation_sha256
+                or not measurement.keys() <= fields
+                or type(producer) is not dict
+                or set(producer) != {"source_sha256", "service_sha256", "evaluator_sha256"}
+                or any(type(value) is not str or not re.fullmatch(r"[a-f0-9]{64}", value)
+                       for value in producer.values())):
+            return False
+        dataset, digest = parse_heldout_retrieval_dataset(raw)
+        if dataset["operator_id"] != operator_id or digest != result["dataset_sha256"]:
+            return False
+        if not cpu:
+            return validated_cuda_holdout_session(result, dataset, digest)["run_id"] == run_id
+        expected = holdout_request_identities(dataset, run_id)
+        return len(expected) == len(result["requests"]) and all(
+            key == row["request_id"] and identity == (row["role"], row["language"], row["input_sha256"])
+            for (key, identity), row in zip(expected.items(), result["requests"], strict=True)
+        )
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        return False
+
+
 def _valid_nomic_cpu_candidate_receipts(
     result: Any, *, expected_dataset_sha256: str, expected_manifest_sha256: str,
     expected_run_id: str, expected_count: int,
@@ -1171,7 +1211,7 @@ class HTTPAdminMixin:
         from pathlib import Path
         from datetime import datetime, timedelta, timezone
         from . import http_server as services_module
-        from .nomic_candidate_measurements import RUNTIME_ROSTER_SHA
+        from .nomic_candidate_measurements import RUNTIME_ROSTER_SHA, canonical_digest
         from .nomic_candidate_workload import SYNTHETIC_MANIFEST_SHA
         from .nomic_contract import NOMIC_V2_MOE_MODEL
         from .nomic_managed_preset import NOMIC_Q5_SHA256
@@ -1274,6 +1314,8 @@ class HTTPAdminMixin:
                         or attestation.get("valid_until") != valid_until):
                     return hold("nomic_holdout_attestation_invalid", 400)
                 dataset_path = payload["dataset_path"]
+                expected_operator = attestation["operator_id"]
+                expected_attestation_sha = canonical_digest(attestation)
                 expected_dataset_sha = payload["dataset_sha256"]
                 if (type(dataset_path) is not str or not dataset_path or type(expected_dataset_sha) is not str
                         or re.fullmatch(r"[a-f0-9]{64}", expected_dataset_sha) is None):
@@ -1418,6 +1460,11 @@ class HTTPAdminMixin:
                                 or not re.fullmatch(r"[a-z0-9_]{1,128}", result["error_code"])
                                 or set(result) - flags - {"success", "error_code", "dataset_sha256"}
                                 or any(type(result[key]) is not bool for key in flags.intersection(result))
+                                or result.get("candidate_only", True) is not True
+                                or any(result.get(key) for key in (
+                                    "production_authorized", "qualification_receipt_issued", "activation_allowed"))
+                                or (result.get("cleanup_confirmed") and result.get("cleanup_unconfirmed"))
+                                or (result.get("terminal") and (result.get("outcome_unknown") or result.get("in_progress")))
                                 or result.get("dataset_sha256", expected_dataset_sha) != expected_dataset_sha):
                             return hold("nomic_holdout_result_unconfirmed", 503, uncertain=True)
                         return {**result, "measurement_budget_usage": usage}
@@ -1478,17 +1525,10 @@ class HTTPAdminMixin:
                             or result.get("model_digest") != NOMIC_Q5_SHA256
                             or result.get("backend") != "llama_cpp" or result.get("device") != payload["device"]):
                         return hold("nomic_holdout_result_unconfirmed", 503, uncertain=True)
-                    if not cpu_holdout:
-                        from .embedding_retrieval_eval import parse_heldout_retrieval_dataset
-                        from .nomic_candidate_measurements import validated_cuda_holdout_session
-
-                        try:
-                            dataset, digest = parse_heldout_retrieval_dataset(raw)
-                            session = validated_cuda_holdout_session(result, dataset, digest)
-                        except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
-                            return hold("nomic_holdout_result_unconfirmed", 503, uncertain=True)
-                        if session["run_id"] != run_id:
-                            return hold("nomic_holdout_result_unconfirmed", 503, uncertain=True)
+                    if not _valid_nomic_holdout_submission(
+                            result, raw, run_id=run_id, operator_id=expected_operator,
+                            attestation_sha256=expected_attestation_sha, cpu=cpu_holdout):
+                        return hold("nomic_holdout_result_unconfirmed", 503, uncertain=True)
                     return {**result, "measurement_budget_usage": usage,
                             **({"recipe_experiment": recipe_summary} if recipe_summary is not None else {})}
                 if result.get("success") is True and (usage != {"auxiliary_calls": 80,

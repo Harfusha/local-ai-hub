@@ -709,6 +709,24 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
     assert route_calls == [(owner, 600.0, True)]
     assert all(not request["text"] for request in run_capture["requests"])
 
+    # Even internally consistent receipts must match the submitted request plan.
+    switched = json.loads(json.dumps(result))
+    evidence = switched["candidate_measurement"]
+    terminal = evidence["cpu_terminal_receipt"]
+    for rows in (terminal["requests"], switched["requests"]):
+        rows[0]["input_sha256"], rows[1]["input_sha256"] = rows[1]["input_sha256"], rows[0]["input_sha256"]
+    terminal["request_plan_sha256"] = canonical_digest([
+        {key: row[key] for key in ("request_id", "role", "language", "input_sha256")}
+        for row in terminal["requests"]])
+    terminal.pop("terminal_sha256")
+    evidence["terminal_sha256"] = terminal["terminal_sha256"] = canonical_digest(terminal)
+    for altered in (switched, {**result, "operator_id": "operator-2"},
+                    {**result, "candidate_measurement": {
+                        **result["candidate_measurement"], "operator_attestation_sha256": "0" * 64}}):
+        rejected = _cpu_admin_response(tmp_path, altered, raw, cpu_manifest, attestation)
+        assert rejected.get("error_code") == "nomic_holdout_result_unconfirmed"
+        assert rejected["outcome_unknown"] is True and "candidate_measurement" not in rejected
+
     # Egress must withhold the entire body if one otherwise valid row
     # unexpectedly includes the original input.
     exposed = [{**result["requests"][0], "text": "synthetic-private"}, *result["requests"][1:]]

@@ -1906,7 +1906,7 @@ class NomicMeasurementAdminTests(unittest.TestCase):
                     "request_count":80, "requests":requests, "candidate_only":True,
                     "production_authorized":False, "qualification_receipt_issued":False,
                     "activation_allowed":False, "cleanup_confirmed":True,
-                    "held_out_claimed_by_operator":True,
+                    "held_out_claimed_by_operator":True, "operator_id":"operator-1",
                     "dataset_sha256":hashlib.sha256(holdout_raw).hexdigest(),
                     "host_fingerprint":"f"*64, "runtime_fingerprint":"c"*64,
                     "total_elapsed_ms":40.0, "model_digest":DIGEST,
@@ -1916,6 +1916,8 @@ class NomicMeasurementAdminTests(unittest.TestCase):
                         "cold_load_ms":10.0,"observation_sha256":"d"*64,
                         "owner_identity_sha256":"a"*64, "runtime_manifest_sha256":digest,
                         "cuda_session":{}, "terminal_sha256":"e"*64,
+                        "operator_attestation_sha256":adapter.canonical_digest(kw["heldout_attestation"]),
+                        "producer":dict.fromkeys(("source_sha256", "service_sha256", "evaluator_sha256"), "d"*64),
                         "provenance_status":"unverified_operator_assertion"}}
             session.update(report["candidate_measurement"], run_id=run_id,
                            dataset_sha256=report["dataset_sha256"], host_fingerprint=report["host_fingerprint"],
@@ -2005,6 +2007,10 @@ class NomicMeasurementAdminTests(unittest.TestCase):
             "partial": lambda r: r.update(partial=True),
             "wrong host": lambda r: r.update(host_fingerprint="e" * 64),
             "wrong observation": lambda r: r["candidate_measurement"].update(observation_sha256="b" * 64),
+            "different operator": lambda r: r.update(operator_id="operator-2"),
+            "wrong attestation": lambda r: r["candidate_measurement"].update(operator_attestation_sha256="b" * 64),
+            "private measurement": lambda r: r["candidate_measurement"].update(text="fixture-private"),
+            "private producer": lambda r: r["candidate_measurement"]["producer"].update(text="fixture-private"),
             "private failure": lambda r: r.update(success=False, metadata={"text": "fixture-private"}),
             "private vectors": lambda r: r.update(rankings_vectors=[[1.0]]),
             "private success": lambda r: r.update(metadata={"text": "fixture-private"}),
@@ -2031,6 +2037,22 @@ class NomicMeasurementAdminTests(unittest.TestCase):
         self.assertEqual(result["error_code"], "nomic_holdout_candidate_cancelled")
         self.assertTrue(result["cancelled"])
         self.assertNotIn("requests", result)
+
+    def test_holdout_failure_cannot_claim_live_authority_or_conflicting_cleanup(self):
+        for changes in ({"activation_allowed": True}, {"production_authorized": True},
+                        {"qualification_receipt_issued": True}, {"candidate_only": False},
+                        {"cleanup_confirmed": True, "cleanup_unconfirmed": True},
+                        {"terminal": True, "outcome_unknown": True}):
+            def fail(report):
+                report.clear()
+                report.update(success=False, error_code="nomic_holdout_candidate_cancelled", **changes)
+
+            with self.subTest(changes=changes):
+                result, _ = self.admin_case("holdout", alter_holdout=fail)
+                self.assertEqual(result["error_code"], "nomic_holdout_result_unconfirmed")
+                self.assertIs(result["outcome_unknown"], True)
+                self.assertIs(result["production_authorized"], False)
+                self.assertNotIn("activation_allowed", result)
 
     def test_exclusive_resource_release_preserves_ordinary_reference_counts(self):
         from local_ai_hub.async_jobs import AsyncJobManager
