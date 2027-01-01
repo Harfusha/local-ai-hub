@@ -77,6 +77,29 @@ def test_local_estimation_uses_configured_central_root(monkeypatch, tmp_path):
 
 
 
+@pytest.mark.parametrize("role,profile,metric,value", [
+    ("preprocessing", "qwen-cuda-short-q4-dflash2-n7", "IFBench", 59.2),
+    ("preprocessing", "gemma-cpu-short-4k", "MMLU Pro", 60.0),
+    ("embedding", "nomic-notebook-cpu-batch8-t4", "MIRACL", 65.80),
+    ("vision", "qwen-vision-nvfp4-b13584-cuda", "MMMU Pro Vision", 70.1),
+])
+def test_publisher_reference_is_scoped_to_declared_artifact(role, profile, metric, value):
+    from local_ai_hub.recipe_discovery_alternatives import _comparison_evidence
+
+    candidate = next(c for c in selected_stock_recipe_candidates(role) if c["id"] == profile)
+    evidence = _comparison_evidence(candidate)
+    review = evidence["publisher_reference_review"]
+    assert evidence["documentation_review_scope"] == "original_model_card_only"
+    assert review["role"] == role
+    assert {row["name"]: row["value"] for row in review["benchmarks"]}[metric] == value
+    assert review["artifact_identity_verified"] is False
+    assert review["local_quality_verified"] is False
+    altered = {**candidate, "artifact_provenance": [
+        {**artifact, "revision": "0" * 40} for artifact in candidate["artifact_provenance"]
+    ]}
+    assert _comparison_evidence(altered)["publisher_reference_review"] is None
+
+
 def test_comparison_links_only_pinned_publisher_cards():
     from local_ai_hub.recipe_discovery_alternatives import _comparison_evidence
 

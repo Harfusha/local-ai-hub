@@ -20,6 +20,61 @@ _LLAMA_DOCS = (
 )
 
 
+# Publisher results describe the original model, not the quantized artifact or this host.
+# Match declared artifact repository and revision to avoid applying results to other builds.
+_PUBLISHER_REFERENCES = {
+    ("ggml-org/Qwen3.5-4B-GGUF", "8d43d974efc48399cb58957ad49c8b26bf5a109c"): {
+        "source": "https://huggingface.co/Qwen/Qwen3.5-4B",
+        "model": "Qwen3.5-4B",
+        "role": "preprocessing",
+        "benchmarks": [{"name": "IFBench", "value": 59.2, "unit": "publisher_score"},
+                       {"name": "LiveCodeBench v6", "value": 55.8, "unit": "publisher_score"}],
+    },
+    ("google/gemma-4-E2B-it-qat-q4_0-gguf", "675cff42a74c774d6cb76f76d8eacb49b48c9b93"): {
+        "source": "https://huggingface.co/google/gemma-4-E2B-it",
+        "model": "Gemma 4 E2B IT",
+        "role": "preprocessing",
+        "benchmarks": [{"name": "MMLU Pro", "value": 60.0, "unit": "percent"},
+                       {"name": "LiveCodeBench v6", "value": 44.0, "unit": "percent"}],
+    },
+    ("nomic-ai/nomic-embed-text-v2-moe-GGUF", "ffbcf4c99e5d617dda10ec8c0e9f75754b0cbb80"): {
+        "source": "https://huggingface.co/nomic-ai/nomic-embed-text-v2-moe",
+        "model": "Nomic Embed v2 MoE",
+        "role": "embedding",
+        "benchmarks": [{"name": "BEIR", "value": 52.86, "unit": "publisher_score"},
+                       {"name": "MIRACL", "value": 65.80, "unit": "publisher_score"}],
+    },
+    ("prithivMLmods/Qwen3.5-9B-NVFP4-GGUF", "f8f2233aa6e1710b3823c9329d42a5b124c46ff3"): {
+        "source": "https://huggingface.co/Qwen/Qwen3.5-9B",
+        "model": "Qwen3.5-9B",
+        "role": "vision",
+        "benchmarks": [{"name": "MMMU Pro Vision", "value": 70.1, "unit": "publisher_score"}],
+    },
+}
+
+
+def _publisher_reference(candidate: Mapping) -> dict | None:
+    artifacts = candidate.get("artifact_provenance")
+    if not isinstance(artifacts, (list, tuple)):
+        return None
+    matches = []
+    for artifact in artifacts:
+        if not isinstance(artifact, Mapping) or artifact.get("kind") != "model":
+            continue
+        repo, revision = artifact.get("repository"), artifact.get("revision")
+        if type(repo) is str and type(revision) is str:
+            reference = _PUBLISHER_REFERENCES.get((repo, revision))
+            if reference is not None:
+                matches.append(reference)
+    if len(matches) != 1:
+        return None
+    reference = matches[0]
+    return {**reference, "benchmarks": [dict(row) for row in reference["benchmarks"]],
+            "scope": "publisher_original_model_reference_only",
+            "artifact_identity_verified": False, "local_quality_verified": False,
+            "comparison_limit": "Quantization, workload and runtime differ. Measure the same held-out suite before ranking."}
+
+
 def _estimate_local_gguf(candidate: Mapping[str, Any], raw_path: str, model_root: Path, deadline: float) -> dict:
     """Inspect an explicitly named local GGUF header without loading or hashing weights.
 
@@ -114,7 +169,9 @@ def _comparison_evidence(candidate: Mapping[str, Any]) -> dict:
     receipt = receipt if (type(receipt) is str and len(receipt) == 64
                           and all(char in "0123456789abcdef" for char in receipt)) else None
     scope = candidate.get("historical_evidence_scope")
+    publisher = _publisher_reference(candidate)
     return {
+        "publisher_reference_review": publisher,
         "model_artifact_references": model,
         "publisher_model_cards": cards,
         "runtime_documentation": list(_LLAMA_DOCS) if str(candidate.get("backend_id", "")).startswith("llama_cpp:") else [],
@@ -123,7 +180,8 @@ def _comparison_evidence(candidate: Mapping[str, Any]) -> dict:
         "historical_scope": scope if type(scope) is str else None,
         "historical_evidence_status": "reference_only" if receipt else "unavailable",
         "comparable_benchmark_status": "requires_verified_same_workload_measurements",
-        "documentation_reviewed": False,
+        "documentation_reviewed": publisher is not None,
+        "documentation_review_scope": "original_model_card_only" if publisher else "unreviewed",
     }
 
 
