@@ -4,6 +4,31 @@ from local_ai_hub.recipe_discovery_alternatives import plan_discovery_alternativ
 from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
 
 
+def test_gpu_estimates_rank_over_budget_after_feasible_without_claiming_placement(monkeypatch, tmp_path):
+    import local_ai_hub.recipe_discovery_alternatives as module
+
+    candidates = [{"id": name, "model_id": name, "backend_id": "llama_cpp:rev:cuda",
+                   "qualification_status": "candidate", "recipe": {}} for name in ("large", "small", "unknown")]
+    plan = {"baseline": None, "hardware": {"available_resources": {"vram_mib": 1024}},
+            "rejected_candidates": [{"candidate_id": c["id"], "reasons": ["candidate_not_qualified"]}
+                                    for c in candidates]}
+    def estimate(candidate, *_args):
+        size = {"large": 2 * 1024**3, "small": 512 * 1024**2}.get(candidate["id"])
+        return {"status": "gguf_full_offload_scenario", "estimated_vram_bytes": size} if size else {"status": "unavailable"}
+    monkeypatch.setattr(module, "_estimate_local_gpu", estimate)
+    result = module.plan_discovery_alternatives(
+        plan, candidates, preferred_model_ids=("large",), local_model_paths={c["id"]: "local" for c in candidates},
+        model_config={"recipe_discovery": {"models_root": str(tmp_path)}},
+    )["alternatives"]
+    assert result[-1]["candidate_id"] == "large"
+    assert result[-1]["resource_assessment"]["status"] == "estimated_exceeds_available"
+    assert result[-1]["resource_assessment"]["comparisons"]["vram"]["estimated_headroom_bytes"] == -1024**3
+    assert result[-1]["resource_assessment"]["placement_verified"] is False
+    assert "review_memory_estimate_and_placement" in result[-1]["next_actions"]
+    assert next(r for r in result if r["candidate_id"] == "unknown")["resource_assessment"]["status"] == "unknown"
+    assert next(r for r in result if r["candidate_id"] == "small")["resource_assessment"]["status"] == "within_reported_estimate"
+
+
 def test_local_estimation_uses_configured_central_root(monkeypatch, tmp_path):
     import local_ai_hub.recipe_discovery_alternatives as module
 

@@ -161,6 +161,30 @@ def _estimate_local_gpu(candidate: Mapping[str, Any], raw_path: str, model_root:
     }
 
 
+def _resource_assessment(estimate: Mapping, available: Mapping) -> dict:
+    """Compare advisory peak estimates to reported free memory without claiming fit."""
+    comparisons = {}
+    for kind in ("ram", "vram"):
+        required = estimate.get(f"{kind}_bytes")
+        if type(required) is not int or required <= 0:
+            continue
+        free = None
+        for unit, multiplier in (("mib", 1024**2), ("gib", 1024**3)):
+            value = available.get(f"{kind}_{unit}")
+            if type(value) is int and value >= 0:
+                free = value * multiplier
+                break
+        comparisons[kind] = {
+            "estimated_bytes": required, "reported_available_bytes": free,
+            "estimated_headroom_bytes": None if free is None else free - required,
+        }
+    headroom = [row["estimated_headroom_bytes"] for row in comparisons.values()
+                if row["estimated_headroom_bytes"] is not None]
+    status = ("estimated_exceeds_available" if any(value < 0 for value in headroom) else
+              "within_reported_estimate" if headroom else "unknown")
+    return {"status": status, "comparisons": comparisons, "placement_verified": False}
+
+
 def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict], *,
                                 preferred_model_ids: tuple[str, ...] = (),
                                 local_model_paths: Mapping[str, str] | None = None,
@@ -421,7 +445,19 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                     if gpu.get("status") == "gguf_full_offload_scenario":
                         row["resource_estimate"]["vram_bytes"] = gpu["estimated_vram_bytes"]
                         row["resource_estimate"]["status"] = "gguf_full_offload_scenario_advisory"
+    hardware = plan.get("hardware")
+    available = hardware.get("available_resources", {}) if isinstance(hardware, Mapping) else {}
+    if not isinstance(available, Mapping):
+        available = {}
+    for row in [*alternatives, *capability_evidence_gaps]:
+        assessment = _resource_assessment(row["resource_estimate"], available)
+        row["resource_assessment"] = assessment
+        if assessment["status"] == "estimated_exceeds_available" and row in alternatives:
+            row["next_actions"] = ["review_memory_estimate_and_placement",
+                                   *row["next_actions"]]
+
     alternatives.sort(key=lambda row: (
+        row["resource_assessment"]["status"] == "estimated_exceeds_available",
         not row["reuses_preferred_model"],
         row["resource_estimate"]["ram_bytes"] is None,
         row["resource_estimate"]["ram_bytes"]
