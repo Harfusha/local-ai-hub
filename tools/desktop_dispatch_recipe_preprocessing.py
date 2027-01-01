@@ -12,7 +12,8 @@ import uuid
 
 
 def prepare_request(args: dict, *, root: Path) -> dict:
-    if (type(args) is not dict or set(args) != {"action", "confirmed", "request_path", "request_sha256"}
+    required = {"action", "confirmed", "request_path", "request_sha256"}
+    if (type(args) is not dict or set(args) not in (required, required | {"comparison_kind"})
             or args["action"] not in {"evaluate_cpu_preprocessing_recipes", "evaluate_cpu_embedding_recipes", "smoke_staged_cpu_preprocessing",
                 "preview_qualified_cpu_preprocessing_settings", "apply_qualified_cpu_preprocessing_settings",
                 "rollback_qualified_cpu_preprocessing_settings"}
@@ -20,6 +21,11 @@ def prepare_request(args: dict, *, root: Path) -> dict:
             or type(args["request_path"]) is not str or type(args["request_sha256"]) is not str
             or re.fullmatch(r"[a-f0-9]{64}", args["request_sha256"]) is None):
         raise ValueError("Explicit confirmation and a pinned request file are required.")
+    # The desktop's existing comparison gateway also carries the explicit embedding choice.
+    kind = args.get("comparison_kind")
+    if "comparison_kind" in args and (kind != "embedding" or args["action"] != "evaluate_cpu_preprocessing_recipes"):
+        raise ValueError("Invalid comparison kind.")
+    selected_action = "evaluate_cpu_embedding_recipes" if kind == "embedding" else args["action"]
     path = Path(args["request_path"])
     try:
         resolved, base = path.resolve(strict=True), root.resolve(strict=True)
@@ -42,14 +48,14 @@ def prepare_request(args: dict, *, root: Path) -> dict:
               if args["action"] == "smoke_staged_cpu_preprocessing" else
               {"comparison_id", "hardware_sha256", "memory_limit_mib", "arms", "dataset_json", "quality_floor",
                "stage_receipt_b64", "stage_receipt_sha256"}
-              if args["action"] == "evaluate_cpu_embedding_recipes" else
+              if selected_action == "evaluate_cpu_embedding_recipes" else
               {"comparison_id", "hardware_sha256", "memory_limit_mib", "arms", "cases", "output_schema",
                "stage_receipt_b64", "stage_receipt_sha256"})
     if type(data) is not dict or set(data) != fields:
         raise ValueError("Invalid preprocessing request fields.")
     if args["action"] in settings_actions and data["settings_action"] != settings_actions[args["action"]]:
         raise ValueError("Settings operation does not match the confirmed action.")
-    action = "qualified_cpu_preprocessing_settings" if args["action"] in settings_actions else args["action"]
+    action = "qualified_cpu_preprocessing_settings" if selected_action in settings_actions else selected_action
     return {**data, "action": action, "confirm": True, "run_id": uuid.uuid4().hex,
             "valid_until": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()}
 

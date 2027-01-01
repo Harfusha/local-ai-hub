@@ -326,5 +326,7 @@ must use the same held-out dataset and seed, with the baseline using the
 catalog recipe. The candidate must use a supported catalog change.
 The Hub requires the local journal, unexpired confirmation, matching hardware,
 verified staged pack and exclusive resource slot. Results remain unreviewed;
-this action cannot install, activate or promote a model. An uncertain request
+this action cannot install, activate or promote a model. The desktop CPU recipe
+panel offers an Embedding mode with the same reviewed request file and explicit
+confirmation. An uncertain request
 must be checked in the journal before any further attempt.

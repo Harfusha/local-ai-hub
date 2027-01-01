@@ -37,8 +37,8 @@ pub(super) fn controls(
     ui.collapsing(
         label(
             locale,
-            "CPU preprocessing comparison",
-            "Porovnání CPU preprocessing receptů",
+            "CPU recipe comparison",
+            "Porovnání CPU receptů",
         ),
         |ui| {
             ui.small(match inputs.mode {
@@ -49,6 +49,8 @@ pub(super) fn controls(
                     "Náhled schváleného požadavku. Nastavení se nezapisuje."),
                 3 => label(locale, "Write the reviewed settings projection. Runtime reload is separate.",
                     "Zapíše schválenou projekci nastavení. Načtení runtime je samostatné."),
+                5 => label(locale, "Compares pinned Nomic CPU embeddings on the reviewed holdout. No activation.",
+                    "Porovná připnuté Nomic CPU embeddingy na schválené sadě. Bez aktivace."),
                 4 => label(locale, "Restore the prior settings revision from the reviewed receipt.",
                     "Obnoví předchozí revizi nastavení ze schváleného dokladu."),
                 _ => label(locale,
@@ -57,7 +59,8 @@ pub(super) fn controls(
             });
             let previous_mode = inputs.mode;
             ui.horizontal(|ui| {
-                ui.radio_value(&mut inputs.mode, 0, label(locale, "Comparison", "Porovnání"));
+                ui.radio_value(&mut inputs.mode, 0, label(locale, "Preprocessing", "Preprocessing"));
+                ui.radio_value(&mut inputs.mode, 5, label(locale, "Embedding", "Embedding"));
                 ui.radio_value(&mut inputs.mode, 1, label(locale, "Staged smoke", "Smoke připraveného packu"));
                 ui.radio_value(&mut inputs.mode, 2, label(locale, "Preview", "Náhled"));
                 ui.radio_value(&mut inputs.mode, 3, label(locale, "Apply", "Zapsat"));
@@ -86,6 +89,7 @@ pub(super) fn controls(
                         2 => "I authorize this settings preview.",
                         3 => "I authorize writing this settings projection.",
                         4 => "I authorize restoring this settings revision.",
+                        5 => "I authorize this exact CPU embedding comparison.",
                         _ => "I authorize this exact CPU comparison.",
                     },
                     match inputs.mode {
@@ -93,6 +97,7 @@ pub(super) fn controls(
                         2 => "Schvaluji tento náhled nastavení.",
                         3 => "Schvaluji zápis této projekce nastavení.",
                         4 => "Schvaluji obnovu této revize nastavení.",
+                        5 => "Schvaluji toto přesné CPU embedding porovnání.",
                         _ => "Schvaluji toto přesné CPU porovnání.",
                     },
                 ),
@@ -107,27 +112,29 @@ pub(super) fn controls(
                         2 => label(locale, "Preview settings", "Náhled nastavení"),
                         3 => label(locale, "Apply settings", "Zapsat nastavení"),
                         4 => label(locale, "Roll back settings", "Vrátit nastavení"),
+                        5 => label(locale, "Run embedding comparison", "Spustit porovnání embeddingů"),
                         _ => label(locale, "Run comparison", "Spustit porovnání"),
                     }),
                 )
                 .clicked()
             {
                 inputs.confirmed = false;
-                request = Some(super::request(
-                    "model_manage",
-                    json!({
-                        "action": match inputs.mode {
-                            1 => "smoke_staged_cpu_preprocessing",
-                            2 => "preview_qualified_cpu_preprocessing_settings",
-                            3 => "apply_qualified_cpu_preprocessing_settings",
-                            4 => "rollback_qualified_cpu_preprocessing_settings",
-                            _ => "evaluate_cpu_preprocessing_recipes",
-                        },
-                        "confirmed": true,
-                        "request_path": inputs.path,
-                        "request_sha256": inputs.sha256
-                    }),
-                ));
+                let mut args = json!({
+                    "action": match inputs.mode {
+                        1 => "smoke_staged_cpu_preprocessing",
+                        2 => "preview_qualified_cpu_preprocessing_settings",
+                        3 => "apply_qualified_cpu_preprocessing_settings",
+                        4 => "rollback_qualified_cpu_preprocessing_settings",
+                        _ => "evaluate_cpu_preprocessing_recipes",
+                    },
+                    "confirmed": true,
+                    "request_path": inputs.path,
+                    "request_sha256": inputs.sha256
+                });
+                if inputs.mode == 5 {
+                    args["comparison_kind"] = json!("embedding");
+                }
+                request = Some(super::request("model_manage", args));
             }
         },
     );

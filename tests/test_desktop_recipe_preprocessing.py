@@ -29,6 +29,12 @@ def test_embedding_request_requires_its_own_fields(tmp_path):
             "request_sha256": hashlib.sha256(raw).hexdigest()}
     payload = m.prepare_request(args, root=tmp_path)
     assert payload["action"] == args["action"] and payload["confirm"] is True
+    desktop_args = {**args, "action": "evaluate_cpu_preprocessing_recipes", "comparison_kind": "embedding"}
+    assert m.prepare_request(desktop_args, root=tmp_path)["action"] == "evaluate_cpu_embedding_recipes"
+    with pytest.raises(ValueError):
+        m.prepare_request({**desktop_args, "comparison_kind": "unknown"}, root=tmp_path)
+    with pytest.raises(ValueError):
+        m.prepare_request({**desktop_args, "action": "smoke_staged_cpu_preprocessing"}, root=tmp_path)
     with pytest.raises(ValueError):
         m.prepare_request({**args, "action": "evaluate_cpu_preprocessing_recipes"}, root=tmp_path)
 
