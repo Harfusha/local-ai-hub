@@ -8,7 +8,7 @@ and lease state.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -301,7 +301,7 @@ def compose_portable_stock_pack(profile_id: str, *, capability: Mapping[str, Any
         "members": [{"kind": item.kind, "name": item.name, "size_bytes": item.size_bytes,
                      "sha256": item.sha256} for item in members],
         "artifact_provenance": profile["artifacts"],
-        "runtime_revision": runtime.get("version"),
+        "runtime_revision": target["runtime_revision"] if qwen9b_vision else runtime.get("version"),
         "runtime_closure_sha256": runtime["runtime_artifact_sha256"],
         "route_settings": profile["route_settings"],
         "execution": profile["execution"],
@@ -336,8 +336,22 @@ def _read_manifest(raw: bytes, expected_sha256: str, profile_id: str) -> Portabl
             or value.get("external_distribution_allowed") is not False):
         raise PortablePackError("portable_manifest_mismatch")
     generated = compose_portable_stock_pack(profile_id, capability=normalized)
-    if raw != generated.manifest_bytes or hashlib.sha256(raw).hexdigest() != expected_sha256:
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
         raise PortablePackError("portable_manifest_mismatch")
+    if raw != generated.manifest_bytes:
+        # Accept the exact older Vision manifest whose revision was recorded
+        # only in capability. All other fields must match the generated pack.
+        legacy = json.loads(generated.manifest_bytes)
+        legacy["runtime_revision"] = None
+        if profile_id != "qwen-vision-nvfp4-b13584-cuda":
+            raise PortablePackError("portable_manifest_mismatch")
+        if raw != _canonical(legacy):
+            # The published V2 pack also predates the specialist quality field.
+            # Accept only its exact pinned digest and otherwise identical data.
+            legacy["execution"].pop("native_specialist_quality", None)
+            if expected_sha256 != "3c77068d9a87d7c20bc2d5a4fb2ffb705af6d36418c63010084110791ebd9138" or raw != _canonical(legacy):
+                raise PortablePackError("portable_manifest_mismatch")
+        return replace(generated, manifest_sha256=expected_sha256, manifest_bytes=raw)
     return generated
 
 

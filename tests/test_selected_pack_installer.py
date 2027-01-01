@@ -195,6 +195,31 @@ def test_builtin_portable_targets_are_versioned_and_arc_stays_stage_only():
     assert b'"resource_evidence":{"activation_allowed":false,"state":"owner_qualification_required"}' in arc_pack.manifest_bytes
 
 
+def test_qwen9b_vision_manifest_binds_runtime_revision_and_reads_exact_legacy():
+    import json
+
+    profile_id = "qwen-vision-nvfp4-b13584-cuda"
+    pack = install.compose_portable_stock_pack(profile_id)
+    value = json.loads(pack.manifest_bytes)
+    assert value["runtime_revision"] == value["capability"]["runtime_revision"]
+    assert install._read_manifest(pack.manifest_bytes, pack.manifest_sha256, profile_id) == pack
+
+    value["runtime_revision"] = None
+    legacy = install._canonical(value)
+    digest = hashlib.sha256(legacy).hexdigest()
+    restored = install._read_manifest(legacy, digest, profile_id)
+    assert restored.manifest_bytes == legacy and restored.manifest_sha256 == digest
+    value["execution"].pop("native_specialist_quality")
+    published = install._canonical(value)
+    published_digest = "3c77068d9a87d7c20bc2d5a4fb2ffb705af6d36418c63010084110791ebd9138"
+    assert hashlib.sha256(published).hexdigest() == published_digest
+    assert install._read_manifest(published, published_digest, profile_id).manifest_bytes == published
+    value["route_settings"]["context_length"] = 1
+    tampered = install._canonical(value)
+    with pytest.raises(install.PortablePackError):
+        install._read_manifest(tampered, hashlib.sha256(tampered).hexdigest(), profile_id)
+
+
 def test_qwen9b_vision_pack_keeps_exact_pair_and_managed_route():
     pack = install.compose_portable_stock_pack("qwen-vision-nvfp4-b13584-cuda")
     manifest = pack.manifest_bytes
