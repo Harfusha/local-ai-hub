@@ -28,6 +28,31 @@ def fixture():
     return candidates, observation, plan
 
 
+@pytest.mark.parametrize("reasons,group", [
+    (["candidate_not_qualified"], "alternatives"),
+    (["candidate_not_qualified", "missing_capability:cpu"], "capability_evidence_gaps"),
+])
+def test_probe_identity_reaches_alternatives(reasons, group):
+    from local_ai_hub.recipe_discovery_alternatives import plan_discovery_alternatives
+
+    candidates, observation, plan = fixture()
+    cid = observation["profile_id"]
+    candidate = next(c for c in candidates if c["id"] == cid)
+    plan["fallback_guidance"] = {"candidates": [
+        {"candidate_id": cid, "runtime_fingerprint": {"status": "not_observed", "sha256": None}},
+    ]}
+    plan["rejected_candidates"] = [{"candidate_id": cid, "reasons": reasons}]
+    attach_stock_runtime_syntax(plan, candidates, observation)
+    result = plan_discovery_alternatives(plan, [candidate])
+    row = result[group][0]
+    evidence = row["runtime_fingerprint_evidence"]
+    assert evidence["sha256"] == observation["runtime_executable_sha256"]
+    assert evidence["runtime_roster_sha256"] == observation["runtime_roster_sha256"]
+    assert evidence["confidence"] == "syntax_only"
+    assert result["execution_authorized"] is False
+    assert row.get("runnable", False) is False
+
+
 def test_probe_updates_only_matching_fallback_fingerprint():
     candidates, observation, plan = fixture()
     plan["fallback_guidance"] = {"candidates": [

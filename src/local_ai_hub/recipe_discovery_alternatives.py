@@ -115,6 +115,24 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
     if plan.get("baseline") is not None:
         return {"status": "qualified_path_available", "alternatives": [], "execution_authorized": False}
     rejected = {row["candidate_id"]: row.get("reasons", []) for row in plan.get("rejected_candidates", [])}
+    guidance = plan.get("fallback_guidance")
+    fingerprints = {}
+    if isinstance(guidance, Mapping):
+        for row in guidance.get("candidates", []):
+            if isinstance(row, Mapping) and isinstance(row.get("runtime_fingerprint"), Mapping):
+                evidence = row["runtime_fingerprint"]
+                if evidence.get("status") == "runtime_syntax_observed":
+                    fingerprints[row.get("candidate_id")] = evidence
+
+    def runtime_evidence(candidate_id, candidate):
+        observed = fingerprints.get(candidate_id, {})
+        return {
+            "status": observed.get("status", "not_observed"), "confidence": "syntax_only" if observed else "unknown",
+            "sha256": observed.get("sha256"), "declared_identity": candidate.get("runtime_identity"),
+            **({key: observed[key] for key in ("digest_kind", "runtime_roster_sha256", "manifest_sha256",
+                                               "device_placement_verified") if key in observed} if observed else {}),
+        }
+
     benchmark = plan.get("benchmark", {})
     groups = benchmark.get("candidate_schedules", []) if isinstance(benchmark, Mapping) else []
     schedules = ([row.get("schedule", []) for row in groups if isinstance(row, Mapping)]
@@ -193,10 +211,7 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                         "snapshot_reference": "hardware_evidence.snapshot",
                         "physical_device_verified": False,
                     },
-                    "runtime_fingerprint_evidence": {
-                        "status": "not_observed", "confidence": "unknown", "sha256": None,
-                        "declared_identity": candidate.get("runtime_identity"),
-                    },
+                    "runtime_fingerprint_evidence": runtime_evidence(cid, candidate),
                     "missing_capabilities": missing_capabilities,
                     "missing_resources": missing_resources,
                     "missing_runtime_evidence": missing_runtime_evidence,
@@ -291,12 +306,7 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             "recipe": dict(candidate.get("recipe", {})),
             "runtime_supported_parameters": list(candidate.get("runtime_supported_parameters", [])),
             "runtime_parameter_evidence": "candidate_declared_unverified",
-            "runtime_fingerprint_evidence": {
-                "status": "not_observed",
-                "confidence": "unknown",
-                "sha256": None,
-                "declared_identity": candidate.get("runtime_identity"),
-            },
+            "runtime_fingerprint_evidence": runtime_evidence(cid, candidate),
             "runtime_syntax_evidence": [
                 {"experiment_id": item.get("experiment_id"), "kind": item.get("kind"),
                  "command_template": item.get("command_template"), "state": "syntax_only"}
