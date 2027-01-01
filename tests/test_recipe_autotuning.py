@@ -3,6 +3,19 @@ import pytest
 from local_ai_hub.recipe_autotuning import plan_recipe_tuning
 from local_ai_hub.recipe_candidate_store import RecipeCandidateStore, TrustedRecipeEvidence, canonical_experiment_identity
 
+def test_retrieval_evaluation_rejects_incomplete_or_unjudged_rankings():
+    from local_ai_hub.recipe_metrics import evaluate_retrieval_rankings
+
+    dataset = {"corpus_sha256": "d" * 64, "queries": [
+        {"id": "q", "query": "example", "judgments": {"a": True, "b": False}},
+    ]}
+    for ranking in ({}, {"q": []}, {"q": ["unknown"]}, {"q": ["a"], "extra": ["b"]}):
+        with pytest.raises(ValueError, match="ranking_incomplete"):
+            evaluate_retrieval_rankings(dataset, ranking, metric="recall_at_k", k=1)
+    assert evaluate_retrieval_rankings(dataset, {"q": ["b", "a"]}, metric="mean_reciprocal_rank", k=2)["score"] == 0.5
+    assert 0 < evaluate_retrieval_rankings(dataset, {"q": ["b", "a"]}, metric="ndcg_at_k", k=2)["score"] < 1
+
+
 def test_embedding_tuning_requires_declared_runtime_and_retrieval_quality(tmp_path):
     candidate, spec = inputs()
     candidate["recipe"].update(dimensions=768, pooling="mean", transfer_compression="none")
@@ -25,15 +38,38 @@ def test_embedding_tuning_requires_declared_runtime_and_retrieval_quality(tmp_pa
     assert [p["scheduler_input"]["spec"]["config"] for p in without] == [
         {"embedding_batch_size": 16}, {"embedding_parallelism": 2},
     ]
-    spec["methodology"]["retrieval_quality_metric"] = "recall_at_k"
-    record(store, candidate, spec, {}, duration=100)
+    from local_ai_hub.recipe_metrics import evaluate_retrieval_rankings
+    dataset = {"corpus_sha256": "d" * 64, "queries": [
+        {"id": "q", "query": "example", "judgments": {"a": True, "b": False}},
+    ]}
+    quality = evaluate_retrieval_rankings(dataset, {"q": ["a"]}, metric="recall_at_k", k=1)
+    spec["workload"]["data_sha256"] = quality["dataset_sha256"]
+    spec["methodology"].update(retrieval_quality_metric="recall_at_k", retrieval_k=1, retrieval_query_count=1)
+    record(store, candidate, spec, {}, duration=100, quality=quality["score"], retrieval_quality=quality)
     proposals = plan(store, candidate, spec, max_proposals=8)["proposals"]
     assert len(proposals) == 5
     assert [p["embedding_space_review_required"] for p in proposals] == [False, False, True, True, True]
     assert all(p["execution_authorized"] is False for p in proposals)
-    record(store, candidate, spec, {"dimensions": 512}, duration=70)
+    record(store, candidate, spec, {"dimensions": 512}, duration=70, quality=quality["score"], retrieval_quality=quality)
     frontier = plan(store, candidate, spec)["pareto_frontier"]
     assert any(p["embedding_space_review_required"] for p in frontier)
+    bad = {**quality, "dataset_sha256": "e" * 64}
+    record(store, candidate, spec, {"pooling": "cls"}, duration=60, quality=quality["score"], retrieval_quality=bad)
+    assert canonical_experiment_identity(candidate, {**spec, "config": {"pooling": "cls"}}) not in {
+        p["id"] for p in plan(store, candidate, spec)["pareto_frontier"]
+    }
+
+
+def test_declared_retrieval_metric_requires_matching_observed_quality(tmp_path):
+    candidate, spec = inputs()
+    spec["methodology"].update(retrieval_quality_metric="recall_at_k", retrieval_k=5, retrieval_query_count=2)
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100)
+    assert plan(store, candidate, spec)["proposals"] == []
+    from local_ai_hub.recipe_candidate_store import RecipeCandidateStoreError
+    with pytest.raises(RecipeCandidateStoreError, match="retrieval_quality_invalid"):
+        record(store, candidate, spec, {"threads": 2}, duration=80,
+               retrieval_quality={"complete": False})
 
 
 @pytest.mark.parametrize("metric", [None, [], "latency_ms"])
@@ -62,7 +98,7 @@ def inputs():
     return candidate, spec
 
 
-def record(store, candidate, spec, overrides, *, duration, quality=0.95, energy=None):
+def record(store, candidate, spec, overrides, *, duration, quality=0.95, energy=None, retrieval_quality=None):
     spec = {**spec, "config": overrides}
     identity = canonical_experiment_identity(candidate, spec)
     measurements = [{"measurement_id": f"repeat-{i}", "experiment_id": identity, "candidate_id": candidate["id"],
@@ -71,7 +107,8 @@ def record(store, candidate, spec, overrides, *, duration, quality=0.95, energy=
                      "receipt_sha256": str(i + 1) * 64, "completed": True, "truncated": False,
                      "fallback_used": False, "synthetic": False, "native_execution": True,
                      "physical_device_placement": True, "cleanup_confirmed": True,
-                     "quality_score": quality, "duration_ms": duration + i, "energy_j": energy} for i in range(3)]
+                     "quality_score": quality, "duration_ms": duration + i, "energy_j": energy,
+                     **({"retrieval_quality": retrieval_quality} if retrieval_quality is not None else {})} for i in range(3)]
     store.record_experiment(candidate, spec, evidence=TrustedRecipeEvidence._from_trusted_caller(measurements))
     return identity
 

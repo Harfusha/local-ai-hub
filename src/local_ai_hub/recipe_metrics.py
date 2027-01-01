@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import hashlib
+import json
 import math
 from statistics import median
 from typing import Any
@@ -43,3 +45,48 @@ def aggregate_optional(rows: Sequence[Mapping[str, Any]]) -> dict[str, float | N
         result[key] = (max(values) if key in {"peak_memory_mib", "peak_vram_mib"} else median(values)
                        ) if values and all(metric_number(value) for value in values) else None
     return result
+
+
+def evaluate_retrieval_rankings(dataset: Mapping[str, Any], rankings: Mapping[str, Any], *,
+                                metric: str, k: int) -> dict[str, Any]:
+    """Score complete rankings against a pinned, explicitly judged retrieval dataset."""
+    if (type(metric) is not str or metric not in {"recall_at_k", "ndcg_at_k", "mean_reciprocal_rank"}
+            or type(k) is not int or not 1 <= k <= 128
+            or not isinstance(dataset, Mapping) or not isinstance(rankings, Mapping)):
+        raise ValueError("recipe_retrieval_evaluation_invalid")
+    corpus = dataset.get("corpus_sha256")
+    queries = dataset.get("queries")
+    if (type(corpus) is not str or len(corpus) != 64 or any(c not in "0123456789abcdef" for c in corpus)
+            or not isinstance(queries, list) or not queries or len(queries) > 10000):
+        raise ValueError("recipe_retrieval_dataset_invalid")
+    scores = {}
+    for query in queries:
+        if not isinstance(query, Mapping):
+            raise ValueError("recipe_retrieval_dataset_invalid")
+        qid, text, judgments = query.get("id"), query.get("query"), query.get("judgments")
+        if (type(qid) is not str or not qid.strip() or qid in scores or type(text) is not str or not text.strip()
+                or not isinstance(judgments, Mapping) or not judgments
+                or any(type(key) is not str or not key or type(label) is not bool
+                       for key, label in judgments.items())):
+            raise ValueError("recipe_retrieval_dataset_invalid")
+        relevant = {key for key, label in judgments.items() if label}
+        ranked = rankings.get(qid)
+        if (not relevant or not isinstance(ranked, list) or len(ranked) != min(k, len(judgments))
+                or any(type(key) is not str or key not in judgments for key in ranked)
+                or len(set(ranked)) != len(ranked)):
+            raise ValueError("recipe_retrieval_ranking_incomplete")
+        hits = [index for index, key in enumerate(ranked, 1) if key in relevant]
+        if metric == "recall_at_k":
+            score = len(hits) / len(relevant)
+        elif metric == "mean_reciprocal_rank":
+            score = 1 / hits[0] if hits else 0.0
+        else:
+            ideal = sum(1 / math.log2(i + 1) for i in range(1, min(k, len(relevant)) + 1))
+            score = sum(1 / math.log2(i + 1) for i in hits) / ideal
+        scores[qid] = score
+    if set(rankings) != set(scores):
+        raise ValueError("recipe_retrieval_ranking_incomplete")
+    raw = json.dumps(dataset, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+    return {"dataset_sha256": hashlib.sha256(raw).hexdigest(), "metric": metric, "k": k,
+            "query_count": len(scores), "complete": True, "score": sum(scores.values()) / len(scores),
+            "native_qualification_proven": False}

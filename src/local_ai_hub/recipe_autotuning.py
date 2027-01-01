@@ -60,6 +60,23 @@ def plan_recipe_tuning(
         if (any(type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 1 for v in qualities)
                 or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in durations)):
             return {"id": identity, "status": "invalid_measurements"}
+        if embedding and isinstance(method, dict) and "retrieval_quality_metric" in method:
+            metric, k, count = (method.get(key) for key in
+                                ("retrieval_quality_metric", "retrieval_k", "retrieval_query_count"))
+            workload = spec.get("workload", {})
+            dataset_sha = workload.get("data_sha256") if isinstance(workload, dict) else None
+            if (type(metric) is not str or metric not in _RETRIEVAL_METRICS
+                    or type(k) is not int or not 1 <= k <= 128 or type(count) is not int or count < 1):
+                return {"id": identity, "status": "retrieval_evidence_invalid"}
+            for row, quality in zip(rows, qualities):
+                observed = row.get("retrieval_quality")
+                if (not isinstance(observed, dict) or observed.get("complete") is not True
+                        or observed.get("dataset_sha256") != dataset_sha or observed.get("metric") != metric
+                        or type(observed.get("k")) is not int or observed["k"] != k
+                        or type(observed.get("query_count")) is not int or observed["query_count"] != count
+                        or type(observed.get("score")) not in (int, float)
+                        or not math.isclose(observed["score"], quality, rel_tol=0, abs_tol=1e-12)):
+                    return {"id": identity, "status": "retrieval_evidence_invalid"}
         if (min(qualities) < quality_floor or max(qualities) - min(qualities) > maximum_quality_spread
                 or max(durations) / min(durations) > maximum_duration_ratio):
             return {"id": identity, "status": "quality_or_stability_failed"}

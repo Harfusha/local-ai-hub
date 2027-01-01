@@ -236,6 +236,21 @@ def _validated_evidence(
                 or type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0):
             raise RecipeCandidateStoreError("recipe_candidate_quality_or_duration_missing")
         optional_metrics = {}
+        retrieval = measurement.get("retrieval_quality")
+        if retrieval is not None:
+            if (not isinstance(retrieval, Mapping) or retrieval.get("complete") is not True
+                    or type(retrieval.get("dataset_sha256")) is not str
+                    or not _SHA256_RE.fullmatch(retrieval["dataset_sha256"])
+                    or type(retrieval.get("metric")) is not str
+                    or retrieval["metric"] not in {"recall_at_k", "ndcg_at_k", "mean_reciprocal_rank"}
+                    or type(retrieval.get("k")) is not int or not 1 <= retrieval["k"] <= 128
+                    or type(retrieval.get("query_count")) is not int or retrieval["query_count"] < 1
+                    or type(retrieval.get("score")) not in (int, float)
+                    or not math.isclose(retrieval["score"], quality, rel_tol=0, abs_tol=1e-12)
+                    or not 0 <= quality <= 1):
+                raise RecipeCandidateStoreError("recipe_candidate_retrieval_quality_invalid")
+            optional_metrics["retrieval_quality"] = {key: retrieval[key] for key in
+                ("dataset_sha256", "metric", "k", "query_count", "complete", "score")}
         for key in ("energy_j", "peak_memory_mib", "peak_vram_mib", "ttft_ms", "throughput_per_second",
                     "cold_start_ms", "warm_start_ms"):
             value = measurement.get(key)
