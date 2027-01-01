@@ -477,7 +477,7 @@ class AppStatusMixin:
                     # progress and worktree identity fields, but not arbitrary
                     # project stats or lists of paths, in the frequent response.
                     for key in (
-                        "status", "phase", "overall_progress_pct",
+                        "status", "phase", "overall_progress_pct", "status_read_complete",
                         "filesystem_identity_state", "recorded_status", "recorded_phase",
                         "recorded_overall_progress_pct", "recorded_phase_progress_pct", "recorded_phase_progress_counts",
                         "git_common_dir", "is_worktree", "root_available", "paused", "waiting",
@@ -655,7 +655,8 @@ class AppStatusMixin:
                         "enabled": bool(prep_status.get("enabled", True)),
                         "max_preprocessing_projects": prep_status.get("max_preprocessing_projects"),
                         **{key: prep_status[key] for key in (
-                            "phases", "status_counts", "snapshot_at", "activity_snapshot", "queue_summary", "storage_maintenance", "scope_complete", "registered_content_summary",
+                            "phases", "status_counts", "snapshot_at", "activity_snapshot", "queue_summary",
+                            "storage_maintenance", "scope_complete", "status_read_complete", "registered_content_summary",
                         ) if key in prep_status},
                     } if light and isinstance(prep_status, dict) else (prep_status if isinstance(prep_status, dict) else {})),
                     **({} if light else prep_stats),

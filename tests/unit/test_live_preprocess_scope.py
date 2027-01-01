@@ -2,7 +2,9 @@ import time
 import json
 from urllib.request import urlopen
 
+from local_ai_hub import preprocess_project_page as pages, preprocess_status
 from local_ai_hub.preprocess_project_page import scope_live_preprocessing
+from local_ai_hub.registered_project_snapshot import RegisteredProjectRow, RegisteredProjectSnapshot
 from tests.test_http_route_operation_acceptance import running_http_hub
 
 
@@ -39,6 +41,21 @@ def test_live_scope_expiration_is_unknown_not_empty_inventory():
     assert result == {"success": False, "projects": [], "scope_complete": False}
 
 
+def _serve_inventory(monkeypatch, rows, *, interrupt=None):
+    """Use the live reader's real authorization, batching and summary path."""
+    entries = tuple(RegisteredProjectRow(row["root"], 1.0) for row in rows)
+    snapshot = RegisteredProjectSnapshot(len(entries), entries, True, "a" * 64)
+    monkeypatch.setattr(pages, "registered_project_roots", lambda *a, **kw: snapshot)
+
+    def derive(_preprocessor, *, selected_roots, **kwargs):
+        if interrupt in selected_roots:
+            raise TimeoutError()
+        selected = [row for row in rows if row["root"] in selected_roots]
+        return {"success": True, "projects": selected, "queue_summary": {}}
+
+    monkeypatch.setattr(preprocess_status, "_derive_preprocess_status", derive)
+
+
 def test_light_live_http_preserves_passive_project_inventory(running_http_hub, tmp_path, monkeypatch):
     base, app = running_http_hub
     root = tmp_path / "project"
@@ -49,12 +66,11 @@ def test_light_live_http_preserves_passive_project_inventory(running_http_hub, t
         "configured_phases_complete": True, "state": "not_measured",
         "source_index_current_files": None, "linked_current_card_files": None, "content_ready": None,
     }
-    summary = {"scope": "all_registered", "checkout_candidates": 1}
-    status = {"success": True, "projects": [{"root": str(root), "content_coverage": coverage}],
-              "registered_content_summary": summary}
-    monkeypatch.setattr(app.preprocessor, "status", lambda: status)
+    monkeypatch.setitem(app.config["security"], "allowed_roots", [str(root)])
+    _serve_inventory(monkeypatch, [{"root": str(root), "status": "queued", "content_coverage": coverage}])
     with urlopen(base + "/api/live/status?light=1", timeout=20) as response:
         preprocessing = json.load(response)["preprocessing"]
+    assert preprocessing["status_read_complete"] is True
     assert preprocessing["projects"][0]["content_coverage"] == coverage
     projected = preprocessing["registered_content_summary"]
     assert projected["scope"] in {"all_registered", "authorized_registered"}
@@ -68,7 +84,7 @@ def test_live_http_refreshes_when_repository_scope_changes(running_http_hub, tmp
     first.mkdir()
     second.mkdir()
     rows = [{"root": str(root), "status": "queued", "paused": False} for root in (first, second)]
-    monkeypatch.setattr(app.preprocessor, "status", lambda: {"success": True, "projects": rows})
+    _serve_inventory(monkeypatch, rows)
     monkeypatch.setitem(app.config["security"], "allowed_roots", [str(first)])
 
     def read():
@@ -81,3 +97,25 @@ def test_live_http_refreshes_when_repository_scope_changes(running_http_hub, tmp
     changed = read()
     assert [row["root"] for row in changed["projects"]] == [str(second)]
     assert changed["status_counts"] == {"queued": 1}
+
+
+def test_light_http_distinguishes_complete_registration_from_partial_read(running_http_hub, tmp_path, monkeypatch):
+    base, app = running_http_hub
+    roots = [tmp_path / name for name in ("ready", "delayed")]
+    for root in roots:
+        root.mkdir()
+    monkeypatch.setitem(app.config["security"], "allowed_roots", list(map(str, roots)))
+    monkeypatch.setattr(pages, "MAX_LIVE_STATUS_BATCH_SIZE", 1)
+    _serve_inventory(monkeypatch, [{"root": str(root), "status": "queued"} for root in roots],
+                     interrupt=str(roots[1]))
+    with urlopen(base + "/api/live/status?light=1", timeout=20) as response:
+        result = json.load(response)["preprocessing"]
+    assert result["scope_complete"] is True
+    assert result["status_read_complete"] is False
+    assert result["queue_summary"]["queued_projects"] is None
+    assert result["queue_summary"]["registered_projects"] == 2
+    assert result["status_counts"] == {"queued": 1, "unknown": 1}
+    known, unknown = result["projects"]
+    assert known["root"] == str(roots[0]) and known["status"] == "queued"
+    assert unknown["root"] == str(roots[1]) and unknown["status_read_complete"] is False
+    assert "files" not in unknown and "phase_progress_pct" not in unknown

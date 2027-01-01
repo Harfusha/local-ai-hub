@@ -39,6 +39,14 @@ can advance to modules without launching Serena again. Only an explicit
 successful completion can mark that revision ready. A skipped or incomplete
 response leaves the built-in indexes available without counting a Serena success.
 
+## Reading live project status
+
+In `/api/live/status?light=1`, `preprocessing.scope_complete` describes
+the authorized registration list. A slow status read can leave this list
+complete while `preprocessing.status_read_complete` is false. Affected rows
+carry `status_read_complete: false` and an unknown status. Use the registration
+count, but treat null queue totals and absent file counts as unknown.
+
 ## Compare project registrations with retained RAG data
 
 Run `python -m tools.audit_preprocess_inventory --reconcile-pages` with one UTF-8
