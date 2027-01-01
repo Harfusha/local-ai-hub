@@ -50,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     nomic.add_argument("job_id")
     nomic.add_argument("--manifest", required=True)
     nomic.add_argument("--dataset", required=True)
+    nomic.add_argument("--approved", required=True)
     prep = commands.add_parser("enqueue-preprocessing")
     prep.add_argument("job_id")
     prep.add_argument("--target", choices=("qwen", "gemma"), required=True)
@@ -97,7 +98,8 @@ def main(argv: list[str] | None = None) -> int:
             decision_selection_specs=(spec,) if spec is not None and args.command == "run-decision-cpu" else ())
         if args.command == "enqueue-nomic":
             result = enqueue_nomic_contrastive(service.orchestrator, args.job_id,
-                _absolute(args.manifest), dataset_path=_absolute(args.dataset))
+                _absolute(args.manifest), dataset_path=_absolute(args.dataset),
+                approved_manifest_path=_absolute(args.approved))
         elif args.command == "enqueue-decision":
             from .selected_decision_adapter import enqueue_selected_decision
             result = enqueue_selected_decision(service.orchestrator, args.job_id, **spec)

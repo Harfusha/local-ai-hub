@@ -170,3 +170,46 @@ def test_direct_human_retrieval_labels_export_without_teacher_claim(tmp_path):
     assert all(row["hard_negative"] is True for row in rows)
     assert {row["positive"] for row in rows} == {case[1] for case in cases}
     assert {row["negative"] for row in rows} == {case[2] for case in cases}
+
+    # Simulate reviewed provenance and chronological availability in a fixture.
+    manifest.pop("sha256")
+    manifest["split_policy"] = "forward_available_v1"
+    for row in manifest["examples"]:
+        timestamp = {"train": 10, "dev": 20, "test": 30}[row["split"]]
+        row["capture_time"] = timestamp
+        row["events"][-1]["created_at"] = timestamp + 1
+    manifest["sha256"] = hashlib.sha256(json.dumps(
+        manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode()).hexdigest()
+    from tools.model_training.pipeline_nomic_export import validate_nomic_training_approval
+
+    output = tmp_path / "reviewed-export"
+    write_nomic_run(manifest, output, base_model_revision="a" * 40)
+    approved = tmp_path / "approved.json"
+    approved.write_text(json.dumps(manifest), encoding="utf-8")
+    run = json.loads((output / "run-manifest.json").read_text(encoding="utf-8"))
+    assert validate_nomic_training_approval(run, approved) == approved.resolve()
+    with pytest.raises(ValueError, match="approved source manifest"):
+        validate_nomic_training_approval(run, None)
+    with pytest.raises(ValueError, match="dataset differs"):
+        validate_nomic_training_approval({**run, "dataset_input": {"sha256": "0" * 64, "row_count": 3}}, approved)
+    with pytest.raises(ValueError, match="pipeline identity mismatch"):
+        validate_nomic_training_approval({**run, "approved_pipeline_sha256": "0" * 64}, approved)
+
+    from local_ai_hub.training_orchestrator import TrainingOrchestrator
+    from tools.model_training.orchestrator_adapters import enqueue_nomic_contrastive, register_nomic_contrastive_trainer
+
+    calls = []
+    orchestrator = TrainingOrchestrator(store)
+
+    def fake_train(*args, **kwargs):
+        calls.append(True)
+        return {"task_type": "embedding_nomic_contrastive"}
+
+    register_nomic_contrastive_trainer(orchestrator, train=fake_train)
+    enqueue_nomic_contrastive(orchestrator, "reviewed-fixture", output / "run-manifest.json",
+                              dataset_path=output / "triplets.jsonl", approved_manifest_path=approved)
+    approved.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError):
+        orchestrator.run("reviewed-fixture", admit=lambda _: True)
+    assert not calls

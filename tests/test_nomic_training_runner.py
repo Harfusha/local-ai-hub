@@ -221,3 +221,23 @@ def test_partial_run_preserves_unidentified_output(tmp_path):
     with pytest.raises(FileExistsError, match="preserved"):
         nomic_training_runner._prepare_partial_run(directory, {"device": "cpu"})
     assert marker.is_dir()
+
+
+def test_input_hashes_bind_the_bytes_parsed(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    manifest, dataset = _dataset(tmp_path)
+    expected = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    original_open = Path.open
+    reads = {}
+
+    def counted_open(path, *args, **kwargs):
+        if path in (manifest, dataset):
+            reads[path] = reads.get(path, 0) + 1
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", counted_open)
+    _, splits, digest = nomic_training_runner._load_inputs(manifest, dataset)
+    assert digest == expected
+    assert reads == {manifest: 1, dataset: 1}
+    assert all(splits[name] for name in ("train", "validation", "holdout"))

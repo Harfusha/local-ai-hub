@@ -335,6 +335,17 @@ def register_nomic_contrastive_trainer(
             raise ValueError("Nomic job recipe needs a private local dataset_path")
         dataset_path = _validate_nomic_dataset(dataset_value, manifest)
         options = {}
+        approved_value = recipe.get("approved_manifest_path")
+        if native and (not isinstance(approved_value, str) or not approved_value.strip()):
+            raise ValueError("native Nomic training requires an approved manifest path")
+        if approved_value is not None:
+            from .pipeline_nomic_export import validate_nomic_training_approval
+
+            if not isinstance(approved_value, str) or not approved_value.strip():
+                raise ValueError("invalid approved manifest path")
+            approved_path = validate_nomic_training_approval(manifest, approved_value)
+            if native:
+                options["approved_manifest_path"] = approved_path
         if native:
             options["epoch_callback"] = epoch_control(job)
             saved = job.get("checkpoint") or {}
@@ -361,6 +372,7 @@ def enqueue_nomic_contrastive(
     run_manifest_path: str | Path,
     *,
     dataset_path: str | Path,
+    approved_manifest_path: str | Path | None = None,
     recipe: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Queue sealed manifest and exact local dataset locator without copying data."""
@@ -377,6 +389,13 @@ def enqueue_nomic_contrastive(
         "dataset_sha256": manifest["dataset_input"]["sha256"],
         "base_model_revision": manifest["base_model_revision"],
     })
+    if approved_manifest_path is not None:
+        from .pipeline_nomic_export import validate_nomic_training_approval
+
+        approved = validate_nomic_training_approval(manifest, approved_manifest_path)
+        job_recipe["approved_manifest_path"] = str(approved)
+    elif "approved_manifest_path" in job_recipe:
+        raise ValueError("approved manifest path must be supplied explicitly")
     return orchestrator.enqueue(job_id, job_recipe, digest)
 
 

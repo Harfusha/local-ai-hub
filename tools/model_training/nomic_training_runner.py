@@ -66,8 +66,9 @@ def _prepare_partial_run(directory: Path, identity: dict[str, Any]) -> None:
 
 def _load_inputs(run_manifest_path: Path, dataset_path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
     try:
-        manifest = json.loads(run_manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        manifest_raw = run_manifest_path.read_bytes()
+        manifest = json.loads(manifest_raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot read Nomic run manifest: {exc}") from exc
     if not isinstance(manifest, dict) or manifest.get("schema") != "nomic_v2_moe_training_manifest.v1":
         raise ValueError("run manifest must target Nomic v2 MoE contrastive training")
@@ -95,20 +96,22 @@ def _load_inputs(run_manifest_path: Path, dataset_path: Path) -> tuple[dict[str,
         raise ValueError("Nomic run manifest needs exact dataset SHA-256 provenance")
     if type(expected.get("row_count")) is not int or expected["row_count"] <= 0:
         raise ValueError("Nomic run manifest needs positive dataset row_count")
-    if _digest(dataset_path) != expected["sha256"]:
-        raise ValueError("Nomic dataset bytes do not match run manifest")
     rows: list[dict[str, Any]] = []
+    dataset_digest = hashlib.sha256()
     try:
-        with dataset_path.open("r", encoding="utf-8") as stream:
+        with dataset_path.open("rb") as stream:
             for line_number, line in enumerate(stream, 1):
+                dataset_digest.update(line)
                 if not line.strip():
                     continue
-                row = json.loads(line)
+                row = json.loads(line.decode("utf-8"))
                 if not isinstance(row, dict):
                     raise ValueError(f"dataset line {line_number} must be an object")
                 rows.append(row)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot parse Nomic dataset: {exc}") from exc
+    if dataset_digest.hexdigest() != expected["sha256"]:
+        raise ValueError("Nomic dataset bytes do not match run manifest")
     if len(rows) != expected["row_count"]:
         raise ValueError("Nomic dataset row count does not match run manifest")
     validation = validate_disjoint_partitions(rows)
@@ -117,7 +120,7 @@ def _load_inputs(run_manifest_path: Path, dataset_path: Path) -> tuple[dict[str,
             or declared.get("disjoint_checks_passed") is not True
             or declared.get("counts") != validation["counts"]):
         raise ValueError("Nomic run manifest lacks matching passing partition validation")
-    return manifest, validation["rows_by_split"], _digest(run_manifest_path)
+    return manifest, validation["rows_by_split"], hashlib.sha256(manifest_raw).hexdigest()
 
 
 def _evaluate_triplets(model: Any, rows: list[dict[str, Any]], dimensions: list[int], batch_size: int) -> dict[str, Any]:
@@ -281,6 +284,7 @@ def make_local_nomic_trainer(
         raise ValueError("CUDA Nomic training needs an explicit owner admission checker")
 
     def train(run_manifest_path: str | Path, *, dataset_path: str | Path,
+              approved_manifest_path: str | Path | None = None,
               allow_model_download: bool = False,
               epoch_callback: Callable[[Path, int], None] | None = None,
               resume_checkpoint: Path | None = None) -> Mapping[str, Any]:
@@ -297,6 +301,9 @@ def make_local_nomic_trainer(
                 if source == "synthetic_verified":
                     raise ValueError("synthetic fixtures cannot enter real Nomic training")
                 label_counts[source] = label_counts.get(source, 0) + 1
+        from .pipeline_nomic_export import validate_nomic_training_approval
+
+        validate_nomic_training_approval(manifest, approved_manifest_path)
         revision = manifest["base_model_revision"]
         model_path = snapshots / revision
         if not _inside(model_path, store) or not model_path.is_dir():

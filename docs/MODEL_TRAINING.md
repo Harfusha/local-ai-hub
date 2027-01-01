@@ -1,5 +1,11 @@
 # Local Model Fine-Tuning
 
+Reviewed Nomic jobs require the original approved pipeline manifest as well
+as the run manifest and triplets. Pass its absolute path with
+`enqueue-nomic --approved`. The worker reconstructs the triplets and checks
+their digest against the run before loading a model. Forward-available splits
+are required. Synthetic exports cannot enter the native trainer.
+
 ## Time-aware dataset splits
 
 `build-manifest` and `train-decision` accept `--split-policy capture_time_v1`.

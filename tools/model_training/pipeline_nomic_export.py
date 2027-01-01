@@ -144,6 +144,25 @@ def export_nomic_triplets(manifest: Mapping, *, synthetic_fixture: bool = False)
     return rows
 
 
+def validate_nomic_training_approval(run: Mapping, approved_path: str | Path | None) -> Path:
+    """Reconstruct reviewed triplets from the pinned source before real training."""
+    if run.get("data_class") != "operator-reviewed-local" or approved_path is None:
+        raise ValueError("real Nomic training requires an approved source manifest")
+    path = Path(approved_path).resolve(strict=True)
+    approved = json.loads(path.read_text(encoding="utf-8"))
+    validate_pipeline_manifest(approved, task_type="embedding")
+    require_forward_available(approved)
+    if run.get("approved_pipeline_sha256") != approved["sha256"]:
+        raise ValueError("Nomic approved pipeline identity mismatch")
+    rows = export_nomic_triplets(approved)
+    data = b"".join(json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False).encode() + b"\n" for row in rows)
+    expected = run.get("dataset_input")
+    if (not isinstance(expected, Mapping) or expected.get("row_count") != len(rows)
+            or expected.get("sha256") != hashlib.sha256(data).hexdigest()):
+        raise ValueError("Nomic dataset differs from approved source manifest")
+    return path
+
+
 def write_nomic_run(manifest: Mapping, output: Path, *, base_model_revision: str,
                     synthetic_fixture: bool = False) -> dict:
     rows = export_nomic_triplets(manifest, synthetic_fixture=synthetic_fixture)
