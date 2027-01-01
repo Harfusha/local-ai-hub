@@ -11,6 +11,8 @@ def test_laya_advisory_accepts_a_typed_model_without_loading_laya(tmp_path):
     defaults = tomllib.loads(
         (Path(__file__).resolve().parents[1] / "defaults.toml").read_text(encoding="utf-8")
     )
+    defaults["laya"]["enabled"] = False
+    defaults["decision_ml"] = {"enabled": True}
     services.config = defaults
     calls = []
     services.laya_decision_evaluator = lambda operation, **kwargs: (
@@ -21,6 +23,7 @@ def test_laya_advisory_accepts_a_typed_model_without_loading_laya(tmp_path):
                 "mode": "advisory",
                 "status": "success",
                 "suggestion": "smart",
+                "reason_codes": ["EVIDENCE_SUFFICIENT"],
             },
         }
     )
@@ -70,7 +73,7 @@ def test_disabled_typed_advisory_does_not_dispatch(tmp_path):
     defaults = tomllib.loads(
         (Path(__file__).resolve().parents[1] / "defaults.toml").read_text(encoding="utf-8")
     )
-    defaults["laya"]["enabled"] = False
+    defaults["decision_ml"] = {"enabled": False}
     services.config = defaults
     calls = []
     services.laya_decision_evaluator = lambda *args, **kwargs: calls.append((args, kwargs))

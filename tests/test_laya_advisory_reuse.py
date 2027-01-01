@@ -18,7 +18,7 @@ def _stored_evidence(services, root):
 
 def test_identical_validated_advisory_is_reused_and_scoped(tmp_path):
     services = LocalAIServices.__new__(LocalAIServices)
-    services.config = {"laya": {"enabled": True}}
+    services.config = {"decision_ml": {"enabled": True}}
     services.laya_advisory_available = lambda: True
     calls = []
 
@@ -37,7 +37,7 @@ def test_identical_validated_advisory_is_reused_and_scoped(tmp_path):
     assert len(calls) == 1
     assert services.evaluate_laya_advisory(operation, root=root + "-other", baseline=baseline) == "a"
     assert services.evaluate_laya_advisory(operation, root=root, baseline={**baseline, "evidence_id": "two"}) == "a"
-    services.config["laya"]["runtime"] = {"revision": "new"}
+    services.config["decision_ml"]["revision"] = "new"
     assert services.evaluate_laya_advisory(operation, root=root, baseline=baseline) == "a"
     assert len(calls) == 4
     services.set_laya_decision_evaluator(evaluate)

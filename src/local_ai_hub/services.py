@@ -693,8 +693,8 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
 
     def laya_advisory_available(self) -> bool:
         """Check the typed decision surface and evaluator without loading a neural model."""
-        cfg = self.config.get("laya", {})
-        if not isinstance(cfg, Mapping) or cfg.get("enabled") is not True:
+        cfg = self.config.get("decision_ml", {})
+        if not isinstance(cfg, Mapping) or cfg.get("enabled", True) is not True:
             return False
         return callable(getattr(self, "laya_decision_evaluator", None))
 
@@ -718,7 +718,7 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
             try:
                 cache_key = stable_hash({
                     "root": canonical_root(root), "operation": operation,
-                    "baseline": baseline, "configuration": self.config.get("laya", {}),
+                    "baseline": baseline, "configuration": self.config.get("decision_ml", {}),
                     "evaluator": id(evaluator),
                     "decision_model_revision": self._decision_model_revision(),
                 })
