@@ -67,7 +67,9 @@ def test_grounded_capture_review_and_preprocessing_export(tmp_path, monkeypatch,
     splits = export_preprocessing_sft_rows(manifest)
     assert all(len(splits[split]) == 1 for split in ("train", "dev", "test"))
     assert all(row["source_text"] in sources for rows in splits.values() for row in rows)
-    written = write_preprocessing_sft_dataset(manifest, tmp_path / "export")
+    written = write_preprocessing_sft_dataset(
+        manifest, tmp_path / "export", data_class="synthetic-fixture"
+    )
     assert set(written) == {"train", "dev", "test"}
     import json
     from tools.model_training.portable_preprocessing import main, train_synthetic_preprocessing
