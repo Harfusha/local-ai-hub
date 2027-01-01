@@ -78,6 +78,32 @@ SELECTED_ROLE_CANDIDATES: Mapping[str, ModelTierDefinition] = {
     "max": MAX_TIER,
 }
 
+
+def selected_role_candidate_reference(role: str) -> dict[str, Any] | None:
+    """Return pinned identity only; never claim compatibility or authorization."""
+    if type(role) is not str:
+        return None
+    tier = SELECTED_ROLE_CANDIDATES.get(role)
+    if tier is None:
+        return None
+    return {
+        "role": tier.model_role,
+        "tier_id": tier.tier_id,
+        "provider": tier.provider,
+        "model_id": tier.model_id,
+        "revision": tier.model_revision,
+        "artifact_kind": tier.artifact_kind,
+        "artifact_sha256": tier.artifact_sha256,
+        "qualification_status": "candidate",
+        "compatibility_status": "not_evaluated",
+        "hardware_profile": None,
+        "qualification_required": True,
+        "execution_authorized": False,
+        "installation_authorized": False,
+        "activation_authorized": False,
+    }
+
+
 # `max` is a model role/tier. Hardware profile `max` remains a separate
 # capability class in hardware.py and operation_contracts.py.
 MODEL_ROLE_KEYS = frozenset({

@@ -174,6 +174,13 @@ def test_unmatched_guidance_exposes_only_declared_safe_optimization_options(tmp_
     cli = cli_plan["fallback_guidance"]
     api = api_plan["fallback_guidance"]
     assert cli == api
+    role_candidate = cli_plan["selected_role_candidate_reference"]
+    assert role_candidate == api_plan["selected_role_candidate_reference"]
+    assert role_candidate["tier_id"] == "fast"
+    assert role_candidate["compatibility_status"] == "not_evaluated"
+    assert role_candidate["execution_authorized"] is False
+    assert role_candidate["installation_authorized"] is False
+    assert role_candidate["activation_authorized"] is False
     assert api_plan.get("discovery_next_steps") is None
     next_steps = cli_plan["discovery_next_steps"]
     assert next_steps["execution_authorized"] is False

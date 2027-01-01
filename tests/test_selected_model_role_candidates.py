@@ -41,3 +41,18 @@ def test_selected_role_candidates_do_not_bind_or_activate_a_hardware_profile():
                and candidate.qualification_required is True
                for candidate in SELECTED_ROLE_CANDIDATES.values())
 
+
+def test_role_reference_stays_unqualified_and_non_executable():
+    from local_ai_hub.model_tiers import selected_role_candidate_reference
+
+    reference = selected_role_candidate_reference("fast_code")
+    assert reference is not None
+    assert reference["qualification_status"] == "candidate"
+    assert reference["compatibility_status"] == "not_evaluated"
+    assert reference["hardware_profile"] is None
+    assert reference["artifact_kind"] == "basalt_pack"
+    assert reference["execution_authorized"] is False
+    assert reference["installation_authorized"] is False
+    assert reference["activation_authorized"] is False
+    assert selected_role_candidate_reference("embedding") is None
+

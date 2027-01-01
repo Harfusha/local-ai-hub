@@ -1092,6 +1092,12 @@ def build_recipe_discovery_plan(
         if chosen is not None and chosen["id"] in versions:
             result["baseline"].update(status="signed_portable_compatible_runtime_unverified",
                                       qualified_version=versions[chosen["id"]])
+    if chosen is None:
+        from .model_tiers import selected_role_candidate_reference
+
+        role_candidate = selected_role_candidate_reference(role)
+        if role_candidate is not None:
+            result["selected_role_candidate_reference"] = role_candidate
     if chosen is None and include_discovery_next_steps:
         from .recipe_discovery_alternatives import plan_discovery_alternatives
 
