@@ -84,7 +84,11 @@ limits as the full set. This is a byte-length proxy,
 not a tokenizer context-window measurement. Missing coverage prevents a shadow
 recommendation. Keep the request and its
 private holdout local. For Qwen also supply the measured DFlash2
-receipt, its pin and the original `draft_report`. Use
+receipt, its pin and the original `draft_report`. Supply an independently pinned
+`draft_identity` with target, draft, runtime, hardware and generation SHA-256
+values. The gate checks it against the measured identities. Speedup is the
+ratio of total target-only wall time to total draft wall time over matched
+cases. Output token counts cannot inflate this ratio. Use
 `run_owned_reviewed_qwen_speculation` to measure the same approved holdout
 through a resource owner. The owner must admit and verify both modes, provide
 the owned loopback endpoint and memory sampler, and confirm cleanup. The
