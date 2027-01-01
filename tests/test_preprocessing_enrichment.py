@@ -288,9 +288,8 @@ def test_file_card_cache_updates_use_single_writer(tmp_path, monkeypatch):
         with closing(prep._connect()) as con:
             cached_item = con.execute("SELECT * FROM file_refs WHERE root=? AND path=?", (str(root), item["path"])).fetchone()
         monkeypatch.setattr(prep, "_find_next_files", lambda _root, _limit, **_kwargs: [cached_item])
+        prep._set_project(str(root), phase="files", force_refresh=0)
         row = dict(prep._project_row(str(root)))
-        row["phase"] = "files"
-        row["force_refresh"] = 0
         prep._step_file_card(row)
         assert any(callback.__name__ == "update_cache" for callback in write_calls), [
             callback.__name__ for callback in write_calls
@@ -323,8 +322,8 @@ def test_oversized_file_card_uses_single_writer(tmp_path, monkeypatch):
         write_calls = []
         write_retry = prep._write_retry
         monkeypatch.setattr(prep, "_write_retry", lambda callback, **kwargs: (write_calls.append(callback), write_retry(callback, **kwargs))[1])
+        prep._set_project(str(root), phase="files")
         row = dict(prep._project_row(str(root)))
-        row["phase"] = "files"
         assert prep._step_file_card(row) is True
         assert any(callback.__name__ == "store_oversized" for callback in write_calls)
         with closing(prep._connect()) as con:
@@ -628,8 +627,8 @@ def test_unchanged_inventory_does_not_skip_pending_stub_enrichment(tmp_path):
         publish_preprocessing_ready(tmp_path / "state", snapshot)
         prep._consume_dirty_paths = lambda _root: {"notes.md"}
         prep._step_incremental_inventory = lambda *_args: (_ for _ in ()).throw(AssertionError("stub enrichment was skipped"))
+        prep._set_project(str(root), phase="inventory")
         row = dict(prep._project_row(str(root)))
-        row["phase"] = "inventory"
         assert prep._step_inventory(row) is True
         assert prep._project_row(str(root))["phase"] != "complete"
         with closing(prep._connect()) as con:

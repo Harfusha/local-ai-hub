@@ -700,16 +700,31 @@ class PreprocessCardStoreMixin(PreprocessState):
         return data
 
     def _store_file_card(self, root: str, item: sqlite3.Row, card_key: str, data: dict[str, Any], model: str,
-                         expected_hash: str | None = None, *, enrichment_claim: _FileCardClaim | None = None) -> bool:
+                         expected_hash: str | None = None, *, enrichment_claim: _FileCardClaim | None = None,
+                         expected_snapshot: dict[str, Any] | None = None) -> bool:
         from . import preprocess as services_module
+        from .preprocess_inventory import _inventory_current
+
         now = services_module.time.time()
+
         def store(con: sqlite3.Connection) -> bool:
+            if expected_snapshot is not None and (
+                expected_snapshot["root"] != root
+                or not _inventory_current(con, expected_snapshot, expected_snapshot.get("inventory_request_generation"))
+            ):
+                return False
             source_hash = expected_hash or str(item["content_hash"])
             current = con.execute(
-                "SELECT content_hash, card_key FROM file_refs WHERE root=? AND path=?",
+                "SELECT * FROM file_refs WHERE root=? AND path=?",
                 (root, str(item["path"])),
             ).fetchone()
-            if current is None or str(current[0]) != source_hash:
+            if current is None or str(current["content_hash"]) != source_hash:
+                return False
+            # A watcher leaves the previous digest in place until the next hash pass.
+            if "needs_hash" in current.keys():
+                if current["needs_hash"] != 0:
+                    return False
+            elif expected_snapshot is not None or enrichment_claim is not None or expected_hash is not None:
                 return False
             if enrichment_claim is not None and (
                 enrichment_claim.content_hash != source_hash

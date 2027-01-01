@@ -2322,7 +2322,9 @@ class PreprocessCardsMixin(PreprocessState):
                     det_card = det.get("card", {})
                     if isinstance(det_card, dict):
                         det_card = {**det_card, "epistemic_class": "deterministic_fact"}
-                    if not self._store_file_card(root, item, card_key, det_card, "deterministic", content_hash):
+                    if not self._store_file_card(
+                        root, item, card_key, det_card, "deterministic", content_hash, expected_snapshot=snapshot,
+                    ):
                         deferred_enrichment = True
                         continue
                     with self._stats_lock:
@@ -2343,7 +2345,11 @@ class PreprocessCardsMixin(PreprocessState):
                     deferred_enrichment = True
                     continue
                 data: dict[str, Any] = {"purpose": "unreadable/skipped", "symbols": [], "dependencies": [], "side_effects": [], "risks": [], "tests": [], "keywords": []}
-                self._store_file_card(root, item, card_key, data, "deterministic-unreadable", content_hash)
+                if not self._store_file_card(
+                    root, item, card_key, data, "deterministic-unreadable", content_hash, expected_snapshot=snapshot,
+                ):
+                    deferred_enrichment = True
+                    continue
                 progressed = True
                 continue
 
@@ -2360,7 +2366,11 @@ class PreprocessCardsMixin(PreprocessState):
                 data = services_module.derive_barrel_card_data(rel_name, file_text, str(item["path"]))
                 data["epistemic_class"] = "deterministic_fact"
                 barrel_key = self._path_file_card_key(content_hash, "deterministic-barrel", root, str(item["path"]))
-                self._store_file_card(root, item, barrel_key, data, "deterministic-barrel", content_hash)
+                if not self._store_file_card(
+                    root, item, barrel_key, data, "deterministic-barrel", content_hash, expected_snapshot=snapshot,
+                ):
+                    deferred_enrichment = True
+                    continue
                 progressed = True
                 continue
 
@@ -2378,7 +2388,11 @@ class PreprocessCardsMixin(PreprocessState):
                     "confidence": 1.0,
                 }
                 stub_key = self._path_file_card_key(content_hash, "deterministic-stub", root, str(item["path"]))
-                self._store_file_card(root, item, stub_key, data, "deterministic-stub", content_hash)
+                if not self._store_file_card(
+                    root, item, stub_key, data, "deterministic-stub", content_hash, expected_snapshot=snapshot,
+                ):
+                    deferred_enrichment = True
+                    continue
                 progressed = True
                 provisional_data = data
                 if not enrich_cards:
@@ -2493,6 +2507,10 @@ class PreprocessCardsMixin(PreprocessState):
 
         if not pending_tasks:
             return progressed or not deferred_enrichment
+        if snapshot is not None:
+            with services_module.closing(self._read_connection()) as con:
+                if not current(con) or needs_hash(con):
+                    return progressed
 
         # Do not even start/lease the background GPU until the full foreground idle
         # grace is satisfied. This avoids pointless unload/reload churn between users.
@@ -2812,7 +2830,9 @@ class PreprocessCardsMixin(PreprocessState):
                 "sha": claim.content_hash,
                 "source": f"draft-{draft_model}",
             })
-            if not self._store_file_card(root, item, draft_key, draft, draft_model, claim.content_hash):
+            if not self._store_file_card(
+                root, item, draft_key, draft, draft_model, claim.content_hash, expected_snapshot=snapshot,
+            ):
                 return None
             marker = "\n\nCURRENT SOURCE (authority):"
             draft_hint = {
@@ -3089,8 +3109,10 @@ class PreprocessCardsMixin(PreprocessState):
                     terminal_after_attempts=3,
                 )
                 continue
-            if not self._store_file_card(root, item, card_key, grounded_data,
-                                         generated_model, source_hash, enrichment_claim=claim):
+            if not self._store_file_card(
+                root, item, card_key, grounded_data, generated_model, source_hash,
+                enrichment_claim=claim, expected_snapshot=snapshot,
+            ):
                 self._finish_file_card_enrichment(claim, success=False,
                                                   error="source hash changed before card commit")
                 continue

@@ -280,6 +280,7 @@ class PreprocessState:
             expected_hash: str | None = None,
             *,
             enrichment_claim: _FileCardClaim | None = None,
+            expected_snapshot: dict[str, Any] | None = None,
         ) -> bool: ...
 
         @abstractmethod

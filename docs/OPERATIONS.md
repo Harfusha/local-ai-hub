@@ -63,6 +63,10 @@ File-card workers recheck pending hashes and inventory identity before
 linking cached results or recording oversized files. The final oversized
 cards and the move to optional external indexing commit together. A forced
 refresh arriving during lookup remains pending for the next scan.
+New deterministic cards, drafts and enriched results also recheck the project
+registration, inventory request and source hash in the write transaction.
+A pending rehash invalidates the old digest immediately. Rejected results
+cannot complete an enrichment claim or trigger training capture.
 Saved inventory pages from an older registration or from a version that
 tracked only the policy are collected again. After a process restart,
 matching pages still require a fresh verification pass before publication.
