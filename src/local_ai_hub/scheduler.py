@@ -6402,8 +6402,15 @@ class AffinityScheduler:
                         "error": "scheduler lease release requires exact identity, consent, audit_reason and an Ollama probe"}
             job_id = int(parts[1])
             with self._cond:
+                # A cancelled caller can leave the queue while its GPU preparation
+                # or job-owned native cleanup still holds this exact capacity lease.
+                preparing = getattr(self, "_preparing_gpu_job", None)
+                native_owner = getattr(self, "_magnitude_native_owner", None)
                 if (any(getattr(job, "id", None) == job_id for job in self._pending)
-                        or job_id in self._inflight_jobs):
+                        or job_id in self._inflight_jobs
+                        or getattr(preparing, "id", None) == job_id
+                        or (native_owner is not None
+                            and self._job_capacity_identity(native_owner) == (lease_id, owner, generation))):
                     return {"success": False, "operation_not_started": True,
                             "error": "matching scheduler job is still present"}
                 try:

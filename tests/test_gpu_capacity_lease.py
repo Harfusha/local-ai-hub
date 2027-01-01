@@ -414,6 +414,71 @@ def test_scheduler_releases_current_run_orphaned_job_lease_only_without_live_job
     assert store.capacity_snapshot()["leases"] == []
 
 
+def test_scheduler_capacity_release_retains_cancelled_preparing_and_native_cleanup_owner(tmp_path):
+    import threading
+    from types import SimpleNamespace
+
+    from local_ai_hub.scheduler import AffinityScheduler
+
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    created_at = time.time() - 1
+    store._clock = lambda: created_at
+    lease = store.acquire_capacity_lease(
+        owner="scheduler-job:7", requested_bytes=2 * 1024**3,
+        total_bytes=16 * 1024**3, available_bytes=16 * 1024**3,
+    )
+    assert lease is not None
+    scheduler = object.__new__(AffinityScheduler)
+    scheduler._external_gpu_store = store
+    scheduler._cond = threading.Condition()
+    scheduler._pending = []
+    scheduler._inflight_jobs = {}
+    scheduler._started_at = created_at - 1
+    job = SimpleNamespace(id=7, gpu_capacity_lease=lease, magnitude_cleanup_pending=False)
+    scheduler._preparing_gpu_job = job
+    scheduler._magnitude_native_owner = None
+    probes = []
+
+    def release():
+        return scheduler.gpu_reservation_operation(
+            action="release_scheduler_capacity_lease", lease_id=lease["lease_id"],
+            owner=lease["owner"], generation=lease["generation"], consent=True,
+            audit_reason="operator approved exact orphaned scheduler lease",
+            ollama_runner_probe=lambda: probes.append(True) or False,
+        )
+
+    # The caller removed the pending job, but normal cleanup deliberately
+    # retains the lease while preparation remains its live owner.
+    with scheduler._cond:
+        scheduler._release_unstarted_gpu_capacity_locked(job)
+    assert job.gpu_capacity_lease == lease
+    result = release()
+    assert not result["success"] and result["operation_not_started"]
+    assert store.capacity_snapshot()["leases"] == [lease]
+    assert probes == []
+
+    # An abandoned native job can hold the same lease while its own cleanup
+    # worker runs outside the condition, even though no queue/inflight row remains.
+    scheduler._preparing_gpu_job = None
+    scheduler._magnitude_native_owner = job
+    job.magnitude_cleanup_pending = True
+    with scheduler._cond:
+        scheduler._release_unstarted_gpu_capacity_locked(job)
+    assert job.gpu_capacity_lease == lease
+    result = release()
+    assert not result["success"] and result["operation_not_started"]
+    assert store.capacity_snapshot()["leases"] == [lease]
+    assert probes == []
+
+    # The same exact lease can still be recovered if neither live owner remains.
+    scheduler._magnitude_native_owner = None
+    job.magnitude_cleanup_pending = False
+    result = release()
+    assert result["success"] and result["mutation_applied"]
+    assert store.capacity_snapshot()["leases"] == []
+    assert probes == [True]
+
+
 def test_scheduler_capacity_release_wrong_generation_has_conflict_status(tmp_path):
     import threading
 
