@@ -176,7 +176,18 @@ class TieredOllamaRuntime:
                 "terminal": True,
                 "retryable": False,
             }
-        return preflight(model, candidate, **kwargs)
+        result = preflight(model, candidate, **kwargs)
+        if self._runtime_for_model(model)[1] is not owner:
+            return {
+                "success": False,
+                "error_code": "managed_vision_owner_changed",
+                "error": "The selected vision runtime changed during preflight.",
+                "operation_not_started": True,
+                "request_not_sent": True,
+                "terminal": True,
+                "retryable": False,
+            }
+        return result
 
     @property
     def magnitude(self) -> Any:

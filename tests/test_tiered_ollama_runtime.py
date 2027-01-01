@@ -200,6 +200,22 @@ def test_tiered_vision_identity_rejects_changed_owner(tmp_path: Path):
     assert tiered._managed_vision_identity("qwen3.5:9b-nvfp4-vision") is None
 
 
+def test_tiered_runtime_rejects_managed_vision_preflight_when_owner_changes(tmp_path: Path):
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    class ChangingRuntime(FakeRuntime):
+        def managed_vision_preflight(self, model, candidate, **kwargs):
+            tiered.fast = FakeRuntime()
+            return None
+
+    tiered = TieredOllamaRuntime(_config(tmp_path), fast_runtime=ChangingRuntime(), smart_runtime=FakeRuntime())
+    result = tiered.managed_vision_preflight("qwen3.5:9b-nvfp4-vision", {"model": "fixture"})
+    assert result["error_code"] == "managed_vision_owner_changed"
+    assert result["operation_not_started"] is True
+    assert result["request_not_sent"] is True
+    assert result["terminal"] is True and result["retryable"] is False
+
+
 class AttemptTelemetryRuntime(FakeRuntime):
     _supports_http_attempt_telemetry = True
 
