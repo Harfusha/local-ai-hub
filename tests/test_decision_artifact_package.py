@@ -10,6 +10,7 @@ import pytest
 from local_ai_hub.decision_artifact_package import build_decision_candidate_package, stage_decision_candidate
 from local_ai_hub.laya_decisions import allowed_decision_options
 from tools.model_training import package_decision_candidate
+from tools.model_training import stage_decision_candidate as stage_decision_candidate_cli
 
 
 @pytest.fixture(autouse=True)
@@ -74,7 +75,7 @@ def test_package_builder_binds_existing_bytes_for_offline_staging(tmp_path, monk
     assert Path(staged["qualification_path"]).read_bytes() == members["qualification.json"]
     assert Path(staged["artifact_path"]).is_relative_to(tmp_path / "model_store")
     assert Path(staged["qualification_path"]).is_relative_to(tmp_path)
-    assert not (tmp_path / "models" / "decision_ml" / "active.json").exists()
+    assert not (tmp_path / "model_store" / "decision_ml" / "active.json").exists()
 
 
 def test_offline_package_stages_immutable_candidate_without_activation(tmp_path, monkeypatch):
@@ -173,3 +174,27 @@ def test_package_cli_atomic_write_failure_leaves_no_partial_file(tmp_path, monke
     assert exc_info.value.code == 2
     assert not output_path.exists()
     assert list(tmp_path.glob(".candidate-package.json.*.tmp")) == []
+
+
+def test_stage_cli_requires_pinned_digest_and_does_not_activate(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("local_ai_hub.decision_artifact_package._qualified", lambda *args: None)
+    package_path = tmp_path / "candidate-package.json"
+    package = _package()
+    package_path.write_bytes(package)
+    digest = hashlib.sha256(package).hexdigest()
+
+    args = ["--state-dir", str(tmp_path), "--package", str(package_path), "--sha256", digest]
+    assert stage_decision_candidate_cli.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result == {
+        "candidate_id": digest,
+        "role": "context_budget",
+        "reused": False,
+        "status": "candidate_staged",
+    }
+    assert not (tmp_path / "model_store" / "decision_ml" / "active.json").exists()
+
+    with pytest.raises(SystemExit) as exc_info:
+        stage_decision_candidate_cli.main([*args[:-1], "0" * 64])
+    assert exc_info.value.code == 2
+    assert not (tmp_path / "model_store" / "decision_ml" / "active.json").exists()

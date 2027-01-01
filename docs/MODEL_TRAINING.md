@@ -1,5 +1,24 @@
 # Local Model Fine-Tuning
 
+## Offline Decision candidate staging
+
+After transferring a candidate package through an approved channel, stage it
+on the target machine with the package digest pinned out of band:
+
+```powershell
+python -m tools.model_training.stage_decision_candidate `
+  --state-dir C:\path\to\hub-state `
+  --package C:\path\to\decision-candidate.json `
+  --sha256 <operator-verified-package-sha256>
+```
+
+The command validates the package and qualification, writes candidate weights
+to the configured model store and keeps qualification evidence under the Hub
+state directory. It only stages an immutable candidate; activation still
+requires the separate qualification and operator workflow. The package digest
+must be checked against the sender's trusted channel before running the
+command.
+
 Reviewed Nomic jobs require the original approved pipeline manifest as well
 as the run manifest and triplets. Pass its absolute path with
 `enqueue-nomic --approved`. The worker reconstructs the triplets and checks
