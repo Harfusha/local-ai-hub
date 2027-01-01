@@ -46,9 +46,9 @@ def review_nomic_export(report_raw: bytes, policy_raw: bytes) -> dict:
     report, policy = _read(report_raw), _read(policy_raw)
     report_sha = hashlib.sha256(report_raw).hexdigest()
     if (set(policy) != {"schema", "report_sha256", "bindings", "languages", "max_batch_p95_ms"}
-            or policy["schema"] != "nomic_export_quality_policy.v1" or policy["report_sha256"] != report_sha):
+            or policy["schema"] != "nomic_export_quality_policy.v2" or policy["report_sha256"] != report_sha):
         raise ValueError("policy must bind the exact measurement report")
-    if (report.get("schema") != "nomic_export_paired_measurement.v1"
+    if (report.get("schema") != "nomic_export_paired_measurement.v2"
             or report.get("candidate_only") is not True or report.get("qualification_receipt_issued") is not False
             or report.get("activation_allowed") is not False or report.get("deployment_dimension") != 256):
         raise ValueError("invalid candidate-only measurement")
@@ -60,7 +60,7 @@ def review_nomic_export(report_raw: bytes, policy_raw: bytes) -> dict:
         raise ValueError("holdout isolation evidence missing")
     bindings = policy["bindings"]
     keys = {"dataset_sha256", "export_manifest_sha256", "checkpoint_tree_sha256",
-            "baseline_sha256", "candidate_sha256", "runtime_sha256", "device"}
+            "baseline_sha256", "candidate_sha256", "runtime_sha256", "hardware_sha256", "device"}
     if (type(bindings) is not dict or set(bindings) != keys
             or any(type(bindings[key]) is not str or not _SHA.fullmatch(bindings[key]) for key in keys - {"device"})
             or bindings["device"] not in ("cpu", "cuda:0")
@@ -87,6 +87,7 @@ def review_nomic_export(report_raw: bytes, policy_raw: bytes) -> dict:
         identity = result.get("identity")
         if (type(identity) is not dict or identity.get("artifact_sha256") != bindings[digest_key]
                 or identity.get("runtime_sha256") != bindings["runtime_sha256"]
+                or identity.get("hardware_sha256") != bindings["hardware_sha256"]
                 or identity.get("device") != bindings["device"] or identity.get("dimension") not in (256, 768)):
             raise ValueError("runtime identity differs from policy")
         metrics = result.get("metrics_by_language")
@@ -141,7 +142,7 @@ def review_nomic_export(report_raw: bytes, policy_raw: bytes) -> dict:
                 reasons.append(f"{language}_{metric}_below_minimum")
             if baseline - candidate > rule["max_regression"][metric] + 1e-12:
                 reasons.append(f"{language}_{metric}_regression")
-    return {"schema": "nomic_export_quality_review.v1", "report_sha256": report_sha,
+    return {"schema": "nomic_export_quality_review.v2", "report_sha256": report_sha,
             "policy_sha256": hashlib.sha256(policy_raw).hexdigest(),
             "status": "rejected" if reasons else "eligible_for_native_review",
             "reasons": sorted(set(reasons)), "qualification_receipt_issued": False,

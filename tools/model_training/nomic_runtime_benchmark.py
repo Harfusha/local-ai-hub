@@ -127,7 +127,7 @@ def benchmark_owned_nomic_runtime(*, dataset_raw: bytes, identities: dict, owner
 def bind_nomic_runtime_benchmark(*, dataset_raw: bytes, quality_report: dict, runtime_report: dict) -> dict:
     """Bind runtime measurements to the exact paired retrieval evidence. No qualification is issued."""
     dataset, dataset_sha256 = parse_heldout_retrieval_dataset(dataset_raw)
-    if (type(quality_report) is not dict or quality_report.get("schema") != "nomic_export_paired_measurement.v1"
+    if (type(quality_report) is not dict or quality_report.get("schema") != "nomic_export_paired_measurement.v2"
             or quality_report.get("dataset_sha256") != dataset_sha256
             or quality_report.get("deployment_dimension") != 256
             or quality_report.get("candidate_only") is not True or quality_report.get("activation_allowed") is not False
@@ -145,7 +145,7 @@ def bind_nomic_runtime_benchmark(*, dataset_raw: bytes, quality_report: dict, ru
         identity = _identity(identities[arm])
         quality_arm = quality_report.get(arm)
         quality_identity = quality_arm.get("identity") if type(quality_arm) is dict else None
-        if quality_identity != {key: value for key, value in identity.items() if key != "hardware_sha256"}:
+        if quality_identity != identity:
             raise ValueError("paired Nomic runtime identity mismatch")
         if type(results[arm]) is not dict or set(results[arm]) != {"document", "query"}:
             raise ValueError("paired runtime roles required")
@@ -182,7 +182,7 @@ def bind_nomic_runtime_benchmark(*, dataset_raw: bytes, quality_report: dict, ru
     if any(identities["baseline"][key] != identities["candidate"][key]
            for key in ("hardware_sha256", "device", "dimension")):
         raise ValueError("paired runtime hardware or dimension mismatch")
-    return {"schema": "nomic-paired-runtime-binding.v1", "dataset_sha256": dataset_sha256,
+    return {"schema": "nomic-paired-runtime-binding.v2", "dataset_sha256": dataset_sha256,
             "quality_report_sha256": _digest(quality_report), "runtime_report_sha256": _digest(runtime_report),
             "activation_eligible": False, "trust": "owner-reported-content-bound"}
 

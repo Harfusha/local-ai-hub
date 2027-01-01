@@ -141,7 +141,7 @@ def measure_nomic_export(*, dataset_raw: bytes, export_dir: Path, manifest_sha25
         raise ValueError("baseline changed during measurement")
     verify_nomic_q5_export(directory=export_dir, manifest_sha256=manifest_sha256,
                             checkpoint_tree_sha256=checkpoint_tree_sha256, model_store=model_store)
-    return {"schema": "nomic_export_paired_measurement.v1", "dataset_sha256": dataset_sha256,
+    return {"schema": "nomic_export_paired_measurement.v2", "dataset_sha256": dataset_sha256,
             "export_manifest_sha256": manifest_sha256, "checkpoint_tree_sha256": checkpoint_tree_sha256,
             "deployment_dimension": 256, "holdout_isolation": isolation,
             "document_count": len(dataset["documents"]),

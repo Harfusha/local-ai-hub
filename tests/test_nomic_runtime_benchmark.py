@@ -98,10 +98,9 @@ def test_runtime_report_binds_quality_identity_and_batch_coverage(tmp_path, caps
     raw, identities = fixture()
     runtime = benchmark_owned_nomic_runtime(dataset_raw=raw, identities=identities, owner=Owner(),
                                             evidence_class="synthetic-fixture")
-    quality = {"schema": "nomic_export_paired_measurement.v1", "dataset_sha256": runtime["dataset_sha256"],
+    quality = {"schema": "nomic_export_paired_measurement.v2", "dataset_sha256": runtime["dataset_sha256"],
                "deployment_dimension": 256, "candidate_only": True, "activation_allowed": False,
-               **{arm: {"identity": {k: v for k, v in identity.items() if k != "hardware_sha256"}}
-                  for arm, identity in identities.items()}}
+               **{arm: {"identity": dict(identity)} for arm, identity in identities.items()}}
     bound = bind_nomic_runtime_benchmark(dataset_raw=raw, quality_report=quality, runtime_report=runtime)
     assert bound["activation_eligible"] is False
     dataset_path, quality_path, runtime_path = (tmp_path / name for name in ("dataset.json", "quality.json", "runtime.json"))
@@ -114,6 +113,10 @@ def test_runtime_report_binds_quality_identity_and_batch_coverage(tmp_path, caps
     runtime["results"]["candidate"]["query"]["warm_batches"][0]["input_ids_sha256"] = "0" * 64
     with pytest.raises(ValueError, match="batch evidence mismatch"):
         bind_nomic_runtime_benchmark(dataset_raw=raw, quality_report=quality, runtime_report=runtime)
+    quality["baseline"]["identity"]["hardware_sha256"] = "e" * 64
+    with pytest.raises(ValueError, match="identity mismatch"):
+        bind_nomic_runtime_benchmark(dataset_raw=raw, quality_report=quality, runtime_report=runtime)
+    quality["baseline"]["identity"] = dict(identities["baseline"])
     quality["baseline"]["identity"]["artifact_sha256"] = "e" * 64
     with pytest.raises(ValueError, match="identity mismatch"):
         bind_nomic_runtime_benchmark(dataset_raw=raw, quality_report=quality, runtime_report=runtime)

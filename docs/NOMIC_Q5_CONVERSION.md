@@ -70,11 +70,13 @@ policy bound to the exact report bytes.
 python -m tools.model_training.review_nomic_export --report <report.json> --policy <policy.json>
 ```
 
-The `nomic_export_quality_policy.v1` policy contains `report_sha256`,
-`bindings` (dataset, export manifest, checkpoint tree, baseline, candidate and
-runtime SHA-256 values plus device), `languages` (per-language minimum query
+The `nomic_export_quality_policy.v2` policy contains `report_sha256`,
+`bindings` (dataset, export manifest, checkpoint tree, baseline, candidate,
+hardware and runtime SHA-256 values plus device), `languages` (per-language minimum query
 count, metric minimums and maximum regressions), and `max_batch_p95_ms` for
 queries and documents. Exact field names are enforced by the reviewer.
 The operator must set limits from the intended acceptance criteria. No default
 thresholds or production approval are supplied. A passing result only makes
-the report eligible for native review.
+the report eligible for native review. New measurements and runtime bindings
+use v2. Retain historical v1 receipts separately. They cannot establish the
+hardware-bound v2 result.
