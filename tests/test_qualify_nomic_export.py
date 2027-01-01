@@ -59,7 +59,8 @@ def paired(tmp_path):
                     "query_group_id": "eval-query-" + row["case_id"]} for row in cases}}
 
     def owner(digest):
-        identity = {"artifact_sha256": digest, "runtime_sha256": "c" * 64, "device": "cpu", "dimension": 256}
+        identity = {"artifact_sha256": digest, "runtime_sha256": "c" * 64,
+                    "hardware_sha256": "d" * 64, "device": "cpu", "dimension": 256}
 
         def encode(path, texts, *, query):
             assert all(text.startswith("search_query: " if query else "search_document: ") for text in texts)
@@ -71,7 +72,7 @@ def paired(tmp_path):
                 vectors.append(vector)
             return {"identity": identity, "vectors": vectors}
 
-        return OwnedEncoder(digest, "c" * 64, "cpu", 256, encode, lambda: True)
+        return OwnedEncoder(digest, "c" * 64, "cpu", 256, encode, lambda: True, hardware_sha256="d" * 64)
 
     return dict(dataset_raw=raw, export_dir=export, manifest_sha256=sha256_file(manifest_path),
                 checkpoint_tree_sha256=tree, baseline_path=baseline, baseline_sha256=sha256_file(baseline),
@@ -97,6 +98,10 @@ def test_rejects_identity_and_admission_failures(paired):
 
     with pytest.raises(ValueError, match="identity mismatch"):
         measure_nomic_export(**{**paired, "candidate": replace(paired["candidate"], runtime_sha256="d" * 64)})
+    with pytest.raises(ValueError, match="identity mismatch"):
+        measure_nomic_export(**{**paired, "candidate": replace(paired["candidate"], hardware_sha256="e" * 64)})
+    with pytest.raises(ValueError, match="invalid owned encoder identity"):
+        replace(paired["candidate"], hardware_sha256="").identity()
     with pytest.raises(PermissionError, match="admission"):
         measure_nomic_export(**{**paired, "candidate": replace(paired["candidate"], admitted=lambda: False)})
 

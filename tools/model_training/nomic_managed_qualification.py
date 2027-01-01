@@ -61,11 +61,11 @@ def managed_owned_encoder(*, adapter, identity: dict, model_path: Path):
         if (type(result) is not dict or set(result) != {"identity", "vectors"}
                 or result["identity"] != identity):
             raise ValueError("managed Nomic encoder result identity mismatch")
-        return {"identity": {key: value for key, value in identity.items() if key != "hardware_sha256"},
-                "vectors": result["vectors"]}
+        return {"identity": dict(identity), "vectors": result["vectors"]}
 
     encoder = OwnedEncoder(identity["artifact_sha256"], identity["runtime_sha256"],
-                           identity["device"], identity["dimension"], encode, admitted, finish)
+                           identity["device"], identity["dimension"], encode, admitted, finish,
+                           hardware_sha256=identity["hardware_sha256"])
     encoder.identity()
     try:
         yield encoder

@@ -35,14 +35,16 @@ class OwnedEncoder:
     encode: Callable[..., dict[str, Any]]
     admitted: Callable[[], bool]
     finish: Callable[[], None] | None = None
+    hardware_sha256: str = ""
 
     def identity(self) -> dict[str, Any]:
         if (not _SHA.fullmatch(self.artifact_sha256) or not _SHA.fullmatch(self.runtime_sha256)
+                or not _SHA.fullmatch(self.hardware_sha256)
                 or self.device not in ("cpu", "cuda:0") or self.dimension not in (256, 768)
                 or not callable(self.encode) or not callable(self.admitted)):
             raise ValueError("invalid owned encoder identity")
         return {"artifact_sha256": self.artifact_sha256, "runtime_sha256": self.runtime_sha256,
-                "device": self.device, "dimension": self.dimension}
+                "hardware_sha256": self.hardware_sha256, "device": self.device, "dimension": self.dimension}
 
 
 def _measure(owner: OwnedEncoder, model: Path, dataset: dict) -> dict:
@@ -124,6 +126,7 @@ def measure_nomic_export(*, dataset_raw: bytes, export_dir: Path, manifest_sha25
             or baseline.artifact_sha256 != baseline_sha256
             or candidate.artifact_sha256 != manifest["gguf_sha256"]
             or baseline.device != candidate.device or baseline.runtime_sha256 != candidate.runtime_sha256
+            or baseline.hardware_sha256 != candidate.hardware_sha256
             or baseline.dimension != candidate.dimension):
         raise ValueError("paired artifact or runtime identity mismatch")
     inspection = verify_gguf_quantization(baseline_path, "Q5_K_M")["metadata"]

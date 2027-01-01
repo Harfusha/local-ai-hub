@@ -40,7 +40,8 @@ export and a pinned baseline GGUF, then scores both on the same operator-atteste
 document holdout. Supply two `OwnedEncoder` callbacks from an independently
 admitted local runtime owner. Each callback receives the model path, prefixed
 texts and `query` keyword, and returns its identity and vectors. The owner
-must verify the actual loaded artifact, runtime and device and retain the
+must verify the actual loaded artifact, runtime, hardware fingerprint and
+device. Both owners must report the same hardware fingerprint and retain the
 resource lease until cleanup. No runtime is started by this module.
 
 The measurement also requires the exact training manifest, dataset and
