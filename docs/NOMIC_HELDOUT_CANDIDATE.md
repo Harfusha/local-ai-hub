@@ -128,6 +128,26 @@ per-device runtime qualification remain required. This action is not evidence
 that the currently installed Hub has registered or can run the exact Nomic
 candidate owner.
 
+## Checking the frozen V3 token budget
+
+Run `python -m tools.nomic_vocab_preflight --recipe <recipe.json> --archive <handoff.zip>`
+to validate the pinned recipe, archive and ordered wire inputs offline. The
+command returns a plan with status `HOLD`. It never starts the native helper.
+The bundled helper lacks the required device and allocation restrictions.
+
+The separate `tools/nomic_vocab_only_safe.cpp` source requests vocabulary only,
+an empty device list and no tensor allocation. Before execution, verify the
+compiler, ABI, model, full runtime manifest and DLL identities, and confirm
+resource admission. The file checks in `tools.nomic_vocab_runtime_identity`
+describe a snapshot. Keep the files protected against changes during use.
+
+Counts from the helper are positional. `project_count_output` accepts exactly
+80 counts against the pinned row order, including each input's ID, role,
+language and wire digest. The limit includes the role prefix and special
+tokens. A count of 512 fits. A count of 513 exceeds the limit. The resulting
+`UNAUTHENTICATED_COUNTS` projection cannot establish execution provenance,
+held-out independence, retrieval quality or permission to activate a model.
+
 ## Preparing a separate Nomic candidate index
 
 `POST /api/models/manage` accepts
@@ -153,8 +173,15 @@ owner. The requested workspace must be registered. The service builds one
 private candidate for the entire registered workspace roster. It rebuilds
 project documents from each canonical root and replays standalone submissions
 from verified originals. `source_count` counts standalone receipts across the
-roster. A verified zero skips standalone replay. An unknown inventory blocks
-the build.
+roster. A verified zero skips standalone replay and creates the empty source
+table only in the private stage. A missing retained source table leaves the
+inventory unknown and blocks the build.
+
+The finalizer checks the complete inventory before indexing and again under
+all workspace locks after indexing, including workspaces with zero standalone
+sources. It matches each receipt once by source ID and compares every field
+and type. A change in enumeration order is harmless. Missing, duplicate or
+changed receipts invalidate the stage.
 
 A fresh replay creates its own first generation and timestamp. The finalizer
 checks the returned receipt, the number of embedded chunks, and the staged
