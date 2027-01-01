@@ -174,6 +174,27 @@ def test_release_rejects_untrusted_or_changed_bundle_before_writing(tmp_path):
     assert not output.exists()
 
 
+def test_release_catalog_write_failure_does_not_publish_partial_package(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    bundle = signed_stock(tmp_path / "source")
+    key = bundle["signature"]["public_key"]
+    output = tmp_path / "data"
+    original_open = Path.open
+
+    def fail_trust_write(path, *args, **kwargs):
+        if path.name == "qualified_recipe_trust.json":
+            raise OSError("simulated trust-file write failure")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_trust_write)
+    with pytest.raises(OSError, match="simulated trust-file write failure"):
+        build_recipe_release_catalog([bundle], (key,), output)
+
+    assert not output.exists()
+    assert {path.name for path in tmp_path.iterdir()} == {"source"}
+
+
 def test_catalog_builder_cli_emits_reviewed_package_data(tmp_path):
     from pathlib import Path
     import subprocess

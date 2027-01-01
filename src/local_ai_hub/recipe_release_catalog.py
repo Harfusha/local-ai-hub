@@ -2,7 +2,10 @@
 
 import base64
 import json
+import os
 from pathlib import Path
+import shutil
+import tempfile
 
 _TRUST_SCHEMA = "hub-recipe-release-trust/1"
 
@@ -213,13 +216,21 @@ def build_recipe_release_catalog(bundles: list[dict], trusted_keys: tuple[str, .
         used_keys.add(signer)
     if not output.is_absolute() or output.resolve() != output or output.exists():
         raise ValueError("recipe_release_output_must_be_new_absolute_directory")
-    output.mkdir()
-    catalog = output / "qualified_recipes"
-    catalog.mkdir()
-    for version, raw in sorted(validated.items()):
-        with (catalog / (version + ".json")).open("xb") as stream:
-            stream.write(raw)
-    trust = {"schema": _TRUST_SCHEMA, "public_keys": sorted(used_keys)}
-    with (output / "qualified_recipe_trust.json").open("xb") as stream:
-        stream.write(json.dumps(trust, sort_keys=True, separators=(",", ":")).encode())
+    stage = Path(tempfile.mkdtemp(prefix=f".{output.name}.building-", dir=output.parent))
+    try:
+        # Temporary directories default to owner-only permissions; package data
+        # must remain readable after release packaging.
+        os.chmod(stage, 0o755)
+        catalog = stage / "qualified_recipes"
+        catalog.mkdir()
+        for version, raw in sorted(validated.items()):
+            with (catalog / (version + ".json")).open("xb") as stream:
+                stream.write(raw)
+        trust = {"schema": _TRUST_SCHEMA, "public_keys": sorted(used_keys)}
+        with (stage / "qualified_recipe_trust.json").open("xb") as stream:
+            stream.write(json.dumps(trust, sort_keys=True, separators=(",", ":")).encode())
+        stage.rename(output)
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
     return {"versions": sorted(validated), "public_keys": sorted(used_keys), "activation_authorized": False}
