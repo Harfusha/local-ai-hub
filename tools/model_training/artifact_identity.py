@@ -33,6 +33,20 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def read_pinned_json(path: Path, expected_sha256: str) -> dict:
+    """Parse exactly the bytes whose identity was approved."""
+    if (not isinstance(expected_sha256, str) or len(expected_sha256) != 64
+            or any(c not in "0123456789abcdef" for c in expected_sha256)):
+        raise ValueError("invalid pinned JSON SHA-256")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("pinned JSON identity mismatch")
+    value = json.loads(raw.decode("utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("pinned JSON must be an object")
+    return value
+
+
 def artifact_sha256_map(artifact_dir: Path) -> dict[str, str]:
     if not artifact_dir.is_dir() or artifact_dir.is_symlink():
         raise ValueError("candidate artifact directory is unavailable")

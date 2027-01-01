@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Mapping
 
 from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
-from .artifact_identity import sha256_file
+from .artifact_identity import read_pinned_json, sha256_file
 from .epoch_checkpoint import base_snapshot_digest
 from .export_nomic_q5 import MODEL_STORE, _within
 from .pipeline_export import export_preprocessing_sft_rows
@@ -57,9 +57,7 @@ def register_gemma_qat(orchestrator, *, base, base_sha256, base_revision, approv
         resume = {"path": str(directory), "sha256": checkpoint_sha256}
 
     def validate():
-        if sha256_file(approved) != approved_sha256:
-            raise ValueError("approved manifest identity changed")
-        manifest = json.loads(approved.read_text(encoding="utf-8"))
+        manifest = read_pinned_json(approved, approved_sha256)
         validate_pipeline_manifest(manifest, task_type="preprocessing")
         rows = export_preprocessing_sft_rows(manifest)
         if data_class == "operator-reviewed-local":

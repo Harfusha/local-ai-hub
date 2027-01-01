@@ -6,10 +6,29 @@ from test_gguf_inspect import write_gguf
 import pytest
 
 from tools.model_training.export_nomic_q5 import converter_source_digest
-from tools.model_training.artifact_identity import sha256_file
+from tools.model_training.artifact_identity import read_pinned_json, sha256_file
 from tools.model_training.epoch_checkpoint import base_snapshot_digest
 from tools.model_training.export_gemma_qat import export_gemma_qat
 from tools.model_training.train_gemma_qat import register_gemma_qat_trainer, train_gemma_qat
+
+
+def test_pinned_json_parses_only_verified_bytes(tmp_path, monkeypatch):
+    import hashlib
+
+    path = tmp_path / "approved.json"
+    original = b'{"approved": true}'
+    digest = hashlib.sha256(original).hexdigest()
+    reads = []
+
+    def read_once(self):
+        reads.append(self)
+        return original if len(reads) == 1 else b'{"approved": false}'
+
+    monkeypatch.setattr(Path, "read_bytes", read_once)
+    assert read_pinned_json(path, digest) == {"approved": True}
+    assert reads == [path]
+    with pytest.raises(ValueError, match="identity mismatch"):
+        read_pinned_json(path, digest)
 
 
 @pytest.fixture
