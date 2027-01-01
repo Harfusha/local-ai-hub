@@ -36,6 +36,54 @@ def test_catalog_variant_accepts_mixed_unchanged_fields():
             catalog_recipe_variant(base, recipe)
 
 
+def test_cpu_attention_variants_resolve_only_for_declared_profile():
+    from local_ai_hub.recipe_stock_command import catalog_recipe_variant
+
+    candidate = next(c for c in selected_stock_recipe_candidates("preprocessing")
+                     if c["id"] == "gemma-cpu-short-4k")
+    for mode in ("on", "off"):
+        change = {"flash_attention": mode}
+        assert any(option["parameters"] == change for option in candidate["experiment_options"])
+        assert catalog_recipe_variant(candidate, {**candidate["recipe"], **change}) == change
+        spec = {"role": "preprocessing", "workload": {"suite_id": "test", "data_sha256": "a" * 64},
+                "seed": 1, "methodology": {"id": "test-v1"}, "config": change}
+        identity = canonical_experiment_identity(candidate, spec)
+        resolved = resolve_stock_recipe_profile(candidate, spec, identity, authorized_experiment_id=identity)
+        assert resolved["route_settings"]["flash_attention"] == mode
+    other = {**candidate, "source_profile_id": "other"}
+    with pytest.raises(ValueError, match="config_unsupported"):
+        catalog_recipe_variant(other, {**candidate["recipe"], "flash_attention": "on"})
+    with pytest.raises(ValueError, match="config_unsupported"):
+        catalog_recipe_variant(candidate, {**candidate["recipe"], "flash_attention": "invalid"})
+
+
+def test_cpu_attention_variant_builds_exact_native_arguments(monkeypatch, tmp_path):
+    from local_ai_hub import managed_stock_smoke as smoke
+    from local_ai_hub.selected_pack_installer import stock
+
+    candidate = next(c for c in selected_stock_recipe_candidates("preprocessing")
+                     if c["id"] == "gemma-cpu-short-4k")
+    profile = stock._profile(candidate["id"])
+    monkeypatch.setattr(smoke, "_sha256_file", lambda _: (1, profile["runtime"]["executable_sha256"]))
+    flags = frozenset({
+        "--n-gpu-layers", "--ctx-size", "--parallel", "--threads", "--threads-batch",
+        "--batch-size", "--ubatch-size", "--cache-type-k", "--cache-type-v", "--flash-attn",
+        "--fit", "--reasoning", "--offline", "--no-cache-prompt", "--no-context-shift",
+        "--no-warmup", "--no-mmproj", "--host", "--port", "--alias",
+    })
+    factory = smoke.SelectedStockLlamaServerCommandFactory(option_probe=lambda _: flags)
+    paths = {"model:" + candidate["recipe"]["model_filename"]: str(tmp_path / "model.gguf")}
+    for mode in ("on", "off"):
+        change = {"flash_attention": mode}
+        spec = {"role": "preprocessing", "workload": {"suite_id": "test", "data_sha256": "a" * 64},
+                "seed": 1, "methodology": {"id": "test-v1"}, "config": change}
+        identity = canonical_experiment_identity(candidate, spec)
+        command = RecipeStockCommandFactory(candidate, spec, identity, authorized_experiment_id=identity,
+                                            stock_factory=factory)
+        argv = command(profile, paths, tmp_path / "server", 12345, "test-model").argv
+        assert argv[argv.index("--flash-attn") + 1] == mode
+
+
 def test_native_smoke_uses_authorized_recipe_command_without_launching():
     from local_ai_hub.managed_stock_smoke import NativeStockPackSmoke
 

@@ -556,6 +556,16 @@ def _stock_recipe_experiment_options(
             ],
             "requires_approval": True,
         })
+    if profile_id == "gemma-cpu-short-4k" and route.get("flash_attention") == "auto":
+        supported.append("flash_attention")
+        for mode in ("on", "off"):
+            options.append({
+                "id": f"flash-attention-{mode}", "parameters": {"flash_attention": mode},
+                "expected_gain": 0,
+                "expected_benefit": "Compare CPU attention kernels on the same held-out workload.",
+                "risks": ["kernel_may_be_unavailable", "throughput_may_decrease", "quality_floor_may_fail"],
+                "requires_approval": True,
+            })
     return supported, options
 
 

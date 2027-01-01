@@ -13,8 +13,16 @@ from .recipe_candidate_store import canonical_experiment_identity
 from .selected_pack_installer import selected_stock_recipe_candidates, stock
 
 
-def catalog_recipe_variant(base: Mapping[str, Any], recipe: Mapping[str, Any]) -> dict[str, int]:
-    """Accept only the base recipe or one exact catalog-declared numeric change."""
+def _stock_parameter_allowed(profile_id: Any, original: Mapping[str, Any], key: str, value: Any) -> bool:
+    if key == "flash_attention":
+        return (profile_id == "gemma-cpu-short-4k" and original.get(key) == "auto"
+                and type(value) is str and value in {"on", "off"})
+    return (key in {"context_length", "threads", "threads_batch", "batch_size", "ubatch_size"}
+            and type(value) is int and type(original.get(key)) is int and 1 <= value <= original[key])
+
+
+def catalog_recipe_variant(base: Mapping[str, Any], recipe: Mapping[str, Any]) -> dict[str, Any]:
+    """Accept only the base recipe or an exact supported catalog change."""
     original = base["recipe"]
     if recipe == original:
         return {}
@@ -23,10 +31,9 @@ def catalog_recipe_variant(base: Mapping[str, Any], recipe: Mapping[str, Any]) -
     for option in base.get("experiment_options", ()):
         changes = option.get("parameters", {})
         if changes and {**original, **changes} == recipe:
-            if (all(key in {"context_length", "threads", "threads_batch", "batch_size", "ubatch_size"}
-                    and type(value) is int and type(original.get(key)) is int and 1 <= value <= original[key]
+            if (all(_stock_parameter_allowed(base.get("source_profile_id"), original, key, value)
                     for key, value in changes.items())
-                    and any(value < original[key] for key, value in changes.items())):
+                    and any(value != original[key] for key, value in changes.items())):
                 return dict(changes)
     raise ValueError("recipe_stock_config_unsupported")
 
@@ -81,9 +88,8 @@ def resolve_stock_recipe_profile(
             raise ValueError("recipe_stock_config_unsupported")
     route = profile["route_settings"]
     for key, value in config.items():
-        if key not in {"context_length", "threads", "threads_batch", "batch_size", "ubatch_size"}:
-            raise ValueError("recipe_stock_config_unsupported")
-        if type(value) is not int or type(route.get(key)) is not int or not 1 <= value < route[key]:
+        if (not _stock_parameter_allowed(selected["source_profile_id"], route, key, value)
+                or value == route.get(key)):
             raise ValueError("recipe_stock_config_unsupported")
         route[key] = value
     return profile
