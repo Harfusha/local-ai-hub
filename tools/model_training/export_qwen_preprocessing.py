@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from .artifact_identity import artifact_sha256_map, sha256_file
+from .artifact_identity import artifact_sha256_map, read_pinned_json, sha256_file
 from .gguf_inspect import verify_gguf_quantization
 from .epoch_checkpoint import base_snapshot_digest
 from .export_nomic_q5 import MODEL_STORE, _pinned, _within, converter_source_digest
@@ -46,23 +46,30 @@ def export_qwen_preprocessing(*, base: Path, adapter: Path, receipt: Path, recei
     )
     if output.exists() or any(output.is_relative_to(p) for p in (base, adapter, sidecars, receipt.parent)):
         raise ValueError("export must use a new directory separate from source artifacts")
-    _pinned(receipt, receipt_sha256)
-    record = json.loads(receipt.read_text(encoding="utf-8"))
+    record = read_pinned_json(receipt, receipt_sha256)
     if (not isinstance(record, dict) or record.get("task_type") != "preprocessing_sft"
             or Path(record.get("base_model", "")).resolve() != base
             or Path(record.get("adapter_path", "")).resolve() != adapter
             or not re.fullmatch(r"[0-9a-f]{40}", str(record.get("base_revision", "")))
             or record.get("resolved_model_revision") not in (None, record.get("base_revision"))):
         raise ValueError("receipt does not identify this local preprocessing run")
-    _pinned(run_manifest, record.get("run_manifest_sha256", ""))
-    run = json.loads(run_manifest.read_text(encoding="utf-8"))
+    run = read_pinned_json(run_manifest, record.get("run_manifest_sha256", ""))
     target = run.get("preprocessing_target", {}) if isinstance(run, dict) else {}
+    training = run.get("training") or {} if isinstance(run, dict) else {}
+    if not isinstance(training, dict):
+        raise ValueError("invalid Qwen training settings")
+    data_class = training.get("data_class", run.get("data_class"))
     if (not isinstance(run, dict) or not isinstance(target, dict)
             or run.get("task_type") != "preprocessing_sft" or target.get("model_family") != "qwen3.5-4b"
             or target.get("deployment_quantization") != "Q4_K_M"
             or target.get("base_model_revision") != record["base_revision"]
-            or run.get("data_class") not in ("synthetic-fixture", "operator-reviewed-local")):
+            or Path(run.get("base_model", "")).resolve() != base
+            or data_class not in ("synthetic-fixture", "operator-reviewed-local")
+            or ("data_class" in run and run["data_class"] != data_class)):
         raise ValueError("run manifest does not identify the selected Qwen Q4 target")
+    declared_trees = [target[key] for key in ("base_snapshot_sha256", "base_tree_sha256") if key in target]
+    if not declared_trees or any(tree != base_tree_sha256 for tree in declared_trees):
+        raise ValueError("run manifest does not pin the requested base snapshot")
     if base_snapshot_digest(base) != base_tree_sha256:
         raise ValueError("base snapshot differs from pinned identity")
     actual_adapter = artifact_sha256_map(adapter)
@@ -88,7 +95,7 @@ def export_qwen_preprocessing(*, base: Path, adapter: Path, receipt: Path, recei
     _pinned(quantizer, quantizer_sha256)
     if converter_source_digest(converter) != converter_source_sha256:
         raise ValueError("converter source identity changed")
-    manifest = {"schema": "qwen_preprocessing_q4_export.v1", "data_class": run["data_class"],
+    manifest = {"schema": "qwen_preprocessing_q4_export.v1", "data_class": data_class,
                 "base_model_revision": record["base_revision"],
                 "base_tree_sha256": base_tree_sha256, "adapter_sha256": actual_adapter,
                 "training_receipt_sha256": receipt_sha256, "run_manifest_sha256": record["run_manifest_sha256"],

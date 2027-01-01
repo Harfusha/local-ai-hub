@@ -25,9 +25,10 @@ def test_qwen_export_plan_binds_data_class_and_never_activates(tmp_path):
     (converter.parent / "gguf-py" / "gguf" / "__init__.py").write_text("fixture", encoding="utf-8")
     converter.write_bytes(b"synthetic converter")
     quantizer.write_bytes(b"synthetic quantizer")
-    run = {"task_type": "preprocessing_sft", "data_class": "synthetic-fixture",
+    run = {"task_type": "preprocessing_sft", "base_model": str(base),
+           "training": {"data_class": "synthetic-fixture"},
            "preprocessing_target": {"model_family": "qwen3.5-4b", "deployment_quantization": "Q4_K_M",
-               "base_model_revision": "a" * 40, "sidecars": [
+               "base_model_revision": "a" * 40, "base_snapshot_sha256": base_snapshot_digest(base), "sidecars": [
                    {"name": "tokenizer.json", "sha256": sha256_file(sidecars / "tokenizer.json")}]}}
     run_path = run_dir / "run.json"
     run_path.write_text(json.dumps(run), encoding="utf-8")
@@ -47,7 +48,9 @@ def test_qwen_export_plan_binds_data_class_and_never_activates(tmp_path):
     assert plan["data_class"] == "synthetic-fixture"
     assert plan["status"] == "planned" and not plan["activated"]
     assert not args["output"].exists()
-    run.pop("data_class")
+    with pytest.raises(ValueError, match="pin the requested base snapshot"):
+        export_qwen_preprocessing(**{**args, "base_tree_sha256": "0" * 64})
+    run["training"].pop("data_class")
     run_path.write_text(json.dumps(run), encoding="utf-8")
     receipt["run_manifest_sha256"] = sha256_file(run_path)
     receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
