@@ -134,10 +134,10 @@ def plan_local_qualified_stock_installation(
     if (not isinstance(os_name, str) or not isinstance(arch, str)
             or type(ram) is not int or ram <= 0):
         raise PortablePackError("qualified_install_ceiling_unreported")
-    os_name = {"win32": "windows", "nt": "windows"}.get(os_name.casefold(), os_name.casefold())
-    arch = {"amd64": "x86_64", "x64": "x86_64"}.get(arch.casefold(), arch.casefold())
+    os_name = {"win32": "windows", "nt": "windows", "darwin": "macos"}.get(os_name.casefold(), os_name.casefold())
+    arch = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64"}.get(arch.casefold(), arch.casefold())
     actual = []
-    if capabilities.get("cpu") is True and os_name in {"windows", "linux"} and arch in {"x86_64", "aarch64"}:
+    if capabilities.get("cpu") is True and os_name in {"windows", "linux", "macos"} and arch in {"x86_64", "aarch64"}:
         actual.append({"platform": os_name, "architecture": arch, "backend": "cpu",
                        "vendor": "cpu", "family": arch, "driver_major": None})
     # Normalize only device/driver facts from the same local inventory. The

@@ -28,7 +28,11 @@ def _actual(*, driver=590, family="blackwell", **extra):
     return value
 
 
-def _fake_profile():
+def _fake_profile(monkeypatch=None):
+    if monkeypatch is not None:
+        from dataclasses import replace
+        monkeypatch.setitem(install.stock.RUNTIME_MANIFESTS, "cuda",
+                            replace(install.stock.RUNTIME_MANIFESTS["cuda"], revision="a" * 40))
     model = b"exact selected model bytes"
     runtime = b"exact runtime bytes"
     runtime_rows = [("llama-server.exe", len(runtime), hashlib.sha256(runtime).hexdigest())]
@@ -49,7 +53,7 @@ def _fake_profile():
 
 
 def _pack(monkeypatch):
-    profile, _ = _fake_profile()
+    profile, _ = _fake_profile(monkeypatch)
     monkeypatch.setattr(install.stock, "_profile", lambda _profile_id: profile)
     return install.compose_portable_stock_pack(
         "qwen-cuda-short-q4-dflash2-n7", capability=_capability(serial="ignored", node="ignored"),
@@ -57,7 +61,7 @@ def _pack(monkeypatch):
 
 
 def test_portable_manifest_ignores_machine_serial_and_node(monkeypatch):
-    profile, _ = _fake_profile()
+    profile, _ = _fake_profile(monkeypatch)
     monkeypatch.setattr(install.stock, "_profile", lambda _profile_id: profile)
     first = install.compose_portable_stock_pack(
         "qwen-cuda-short-q4-dflash2-n7", capability=_capability(serial="one", node="pc-a"),

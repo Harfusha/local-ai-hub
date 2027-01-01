@@ -1,5 +1,7 @@
 """Typed stock model, runtime and recipe manifest composition contracts."""
 
+import pytest
+
 from local_ai_hub import selected_stock_packs as stock
 
 
@@ -37,6 +39,32 @@ def test_versioned_stock_manifests_compose_every_existing_profile():
         assert profile["runtime_archive_sha256"] == recipe.runtime_archive_sha256
         assert profile["production_qualified"] is False
         assert profile["activation_allowed"] is False
+
+
+def test_runtime_target_and_revision_are_composed_from_manifest(monkeypatch):
+    from dataclasses import replace
+    from local_ai_hub import selected_pack_installer as install
+
+    base = stock.RUNTIME_MANIFESTS["cpu"]
+    target = {"platform": "macos", "architecture": "aarch64", "backend": "cpu",
+              "vendor": "cpu", "family": "aarch64", "driver_min_major": None}
+    runtime = replace(base, runtime_id="fixture-cpu-arm", platform="macos-arm64",
+                      revision="a" * 40, executable_sha256="b" * 64, portable_target=target)
+    recipe_id = "gemma-cpu-short-4k"
+    monkeypatch.setitem(stock.RUNTIME_MANIFESTS, "fixture-cpu-arm", runtime)
+    monkeypatch.setitem(stock.RECIPE_MANIFESTS, recipe_id,
+                        replace(stock.RECIPE_MANIFESTS[recipe_id], runtime_id="fixture-cpu-arm"))
+    assert runtime.compose()[0]["revision"] == "a" * 40
+    assert runtime.distribution_manifest()["platform"] == "macos-arm64"
+    actual_target = install.portable_capability_for_profile(recipe_id)
+    assert actual_target == {**target, "runtime_revision": "a" * 40}
+    actual = install.normalize_host_capability(recipe_id, {"platform": "Darwin", "arch": "arm64"})
+    assert install._capability_matches(actual_target, actual)
+    assert not install._capability_matches(actual_target, {**actual, "architecture": "x86_64"})
+    monkeypatch.setitem(stock.RUNTIME_MANIFESTS, "fixture-cpu-arm",
+                        replace(runtime, platform="linux-arm64"))
+    with pytest.raises(install.PortablePackError, match="platform_mismatch"):
+        install.portable_capability_for_profile(recipe_id)
 
 
 def test_model_and_runtime_manifests_are_composed_across_recipe_variants():

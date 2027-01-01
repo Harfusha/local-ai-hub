@@ -300,6 +300,8 @@ def test_managed_install_extracts_verified_runtime_closure_from_cached_release_a
             }
 
     monkeypatch.setitem(install.stock.RUNTIME_MANIFESTS, "cpu", _Runtime())
+    monkeypatch.setitem(install.stock.RECIPE_MANIFESTS, "synthetic-profile",
+                        install.stock.RECIPE_MANIFESTS["gemma-cpu-short-4k"])
     monkeypatch.setattr(install.stock, "_profile", lambda _id: {"runtime": {"accelerator": "cpu"}})
     model_path = tmp_path / "model.gguf"
     model_path.write_bytes(model_bytes)

@@ -266,6 +266,7 @@ class StockRuntimeSource:
     sha256: str
     source_url: str
     attestation_url: str
+    source_revision: str = RUNTIME_REVISION
 
     def compose(self) -> dict[str, Any]:
         return {
@@ -274,7 +275,7 @@ class StockRuntimeSource:
             "sha256": self.sha256,
             "source_url": self.source_url,
             "attestation_url": self.attestation_url,
-            "source_revision": RUNTIME_REVISION,
+            "source_revision": self.source_revision,
         }
 
 
@@ -287,10 +288,15 @@ class StockRuntimeManifest:
     device: str
     files: tuple[tuple[str, int, str], ...]
     sources: tuple[StockRuntimeSource, ...] = ()
+    platform: str = "windows-amd64"
+    backend: str = "llama_cpp"
+    revision: str = RUNTIME_REVISION
+    executable_sha256: str = RUNNER_SHA256
+    portable_target: Mapping[str, Any] | None = None
 
     def compose(self) -> tuple[dict[str, Any], tuple[tuple[str, int, str], ...]]:
-        runtime = {"backend": "llama_cpp", "revision": RUNTIME_REVISION,
-                   "executable_sha256": RUNNER_SHA256,
+        runtime = {"backend": self.backend, "revision": self.revision,
+                   "executable_sha256": self.executable_sha256,
                    "runtime_artifact_sha256": _digest(self.files),
                    "accelerator": self.accelerator, "device_kind": self.device_kind,
                    "device": self.device}
@@ -300,8 +306,8 @@ class StockRuntimeManifest:
         return {
             "schema": RUNTIME_DISTRIBUTION_SCHEMA,
             "runtime_id": self.runtime_id,
-            "runtime_revision": RUNTIME_REVISION,
-            "platform": "windows-amd64",
+            "runtime_revision": self.revision,
+            "platform": self.platform,
             "sources": [source.compose() for source in self.sources],
         }
 
@@ -470,6 +476,8 @@ RUNTIME_MANIFESTS: Mapping[str, StockRuntimeManifest] = {
                 "https://github.com/ggml-org/llama.cpp/attestations/84819664",
             ),
         ),
+        portable_target={"platform": "windows", "architecture": "x86_64", "backend": "cuda",
+                         "vendor": "nvidia", "family": "blackwell", "driver_min_major": 580},
     ),
     "cpu": StockRuntimeManifest(
         RUNTIME_MANIFEST_SCHEMA, "llama_cpp-cpu-b13584", "cpu", "cpu", "cpu:amd64", _CPU_FILES,
@@ -481,6 +489,8 @@ RUNTIME_MANIFESTS: Mapping[str, StockRuntimeManifest] = {
                 "https://github.com/ggml-org/llama.cpp/attestations/84819664",
             ),
         ),
+        portable_target={"platform": "windows", "architecture": "x86_64", "backend": "cpu",
+                         "vendor": "cpu", "family": "x86_64", "driver_min_major": None},
     ),
     "openvino": StockRuntimeManifest(
         RUNTIME_MANIFEST_SCHEMA, "llama_cpp-openvino-2026.5.1", "openvino", "unified", "openvino:1", _ARC_FILES,
@@ -492,6 +502,8 @@ RUNTIME_MANIFESTS: Mapping[str, StockRuntimeManifest] = {
                 "https://github.com/ggml-org/llama.cpp/attestations/84819664",
             ),
         ),
+        portable_target={"platform": "windows", "architecture": "x86_64", "backend": "openvino",
+                         "vendor": "intel", "family": "integrated", "driver_min_major": None},
     ),
 }
 RECIPE_BUILDERS: Mapping[str, RecipeBuilder] = {

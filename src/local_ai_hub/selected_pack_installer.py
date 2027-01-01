@@ -89,13 +89,13 @@ def _normalize_capability(raw: Mapping[str, Any]) -> dict[str, Any]:
     if not required.issubset(lowered):
         raise PortablePackError("portable_capability_fields_invalid")
     platform = str(lowered["platform"]).strip().casefold()
-    architecture = str(lowered["architecture"]).strip().casefold().replace("amd64", "x86_64").replace("x64", "x86_64")
+    architecture = str(lowered["architecture"]).strip().casefold().replace("amd64", "x86_64").replace("x64", "x86_64").replace("arm64", "aarch64")
     backend = str(lowered["backend"]).strip().casefold()
     vendor = str(lowered["vendor"]).strip().casefold()
     family = str(lowered["family"]).strip().casefold()
     driver = lowered["driver_min_major"]
     revision = lowered["runtime_revision"]
-    if (platform not in {"windows", "linux"} or architecture not in {"x86_64", "aarch64"}
+    if (platform not in {"windows", "linux", "macos"} or architecture not in {"x86_64", "aarch64"}
             or backend not in {"cpu", "cuda", "openvino"} or not vendor or not family
             or (driver is not None and (type(driver) is not int or not 1 <= driver <= 999))
             or type(revision) is not str or not re.fullmatch(r"[0-9a-f]{40}", revision)):
@@ -120,12 +120,12 @@ def _normalize_actual_capability(raw: Mapping[str, Any]) -> dict[str, Any]:
     if driver is not None and (type(driver) is not int or not 1 <= driver <= 999):
         raise PortablePackError("portable_actual_capability_invalid")
     platform = str(lowered["platform"]).strip().casefold()
-    platform = {"win32": "windows", "nt": "windows"}.get(platform, platform)
-    architecture = str(lowered["architecture"]).strip().casefold().replace("amd64", "x86_64").replace("x64", "x86_64")
+    platform = {"win32": "windows", "nt": "windows", "darwin": "macos"}.get(platform, platform)
+    architecture = str(lowered["architecture"]).strip().casefold().replace("amd64", "x86_64").replace("x64", "x86_64").replace("arm64", "aarch64")
     backend = str(lowered["backend"]).strip().casefold()
     vendor = str(lowered["vendor"]).strip().casefold()
     family = str(lowered["family"]).strip().casefold()
-    if (platform not in {"windows", "linux"} or architecture not in {"x86_64", "aarch64"}
+    if (platform not in {"windows", "linux", "macos"} or architecture not in {"x86_64", "aarch64"}
             or backend not in {"cpu", "cuda", "openvino"} or not vendor or not family):
         raise PortablePackError("portable_actual_capability_invalid")
     return {"platform": platform, "architecture": architecture,
@@ -150,36 +150,34 @@ def _capability_id(capability: Mapping[str, Any]) -> str:
 
 
 def portable_capability_for_profile(profile_id: str) -> dict[str, Any]:
-    """Return portable target class for an exact selected profile.
-
-    CUDA profiles target Windows x64 Blackwell. CPU and OpenVINO profiles
-    target Windows x64; OpenVINO requires a separately observed integrated GPU.
-    Runtime binding and native qualification remain separate checks.
-    """
+    """Read the pinned runtime's target. Qualification and device binding remain separate."""
     try:
+        recipe = stock.RECIPE_MANIFESTS[profile_id]
+        manifest = stock.RUNTIME_MANIFESTS[recipe.runtime_id]
         profile = stock._profile(profile_id)
     except Exception as exc:
         raise PortablePackError("portable_profile_unknown") from exc
-    runtime = profile.get("runtime")
-    if type(runtime) is not dict:
+    target = manifest.portable_target
+    revision = manifest.revision
+    keys = {"platform", "architecture", "backend", "vendor", "family", "driver_min_major"}
+    if (not isinstance(target, Mapping) or set(target) != keys
+            or any(type(target[key]) is not str or not target[key].strip()
+                   for key in keys - {"driver_min_major"})
+            or any("vulkan" in str(target[key]).casefold() for key in keys)
+            or target["backend"] != manifest.accelerator
+            or type(revision) is not str or not re.fullmatch(r"[0-9a-f]{40}", revision)
+            or (target["driver_min_major"] is not None
+                and (type(target["driver_min_major"]) is not int or target["driver_min_major"] <= 0))):
         raise PortablePackError("portable_runtime_identity_missing")
-    accelerator = runtime.get("accelerator")
-    revision = runtime.get("revision")
-    if type(revision) is not str or not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise PortablePackError("portable_runtime_identity_missing")
-    if accelerator == "cuda":
-        return {"platform": "windows", "architecture": "x86_64", "backend": "cuda",
-                "vendor": "nvidia", "family": "blackwell", "driver_min_major": 580,
-                "runtime_revision": revision}
-    if accelerator == "cpu":
-        return {"platform": "windows", "architecture": "x86_64", "backend": "cpu",
-                "vendor": "cpu", "family": "x86_64", "driver_min_major": None,
-                "runtime_revision": revision}
-    if accelerator == "openvino" and profile.get("execution", {}).get("native_device") == "OPENVINO1":
-        return {"platform": "windows", "architecture": "x86_64", "backend": "openvino",
-                "vendor": "intel", "family": "integrated", "driver_min_major": None,
-                "runtime_revision": revision}
-    raise PortablePackError("portable_runtime_closure_unqualified")
+    if type(manifest.platform) is not str:
+        raise PortablePackError("portable_runtime_platform_mismatch")
+    platform, separator, arch = manifest.platform.rpartition("-")
+    arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
+    if not separator or platform != target["platform"] or arch != target["architecture"]:
+        raise PortablePackError("portable_runtime_platform_mismatch")
+    if target["backend"] == "openvino" and profile.get("execution", {}).get("native_device") != "OPENVINO1":
+        raise PortablePackError("portable_runtime_closure_unqualified")
+    return {**target, "runtime_revision": revision}
 
 
 def normalize_host_capability(profile_id: str, hardware: Mapping[str, Any]) -> dict[str, Any]:
@@ -189,11 +187,11 @@ def normalize_host_capability(profile_id: str, hardware: Mapping[str, Any]) -> d
         raise PortablePackError("portable_actual_capability_invalid")
     platform = str(hardware.get("platform", "")).casefold()
     architecture = str(hardware.get("arch", hardware.get("architecture", ""))).casefold()
-    platform = {"win32": "windows", "nt": "windows", "linux": "linux"}.get(platform, platform)
-    architecture = architecture.replace("amd64", "x86_64").replace("x64", "x86_64")
+    platform = {"win32": "windows", "nt": "windows", "darwin": "macos"}.get(platform, platform)
+    architecture = architecture.replace("amd64", "x86_64").replace("x64", "x86_64").replace("arm64", "aarch64")
     if target["backend"] == "cpu":
         return {"platform": platform, "architecture": architecture, "backend": "cpu",
-                "vendor": "cpu", "family": "x86_64", "driver_major": None}
+                "vendor": "cpu", "family": architecture, "driver_major": None}
     if target["backend"] == "openvino":
         from .recipe_accelerator_inventory import match_portable_capability
         if match_portable_capability(target, hardware)["status"] != "compatible":
@@ -651,7 +649,7 @@ def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
             "recipe": dict(profile["route_settings"]),
             "qualification_baseline_priority": profile["qualification_baseline_priority"],
             "runtime_distribution_manifest": stock.RUNTIME_MANIFESTS[
-                runtime["accelerator"]
+                stock.RECIPE_MANIFESTS[profile_id].runtime_id
             ].distribution_manifest(),
             "runtime_supported_parameters": supported_parameters,
             "experiment_options": experiment_options,
@@ -1059,12 +1057,8 @@ def install_managed_stock_pack_from_store(
     ]
     capacity_identities = [(member.name, member.sha256, member.size_bytes) for member in pack.members]
     if runtime_members:
-        # The portable manifest binds the runtime closure and revision. Resolve
-        # its accelerator from the same canonical stock profile, not caller data.
-        runtime = manifest_value.get("runtime")
-        if runtime is None:
-            runtime = stock._profile(profile_id).get("runtime")
-        runtime_id = runtime.get("accelerator") if isinstance(runtime, dict) else None
+        # Resolve the runtime manifest by the canonical recipe's runtime ID.
+        runtime_id = stock.RECIPE_MANIFESTS[profile_id].runtime_id
         runtime_manifest = stock.RUNTIME_MANIFESTS.get(runtime_id) if type(runtime_id) is str else None
         if runtime_manifest is None:
             raise PortablePackError("managed_runtime_source_unavailable")
