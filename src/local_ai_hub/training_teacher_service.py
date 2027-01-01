@@ -223,3 +223,47 @@ def schedule_teacher_next_batch(app: Any, *, limit: int = 8, offset: int = 0,
                 "window_count": scanned, "next_offset": cursor}
     result = schedule_teacher_queue_batch(app, [item["queue_id"] for item in selected])
     return {**result, "selection": selected, "window_count": scanned, "next_offset": cursor}
+
+
+def schedule_expired_teacher_batch(app: Any, *, limit: int = 8, offset: int = 0,
+                                   task: str | None = None, confirm: bool = False) -> dict[str, Any]:
+    """Explicitly request recovery of expired claims through normal admission.
+
+    Expiry permits a new fenced claim. It does not prove a remote worker stopped.
+    The operator must confirm recovery after checking the previous worker.
+    """
+    if confirm is not True:
+        raise PermissionError("expired teacher recovery requires explicit confirmation")
+    config = getattr(app, "config", {})
+    capture = config.get("training_capture", {}) if isinstance(config, Mapping) else {}
+    teacher = capture.get("teacher", {}) if isinstance(capture, Mapping) else {}
+    if not isinstance(teacher, Mapping) or teacher.get("enabled") is not True:
+        raise PermissionError("local training teacher is disabled by configuration")
+    if (type(limit) is not int or not 1 <= limit <= 16 or type(offset) is not int
+            or not 0 <= offset <= 1_000_000 or task not in (None, "decision", "embedding", "preprocessing")):
+        raise ValueError("invalid expired teacher recovery bounds")
+    store = getattr(app, "model_pipeline", None)
+    if not callable(getattr(store, "list_teacher_queue", None)):
+        raise RuntimeError("shared model pipeline store is unavailable")
+    now = time.time()
+    with _scheduled_lock:
+        pending = {qid for (store_id, qid), (store_ref, _, job) in _scheduled.items()
+                   if store_id == id(store) and store_ref() is store and not job.done.is_set()}
+    page = store.list_teacher_queue(status="running", limit=min(128, 1_000_001 - offset), offset=offset)
+    selected = []
+    scanned = 0
+    for job in page:
+        scanned += 1
+        expiry = job.get("lease_expires")
+        if (job["queue_id"] in pending or (task is not None and job["task"] != task)
+                or type(expiry) not in (int, float) or not math.isfinite(expiry) or expiry > now):
+            continue
+        selected.append(job["queue_id"])
+        if len(selected) == limit:
+            break
+    result = (schedule_teacher_queue_batch(app, selected) if selected else
+              {"success": True, "scheduled_count": 0, "results": [], "background": True})
+    next_offset = offset + scanned
+    return {**result, "window_count": scanned,
+            "next_offset": next_offset if next_offset <= 1_000_000 else None,
+            "recovery": "expired_claims_only"}

@@ -15,7 +15,7 @@ def fixture():
         calls.append((job, kwargs))
         return job
 
-    store = SimpleNamespace(get_teacher_job=lambda key, **_: {"status": "queued"} if key != "f" * 32 else None)
+    store = SimpleNamespace(get_teacher_job=lambda key, **_: {"status": "queued", "task": "decision"} if key != "f" * 32 else None)
     app = SimpleNamespace(model_pipeline=store, scheduler=SimpleNamespace(enqueue=enqueue),
         runtime=SimpleNamespace(chat=lambda *_: None),
         config={"training_capture": {"teacher": {"enabled": True, "model": "fixture", "revision": "r1"}}})

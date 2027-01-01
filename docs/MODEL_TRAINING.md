@@ -81,6 +81,16 @@ larger than one. Hints are not labels. Teacher enablement, pinned identity,
 consent checks and scheduler admission still apply. Selection does not
 approve data or start training.
 
+After a worker crash, inspect the previous worker and scheduler first. Explicit
+recovery is available through
+`{"action":"schedule_expired","confirm":true,"limit":8,"offset":0}` on the same
+endpoint. Optional task filtering and limits match schedule_next. Recovery
+scans at most 128 running claims, skips live leases and locally pending jobs,
+and uses the normal scheduler and fenced claim path. Expiry alone cannot prove
+the previous inference stopped. The returned next_offset refers to the current
+running queue; restart at zero after queue changes. No labels are approved by
+recovery.
+
 
 Opt-in training tools live in `tools/model_training/`. They do not start training by themselves. Preprocessing SFT has exact Transformers QLoRA architecture adapters for Qwen3.5 ConditionalGeneration and Gemma4 E2B ConditionalGeneration; actual fitting still needs a compatible local trainable checkpoint and approved pair data. Exporting a Gemma QAT GGUF candidate is not implemented. Nomic has a sealed, resource-admitted shared job adapter and a model-specific local trainer callback; actual fitting still needs its exact pinned local snapshot, compatible training dependencies, and verified real triplets. The trainer rechecks the internal manifest seal, dataset hash and split validation, refuses synthetic fixtures and downloads, and does not activate outputs. Synthetic adapter tests prove lifecycle mechanics only; none qualify or activate a model. Existing embedding/reranker and Laya trainer commands remain legacy task-specific tools. The typed Decision runtime accepts only qualified compact CPU artifacts and no longer consults `laya.enabled`; optional `decision_ml.enabled = false` disables the route. Without an activated qualified artifact, it preserves the deterministic server baseline. Legacy Laya checkpoints produced by its trainer are not used for those requests.
 

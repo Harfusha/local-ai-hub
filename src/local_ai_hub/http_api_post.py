@@ -169,19 +169,28 @@ class HttpPostHelpersMixin:
                 self._send(503, {"success": False, "error": str(exc), "terminal": False, "retryable": True}); return
             self._send(202 if payload["action"] == "schedule_review" else 200, result); return
         select_next = payload.get("action") == "schedule_next"
-        if (sum(key in payload for key in ("queue_id", "queue_ids")) + int(select_next) != 1
-                or ("action" in payload and not select_next)
-                or (select_next and set(payload) - {"action", "limit", "offset", "task"})):
+        recover_expired = payload.get("action") == "schedule_expired"
+        if (sum(key in payload for key in ("queue_id", "queue_ids")) + int(select_next) + int(recover_expired) != 1
+                or ("action" in payload and not (select_next or recover_expired))
+                or (select_next and set(payload) - {"action", "limit", "offset", "task"})
+                or (recover_expired and set(payload) - {"action", "limit", "offset", "task", "confirm"})):
             self._send(400, {
-                "success": False, "error": "provide queue_id, queue_ids, or action schedule_next",
+                "success": False, "error": "provide queue_id, queue_ids, schedule_next, or schedule_expired",
                 "terminal": True, "retryable": False,
             }); return
         try:
             from .training_teacher_service import (
-                schedule_teacher_next_batch, schedule_teacher_queue_batch, schedule_teacher_queue_item,
+                schedule_expired_teacher_batch, schedule_teacher_next_batch,
+                schedule_teacher_queue_batch, schedule_teacher_queue_item,
             )
 
-            if select_next:
+            if recover_expired:
+                result = schedule_expired_teacher_batch(
+                    services_module.APP, limit=payload.get("limit", 8),
+                    offset=payload.get("offset", 0), task=payload.get("task"),
+                    confirm=payload.get("confirm", False),
+                )
+            elif select_next:
                 result = schedule_teacher_next_batch(
                     services_module.APP, limit=payload.get("limit", 8),
                     offset=payload.get("offset", 0), task=payload.get("task"),
