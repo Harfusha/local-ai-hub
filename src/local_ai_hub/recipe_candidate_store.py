@@ -232,7 +232,7 @@ def _validated_evidence(
             raise RecipeCandidateStoreError("recipe_candidate_measurement_identity_mismatch")
         quality = measurement.get("quality_score")
         duration = measurement.get("duration_ms")
-        if (type(quality) not in (int, float) or not math.isfinite(quality)
+        if (type(quality) not in (int, float) or not math.isfinite(quality) or not 0 <= quality <= 1
                 or type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0):
             raise RecipeCandidateStoreError("recipe_candidate_quality_or_duration_missing")
         optional_metrics = {}

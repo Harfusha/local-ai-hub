@@ -121,6 +121,21 @@ def test_explicit_unsupported_role_is_rejected():
         raise AssertionError("unsupported role must be rejected")
 
 
+def test_out_of_range_quality_cannot_suppress_future_experiments(tmp_path):
+    import pytest
+    from local_ai_hub.recipe_candidate_store import RecipeCandidateStoreError
+
+    store = RecipeCandidateStore(tmp_path)
+    candidate = _candidate()
+    spec = _spec()
+    identity = canonical_experiment_identity(candidate, spec)
+    for quality in (-0.01, 1.01, float("nan"), float("inf"), True):
+        evidence = TrustedRecipeEvidence._from_trusted_caller([_receipt(candidate, identity, quality_score=quality)])
+        with pytest.raises(RecipeCandidateStoreError, match="quality_or_duration_missing"):
+            store.record_experiment(candidate, spec, evidence=evidence)
+        assert store.should_run_experiment(identity)
+
+
 def _record(store, spec, *, trusted):
     candidate = _candidate()
     experiment_id = canonical_experiment_identity(candidate, spec)
