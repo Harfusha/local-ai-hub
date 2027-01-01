@@ -12,6 +12,13 @@ from local_ai_hub.laya_decisions import allowed_decision_options
 from tools.model_training import package_decision_candidate
 
 
+@pytest.fixture(autouse=True)
+def _isolate_model_store(tmp_path, monkeypatch):
+    model_store = tmp_path / "model_store"
+    model_store.mkdir()
+    monkeypatch.setattr("local_ai_hub.decision_artifacts.DEFAULT_MODEL_STORE_ROOT", model_store)
+
+
 def _package() -> bytes:
     role = "context_budget"
     options = sorted(allowed_decision_options(role))
@@ -65,6 +72,8 @@ def test_package_builder_binds_existing_bytes_for_offline_staging(tmp_path, monk
     staged = stage_decision_candidate(tmp_path, package, expected_sha256=digest)
     assert Path(staged["artifact_path"]).read_bytes() == members["candidate.json"]
     assert Path(staged["qualification_path"]).read_bytes() == members["qualification.json"]
+    assert Path(staged["artifact_path"]).is_relative_to(tmp_path / "model_store")
+    assert Path(staged["qualification_path"]).is_relative_to(tmp_path)
     assert not (tmp_path / "models" / "decision_ml" / "active.json").exists()
 
 
@@ -104,6 +113,7 @@ def test_unqualified_package_is_rejected_before_staging(tmp_path):
     with pytest.raises(ValueError, match="qualification evidence does not verify"):
         stage_decision_candidate(tmp_path, package, expected_sha256=hashlib.sha256(package).hexdigest())
     assert not (tmp_path / "model_training" / "decision-candidates").exists()
+    assert not (tmp_path / "model_store" / "decision_ml" / "candidates").exists()
 
 
 def test_existing_candidate_id_with_changed_file_is_not_overwritten(tmp_path, monkeypatch):

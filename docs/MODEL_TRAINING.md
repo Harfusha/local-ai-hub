@@ -235,12 +235,14 @@ Every comparison uses the same base revision, train/evaluation split, and evalua
 python -m tools.model_training.train_decision_classical `
   --manifest "$approvedManifest" `
   --role context_budget `
-  --output "$stateDir\model-training\context-budget.candidate.json" `
+  --output "C:\AI\models\decision_ml\candidates\context-budget.candidate.json" `
   --report-output "$stateDir\model-training\context-budget.training-report.json" `
   --seed 17
 ```
 
-The report includes development tuning and a one-time untouched test evaluation. Both outputs are no-overwrite artifacts; the JSON model is size-limited for CPU runtime. The report says `training_only_not_qualified` and cannot activate a model. Baseline-paired qualification, shadow evaluation, distribution and operator activation remain separate gates. Do not run this command on synthetic data as evidence of production quality.
+Keep model bytes under `C:/AI/models/`; keep training and qualification reports under the authorized state directory. Both outputs are no-overwrite artifacts; the JSON model is size-limited for CPU runtime. The report includes development tuning and a one-time untouched test evaluation, says `training_only_not_qualified`, and cannot activate a model. Baseline-paired qualification, shadow evaluation, distribution and operator activation remain separate gates. Do not run this command on synthetic data as evidence of production quality.
+
+Candidate package staging writes `candidate.json` under `C:/AI/models/decision_ml/candidates/`. Its package and qualification record stay under the Hub state directory. Active manifests keep artifact paths relative to the model store and qualification paths relative to Hub state. Legacy state-relative active artifact entries fail closed and need explicit re-staging and operator activation before runtime use.
 
 Decision promotion also requires paired holdout cases labeled `ABSTAIN` and explicit `abstention_recall` minimum, `false_acceptance_rate` maximum and `ece_10` maximum thresholds in the qualification input. Confidence calibration is recomputed on accepted holdout predictions and must meet the configured ECE bound. Both rates are recomputed from cases. The candidate must meet the thresholds and must not regress against the baseline. Reports lacking this evidence remain ineligible for activation; retraining or relabeling the untouched test to satisfy the gate is not permitted.
 

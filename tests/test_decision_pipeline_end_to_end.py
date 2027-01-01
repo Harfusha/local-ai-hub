@@ -86,5 +86,6 @@ def test_capture_review_manifest_train_and_fail_closed_activation(tmp_path):
             operator_reason="fixture cannot activate",
             operator_approved=True,
             expected_revision=0,
+            model_store_dir=tmp_path,
         )
     assert store.summary()["by_stage"]["approved"] == 100

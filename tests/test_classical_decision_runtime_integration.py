@@ -14,7 +14,8 @@ def test_synthetic_qualification_cannot_activate_decision_artifact(tmp_path, mon
     app, root, _observed = _app(tmp_path, monkeypatch, enabled=False)
     state_dir = tmp_path / "state"
     options = sorted(allowed_decision_options("context_budget"))
-    artifact = state_dir / "candidates" / "context-budget.json"
+    model_store = tmp_path / "model_store"
+    artifact = model_store / "candidates" / "context-budget.json"
     artifact.parent.mkdir(parents=True)
     artifact.write_text(json.dumps({
         "format": "local-ai-hub-linear-decision-v1",
@@ -48,7 +49,7 @@ def test_synthetic_qualification_cannot_activate_decision_artifact(tmp_path, mon
             qualification_path="qualifications/context-budget.json",
             contract_version="laya-decision-v1",
             operator_reason="synthetic runtime integration fixture",
-            operator_approved=True, expected_revision=0,
+            operator_approved=True, expected_revision=0, model_store_dir=model_store,
         )
 
     result = _evaluate(app, root)

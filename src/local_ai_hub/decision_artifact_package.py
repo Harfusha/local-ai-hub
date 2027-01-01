@@ -12,7 +12,7 @@ import tempfile
 from typing import Any
 
 from .classical_decisions import LinearDecisionModel
-from .decision_artifacts import _qualified
+from .decision_artifacts import _model_store_root, _qualified
 from .laya_decisions import DecisionCategory, allowed_decision_options
 
 
@@ -21,6 +21,7 @@ _MAX_PACKAGE = 8 * 1024 * 1024
 _MAX_ARTIFACT = 4 * 1024 * 1024
 _MAX_QUALIFICATION = 2 * 1024 * 1024
 _TARGET = Path("model_training/decision-candidates")
+_MODEL_TARGET = Path("decision_ml/candidates")
 
 
 def build_decision_candidate_package(candidate: bytes, qualification: bytes) -> tuple[bytes, str]:
@@ -67,8 +68,9 @@ def build_decision_candidate_package(candidate: bytes, qualification: bytes) -> 
     return package, hashlib.sha256(package).hexdigest()
 
 
-def stage_decision_candidate(state_dir: str | Path, package: bytes, *, expected_sha256: str) -> dict[str, Any]:
-    """Verify an offline package and immutably stage files outside active state."""
+def stage_decision_candidate(state_dir: str | Path, package: bytes, *, expected_sha256: str,
+                             model_store_dir: str | Path | None = None) -> dict[str, Any]:
+    """Stage candidate weights in model store and package evidence under state."""
     if (not isinstance(package, bytes) or not 0 < len(package) <= _MAX_PACKAGE
             or not isinstance(expected_sha256, str) or len(expected_sha256) != 64
             or any(char not in "0123456789abcdef" for char in expected_sha256)
@@ -99,32 +101,46 @@ def stage_decision_candidate(state_dir: str | Path, package: bytes, *, expected_
         raise ValueError("qualification evidence does not verify candidate quality, contract, and bytes") from exc
 
     root = _state_root(state_dir)
+    model_store = _model_store_root(model_store_dir)
     parent = _ensure_parent(root)
+    model_parent = _ensure_parent(model_store, _MODEL_TARGET)
     candidate_id = expected_sha256
     target = parent / candidate_id
-    files = {**decoded, "package.json": package}
-    if target.exists():
-        _verify_existing(root, target, files)
+    model_target = model_parent / candidate_id
+    metadata = {"qualification.json": decoded["qualification.json"], "package.json": package}
+    if target.exists() or model_target.exists():
+        _verify_existing(root, target, metadata)
+        _verify_existing(model_store, model_target, {"candidate.json": decoded["candidate.json"]})
         return {"status": "candidate_staged", "candidate_id": candidate_id,
-                "role": role, "reused": True, "artifact_path": str(target / "candidate.json"),
+                "role": role, "reused": True, "artifact_path": str(model_target / "candidate.json"),
                 "qualification_path": str(target / "qualification.json")}
 
     temporary = Path(tempfile.mkdtemp(prefix=".decision-candidate-", dir=parent))
+    model_temporary = Path(tempfile.mkdtemp(prefix=".decision-model-", dir=model_parent))
     try:
         _check_no_links(root, temporary)
-        for name, content in files.items():
+        _check_no_links(model_store, model_temporary)
+        for name, content in metadata.items():
             path = temporary / name
             with path.open("xb") as stream:
                 stream.write(content)
                 stream.flush()
                 os.fsync(stream.fileno())
+        model_path = model_temporary / "candidate.json"
+        with model_path.open("xb") as stream:
+            stream.write(decoded["candidate.json"])
+            stream.flush()
+            os.fsync(stream.fileno())
         _check_no_links(root, target)
+        _check_no_links(model_store, model_target)
+        os.replace(model_temporary, model_target)
         os.replace(temporary, target)
     except BaseException:
         shutil.rmtree(temporary, ignore_errors=True)
+        shutil.rmtree(model_temporary, ignore_errors=True)
         raise
     return {"status": "candidate_staged", "candidate_id": candidate_id,
-            "role": role, "reused": False, "artifact_path": str(target / "candidate.json"),
+            "role": role, "reused": False, "artifact_path": str(model_target / "candidate.json"),
             "qualification_path": str(target / "qualification.json")}
 
 
@@ -216,9 +232,9 @@ def _check_no_links(root: Path, target: Path) -> None:
                 raise ValueError("candidate staging path cannot contain links or junctions")
 
 
-def _ensure_parent(root: Path) -> Path:
+def _ensure_parent(root: Path, relative: Path = _TARGET) -> Path:
     current = root
-    for part in _TARGET.parts:
+    for part in relative.parts:
         current /= part
         _check_no_links(root, current)
         current.mkdir(exist_ok=True)

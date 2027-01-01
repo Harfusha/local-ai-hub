@@ -6,16 +6,18 @@ from local_ai_hub.decision_artifacts import decision_artifact_status
 from local_ai_hub.laya_decisions import allowed_decision_options
 
 
-def _manifest(root):
+def _manifest(root, model_store):
     directory = root / "models" / "decision_ml"
     directory.mkdir(parents=True)
-    artifact = directory / "candidate.json"
+    artifact_directory = model_store / "candidate"
+    artifact_directory.mkdir(parents=True)
+    artifact = artifact_directory / "candidate.json"
     report = directory / "report.json"
     artifact.write_text('{"fixture":true}', encoding="utf-8")
     report.write_text('{"fixture":true}', encoding="utf-8")
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     record = {
-        "artifact_path": artifact.relative_to(root).as_posix(),
+        "artifact_path": artifact.relative_to(model_store).as_posix(),
         "artifact_sha256": digest(artifact),
         "qualification_path": report.relative_to(root).as_posix(),
         "qualification_sha256": digest(report),
@@ -40,8 +42,10 @@ def test_status_distinguishes_empty_unavailable_and_invalid_receipt(tmp_path):
     app = AppStatusMixin()
     app.config = {"server": {"state_dir": str(tmp_path / "missing")}}
     assert app._decision_artifact_status()["status"] == "unavailable"
-    _manifest(tmp_path)
-    status = decision_artifact_status(tmp_path)
+    model_store = tmp_path / "model_store"
+    model_store.mkdir()
+    _manifest(tmp_path, model_store)
+    status = decision_artifact_status(tmp_path, model_store_dir=model_store)
     assert status["roles"]["context_budget"]["status"] == "unverified"
     assert status["runtime_execution"] == "not_assessed"
     assert "private reason" not in json.dumps(status)
@@ -49,8 +53,10 @@ def test_status_distinguishes_empty_unavailable_and_invalid_receipt(tmp_path):
 
 
 def test_status_rechecks_file_integrity_even_after_receipt_check(tmp_path, monkeypatch):
-    artifact = _manifest(tmp_path)
+    model_store = tmp_path / "model_store"
+    model_store.mkdir()
+    artifact = _manifest(tmp_path, model_store)
     monkeypatch.setattr("local_ai_hub.decision_artifacts._cached_qualification", lambda *args: None)
-    assert decision_artifact_status(tmp_path)["roles"]["context_budget"]["status"] == "files_verified"
+    assert decision_artifact_status(tmp_path, model_store_dir=model_store)["roles"]["context_budget"]["status"] == "files_verified"
     artifact.write_text("changed", encoding="utf-8")
-    assert decision_artifact_status(tmp_path)["roles"]["context_budget"]["status"] == "unverified"
+    assert decision_artifact_status(tmp_path, model_store_dir=model_store)["roles"]["context_budget"]["status"] == "unverified"

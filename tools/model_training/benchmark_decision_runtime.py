@@ -36,7 +36,8 @@ def _process_memory() -> dict:
     return {"rss_bytes": rss, "lifetime_peak_bytes": peak, "peak_source": peak_source}
 
 
-def benchmark(state: Path, role: str, contract: str, cases: list[dict], iterations: int) -> dict:
+def benchmark(state: Path, role: str, contract: str, cases: list[dict], iterations: int,
+              *, model_store_dir: Path | None = None) -> dict:
     if not cases or type(iterations) is not int or not 1 <= iterations <= 100_000:
         raise ValueError("nonempty cases and 1..100000 iterations are required")
     revisions = set()
@@ -45,7 +46,8 @@ def benchmark(state: Path, role: str, contract: str, cases: list[dict], iteratio
     def predict(case):
         nonlocal abstentions
         resolved = resolve_active_decision(state, role=role, contract_version=contract,
-                                           legal_options=case["legal_options"])
+                                           legal_options=case["legal_options"],
+                                           model_store_dir=model_store_dir)
         if resolved is None:
             raise ValueError("no matching active decision artifact")
         model, revision = resolved

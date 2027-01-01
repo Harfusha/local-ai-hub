@@ -18,6 +18,7 @@ from .laya_decisions import DecisionCategory, allowed_decision_options
 from .qualification_metrics import decision_promotion_ready
 
 _FORMAT = "local-ai-hub-decision-activation-v1"
+DEFAULT_MODEL_STORE_ROOT = Path("C:/AI/models")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _ACTIVE = Path("models/decision_ml/active.json")
 _HISTORY = Path("models/decision_ml/history")
@@ -59,7 +60,8 @@ def clear_decision_model_cache() -> None:
 def activate_candidate(state_dir: str | Path, *, role: str, artifact_path: str | Path,
                        qualification_path: str | Path, contract_version: str,
                        operator_reason: str, operator_approved: bool,
-                       expected_revision: int) -> dict[str, Any]:
+                       expected_revision: int,
+                       model_store_dir: str | Path | None = None) -> dict[str, Any]:
     """Activate a passing, paired-qualified artifact after local operator approval."""
     options = _registered_options(role)
     if operator_approved is not True or not isinstance(operator_reason, str) or not operator_reason.strip():
@@ -69,7 +71,8 @@ def activate_candidate(state_dir: str | Path, *, role: str, artifact_path: str |
     if type(expected_revision) is not int or expected_revision < 0:
         raise ValueError("expected_revision must be a non-negative integer")
     root = _root(state_dir)
-    artifact = _file(root, artifact_path, 4 * 1024 * 1024)
+    model_store = _model_store_root(model_store_dir)
+    artifact = _file(model_store, artifact_path, 4 * 1024 * 1024)
     qualification = _file(root, qualification_path, 2 * 1024 * 1024)
     artifact_sha, qualification_sha = _digest(artifact), _digest(qualification)
     model = LinearDecisionModel.load(artifact)
@@ -89,7 +92,7 @@ def activate_candidate(state_dir: str | Path, *, role: str, artifact_path: str |
         reason = operator_reason.strip()[:1000]
         roles = dict(current["roles"])
         roles[role] = {
-            "artifact_path": artifact.relative_to(root).as_posix(), "artifact_sha256": artifact_sha,
+            "artifact_path": artifact.relative_to(model_store).as_posix(), "artifact_sha256": artifact_sha,
             "contract_version": contract_version,
             "qualification_path": qualification.relative_to(root).as_posix(),
             "qualification_sha256": qualification_sha, "qualification_id": qualification_sha,
@@ -103,7 +106,8 @@ def activate_candidate(state_dir: str | Path, *, role: str, artifact_path: str |
 
 
 def resolve_active_decision(state_dir: str | Path, *, role: str, contract_version: str,
-                            legal_options: list[str] | tuple[str, ...]) -> tuple[LinearDecisionModel, int] | None:
+                            legal_options: list[str] | tuple[str, ...],
+                            model_store_dir: str | Path | None = None) -> tuple[LinearDecisionModel, int] | None:
     """Resolve an active model only when pinned files and contracts still match."""
     registered = _registered_options(role)
     if (not isinstance(contract_version, str) or not contract_version.strip()
@@ -112,6 +116,7 @@ def resolve_active_decision(state_dir: str | Path, *, role: str, contract_versio
             or len(set(legal_options)) != len(legal_options)):
         raise ValueError("runtime decision contract or legal options are invalid")
     root = _root(state_dir)
+    model_store = _model_store_root(model_store_dir)
     path = root / _ACTIVE
     _no_links(root, path)
     if not path.exists():
@@ -123,7 +128,7 @@ def resolve_active_decision(state_dir: str | Path, *, role: str, contract_versio
     _validate_record(record)
     if record["contract_version"] != contract_version or record["legal_options"] != list(registered):
         return None
-    artifact = _relative_file(root, record["artifact_path"], 4 * 1024 * 1024)
+    artifact = _relative_file(model_store, record["artifact_path"], 4 * 1024 * 1024)
     qualification = _relative_file(root, record["qualification_path"], 2 * 1024 * 1024)
     if (_digest(artifact) != record["artifact_sha256"] or _digest(qualification) != record["qualification_sha256"]
             or record["qualification_id"] != record["qualification_sha256"]):
@@ -136,9 +141,11 @@ def resolve_active_decision(state_dir: str | Path, *, role: str, contract_versio
     return model, manifest["revision"]
 
 
-def decision_artifact_status(state_dir: str | Path) -> dict[str, Any]:
+def decision_artifact_status(state_dir: str | Path, *,
+                             model_store_dir: str | Path | None = None) -> dict[str, Any]:
     """Report pinned artifact integrity without exposing paths or running inference."""
     root = _root(state_dir)
+    model_store = _model_store_root(model_store_dir)
     manifest = _manifest(root)
     roles = {}
     for role, record in manifest["roles"].items():
@@ -151,7 +158,7 @@ def decision_artifact_status(state_dir: str | Path) -> dict[str, Any]:
                     or record["activated_revision"] > manifest["revision"]
                     or record["qualification_id"] != record["qualification_sha256"]):
                 raise ValueError("invalid active contract")
-            artifact = _relative_file(root, record["artifact_path"], 4 * 1024 * 1024)
+            artifact = _relative_file(model_store, record["artifact_path"], 4 * 1024 * 1024)
             qualification = _relative_file(root, record["qualification_path"], 2 * 1024 * 1024)
             if (_digest(artifact) != record["artifact_sha256"]
                     or _digest(qualification) != record["qualification_sha256"]):
@@ -213,6 +220,10 @@ def _registered_options(role: str) -> tuple[str, ...]:
         return tuple(sorted(allowed_decision_options(DecisionCategory(role))))
     except (TypeError, ValueError) as exc:
         raise ValueError("unsupported decision role") from exc
+
+
+def _model_store_root(value: str | Path | None) -> Path:
+    return _root(DEFAULT_MODEL_STORE_ROOT if value is None else value)
 
 
 def _root(value: str | Path) -> Path:
