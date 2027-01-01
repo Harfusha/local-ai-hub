@@ -185,7 +185,7 @@ def plan_local_qualified_stock_installation(
         state_dir, role, hardware=hardware, hardware_ceiling=ceiling,
         actual_capabilities=actual, trusted_public_keys=trusted_public_keys, selection_policy=selection_policy,
     )
-    return {"plan": plan, "hardware_evidence": hardware,
+    return {"plan": plan, "hardware_evidence": hardware, "hardware_ceiling": ceiling,
             "accelerator_compatibility": accelerator_compatibility,
             "accelerator_attestation": "device_inventory_only" if any(a["backend"] != "cpu" for a in actual)
                                        else "not_established",

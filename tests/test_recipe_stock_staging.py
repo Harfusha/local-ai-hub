@@ -52,7 +52,8 @@ def test_staging_rechecks_plan_and_records_only_pending_evidence(tmp_path, monke
             "actual_capability": {"backend": "cpu"}}
     hardware = {"static_capabilities": {"installed_physical_ram_bytes": 8 * 1024**3}}
     monkeypatch.setattr(staging, "plan_local_qualified_stock_installation",
-                        lambda *_a, **_kw: {"plan": plan, "hardware_evidence": hardware})
+                        lambda *_a, **_kw: {"plan": plan, "hardware_evidence": hardware,
+                                            "hardware_ceiling": {"ram_mib": 8192, "vram_mib": 16384, "vram_gib": 16}})
     monkeypatch.setattr(staging, "compose_portable_stock_pack", lambda _: SimpleNamespace(
         profile_id="fixture", manifest_sha256="a" * 64, manifest_bytes=b"manifest"))
     monkeypatch.setattr(staging, "ManagedArtifactStore", lambda path: path)
@@ -60,6 +61,7 @@ def test_staging_rechecks_plan_and_records_only_pending_evidence(tmp_path, monke
 
     def install(raw, **kwargs):
         calls.append(kwargs)
+        assert kwargs["qualification_hardware"]["available_resources"] == {"ram_mib": 8192, "vram_mib": 16384, "vram_gib": 16}
         assert raw == b"manifest" and kwargs["stage_only"] is True
         assert kwargs.get("activation_authorized", False) is False
         assert kwargs["register"] is None and kwargs["activate"] is None
@@ -98,7 +100,8 @@ def test_staging_receipt_failure_preserves_stage_for_recovery(tmp_path, monkeypa
     plan = {"profile_id": "fixture", "manifest_sha256": "a" * 64,
             "plan_sha256": "b" * 64, "qualified_version": "c" * 64, "actual_capability": {}}
     monkeypatch.setattr(staging, "plan_local_qualified_stock_installation", lambda *_a, **_kw: {
-        "plan": plan, "hardware_evidence": {"static_capabilities": {"installed_physical_ram_bytes": 1024**3}}})
+        "plan": plan, "hardware_evidence": {"static_capabilities": {"installed_physical_ram_bytes": 1024**3}},
+        "hardware_ceiling": {"ram_mib": 1024}})
     monkeypatch.setattr(staging, "compose_portable_stock_pack", lambda _: SimpleNamespace(
         profile_id="fixture", manifest_sha256="a" * 64, manifest_bytes=b"manifest"))
     monkeypatch.setattr(staging, "ManagedArtifactStore", lambda path: path)

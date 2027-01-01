@@ -59,8 +59,7 @@ def stage_local_qualified_stock_recipe(
         activate=None, restore_active=None, stage_only=True, staging_authorized=True,
         downloads_authorized=downloads_authorized, qualification_state_dir=state,
         qualified_version=plan["qualified_version"], trusted_public_keys=trusted_public_keys,
-        qualification_hardware={**hardware, "available_resources": {
-            "ram_mib": hardware["static_capabilities"]["installed_physical_ram_bytes"] // (1024 * 1024)}},
+        qualification_hardware={**hardware, "available_resources": dict(local["hardware_ceiling"])},
     )
     raw, digest = serialize_stage_receipt(stage)
     try:
