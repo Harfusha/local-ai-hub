@@ -158,6 +158,9 @@ def plan(recipe_path, archive_path):
             "manifest_sha256": MANIFEST_SHA, "helper_sha256": HELPER_SHA,
             "expected_model_sha256": MODEL_SHA, "expected_engine_sha256": ENGINE_SHA,
             "expected_cuda_manifest_sha256": CUDA_MANIFEST_SHA, "expected_core": CORE,
+            "pinned_helper_execution_allowed": False,
+            "pinned_helper_blockers": ["backend_initialization", "explicit_empty_devices_missing",
+                                       "no_alloc_not_explicit"],
             "rows": rows, "native_executed": False, "qualification": False,
             "activation_allowed": False}
 

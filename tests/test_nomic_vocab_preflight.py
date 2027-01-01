@@ -72,3 +72,21 @@ def test_unpinned_inputs_hold(tmp_path: Path):
     recipe.write_text(json.dumps({}), encoding="utf-8")
     with pytest.raises(ValueError, match="recipe digest"):
         preflight.plan(recipe, tmp_path / "missing.zip")
+
+
+def test_pinned_helper_is_not_dispatch_authority(tmp_path, monkeypatch):
+    recipe = {"identity": {"sha256": preflight.MODEL_SHA, "engineSha256": preflight.ENGINE_SHA,
+              "runtime": "b13584", "coreDlls": preflight.CORE,
+              "cudaHistoricalSource": {"currentProductionRawManifestPin": preflight.CUDA_MANIFEST_SHA}},
+              "carrier": {"abi": "Windows AMD64 MS ABI"}}
+    raw = json.dumps(recipe).encode()
+    path = tmp_path / "recipe.json"
+    path.write_bytes(raw)
+    monkeypatch.setattr(preflight, "RECIPE_SHA", preflight.digest(raw))
+    monkeypatch.setattr(preflight, "validate_archive", lambda _: [])
+    result = preflight.plan(path, tmp_path / "unused.zip")
+    assert result["status"] == "HOLD"
+    assert result["pinned_helper_execution_allowed"] is False
+    assert set(result["pinned_helper_blockers"]) == {
+        "backend_initialization", "explicit_empty_devices_missing", "no_alloc_not_explicit"}
+    assert result["native_executed"] is False
