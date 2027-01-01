@@ -34,6 +34,45 @@ def standalone_task(x: int) -> int:
     assert all(c.body_sha256 for c in chunks)
 
 
+def test_python_signature_preserves_parameter_names_and_kinds_without_defaults():
+    source = '''
+def plain(a, b="SYNTHETIC_DEFAULT"): return 1
+def empty(): pass
+def positional_only(a, b, /): return None
+def mixed(a, /, b=1): pass
+def keywords(*, started_at: float, stage: str, budget_seconds: float): pass
+def vararg(*items): pass
+def kwarg(**options): pass
+def mixed_variadic(a, /, b, *items, flag=True, **options): pass
+def keyword_and_kwargs(a, *, flag=False, **options): pass
+async def async_task(a, /, **kwargs): pass
+class Worker:
+    def execute(self, /, *, task, **options): pass
+    async def check(self, *args, gate=False): pass
+'''
+    expected = {
+        "plain": "plain(a, b)",
+        "empty": "empty()",
+        "positional_only": "positional_only(a, b, /)",
+        "mixed": "mixed(a, /, b)",
+        "keywords": "keywords(*, started_at, stage, budget_seconds)",
+        "vararg": "vararg(*items)",
+        "kwarg": "kwarg(**options)",
+        "mixed_variadic": "mixed_variadic(a, /, b, *items, flag, **options)",
+        "keyword_and_kwargs": "keyword_and_kwargs(a, *, flag, **options)",
+        "async_task": "async_task(a, /, **kwargs)",
+        "Worker": "class Worker",
+        "Worker.execute": "execute(self, /, *, task, **options)",
+        "Worker.check": "check(self, *args, gate)",
+    }
+    chunks = extract_ast_symbol_chunks("synthetic.py", source)
+    assert {chunk.name: chunk.signature for chunk in chunks} == expected
+    assert all(AstSymbolChunk.from_dict(chunk.to_dict()) == chunk for chunk in chunks)
+    assert {row["name"]: row["signature"] for row in
+            enrich_card_with_ast_symbols({}, chunks)["ast_symbol_chunks"]} == expected
+    assert all("SYNTHETIC_DEFAULT" not in chunk.signature for chunk in chunks)
+
+
 def test_diff_ast_symbols_and_reuse():
     code_v1 = '''
 def func_a():

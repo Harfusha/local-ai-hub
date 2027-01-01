@@ -224,8 +224,18 @@ def _extract_python_symbols(source: str) -> list[AstSymbolChunk]:
             end = getattr(node, "end_lineno", start)
             doc = ast.get_docstring(node) or ""
             
-            # Format signature
-            args = [a.arg for a in node.args.args]
+            # Parameter-name/kind skeleton; omit defaults and annotations.
+            args = [a.arg for a in node.args.posonlyargs]
+            if args:
+                args.append("/")
+            args.extend(a.arg for a in node.args.args)
+            if node.args.vararg is not None:
+                args.append(f"*{node.args.vararg.arg}")
+            elif node.args.kwonlyargs:
+                args.append("*")
+            args.extend(a.arg for a in node.args.kwonlyargs)
+            if node.args.kwarg is not None:
+                args.append(f"**{node.args.kwarg.arg}")
             sig = f"{node.name}({', '.join(args)})"
             
             body_sha = _compute_chunk_sha(lines, start, end)
