@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import stat
 from typing import Any, Literal
 from uuid import uuid4
@@ -13,13 +14,30 @@ from .preprocess_code_index import code_index_progress_stats
 _INVENTORY_PROCESS = uuid4().hex
 
 
+def _inventory_current(con: Any, row: dict[str, Any], request_generation: int | None = None) -> bool:
+    from .preprocess_phases import _SNAPSHOT_GUARD, _snapshot_args
+    where = _SNAPSHOT_GUARD
+    params = _snapshot_args(row)
+    if request_generation is not None:
+        where += " AND inventory_request_generation=?"
+        params += (request_generation,)
+    return con.execute("SELECT 1 FROM projects WHERE " + where, params).fetchone() is not None
+
+
+def _page_identity(row: dict[str, Any], policy: str) -> str:
+    # Old policy-only pages must restart even when a replacement uses the same policy.
+    from .preprocess_phases import _snapshot_args
+    return hashlib.sha256(json.dumps([policy, *_snapshot_args(row)]).encode()).hexdigest()
+
+
 class PreprocessInventoryMixin(PreprocessState):
-    def _park_oversized_inventory(self, root: str, request_generation: int) -> None:
+    def _park_oversized_inventory(self, row: dict[str, Any], request_generation: int) -> None:
+        root = str(row["root"])
         # No safe progress is possible with this listing. Wait for a source
         # change or explicit request, without overwriting a newer request.
         self._set_project(root, phase="inventory", status="waiting", retry_after=0,
                           next_check_at=0, last_error="inventory_incomplete:oversized_file",
-                          _expected_inventory_generation=request_generation)
+                          _expected_snapshot=row, _expected_inventory_generation=request_generation)
 
     def _publish_paged_inventory(self, row: dict[str, Any], settings: Any, context: Any,
                                  request_generation: int, recheck_pending: bool, force: bool) -> bool:
@@ -37,10 +55,10 @@ class PreprocessInventoryMixin(PreprocessState):
 
         def publish(con: Any) -> bool | Literal["size_gap_with_missing_refs"]:
             state = con.execute("SELECT * FROM inventory_page_state WHERE root=?", (root,)).fetchone()
-            project = con.execute("SELECT inventory_request_generation,generation FROM projects WHERE root=?",
-                                  (root,)).fetchone()
-            if (state is None or state["pass"] != 3 or state["policy"] != context.config_digest
-                    or project is None or int(project["inventory_request_generation"] or 0) != request_generation):
+            if (state is None or state["pass"] != 3 or state["owner"] != _INVENTORY_PROCESS
+                    or state["policy"] != _page_identity(row, context.config_digest)
+                    or state["request_generation"] != request_generation
+                    or not _inventory_current(con, row, request_generation)):
                 return False
             size_gap = bool(state["size_gap"])
             if size_gap:
@@ -99,7 +117,7 @@ class PreprocessInventoryMixin(PreprocessState):
             # Conservatively invalidate generation on a changed inventory. Preserve
             # existing content/card identities; hashing verifies every paged ref.
             major = bool(force or changed_count or row.get("structural_hash") not in {None, structural_hash})
-            generation = int(project["generation"] or 0) + int(major)
+            generation = int(row["generation"] or 0) + int(major)
             now = services_module.time.time()
             while True:
                 removed = [r[0] for r in con.execute("""SELECT f.path FROM file_refs f WHERE f.root=? AND NOT EXISTS
@@ -135,7 +153,7 @@ class PreprocessInventoryMixin(PreprocessState):
             return True
         published = self._write_retry(publish, actor_priority=0)
         if published == "size_gap_with_missing_refs":
-            self._park_oversized_inventory(root, request_generation)
+            self._park_oversized_inventory(row, request_generation)
             return False
         if published:
             self._invalidate_status_cache()
@@ -157,7 +175,7 @@ class PreprocessInventoryMixin(PreprocessState):
         """Stage and independently verify bounded metadata pages before touching refs."""
         from . import preprocess as services_module
         root = str(row["root"])
-        digest = context.config_digest
+        digest = _page_identity(row, context.config_digest)
         # The regular inventory augments these through separate filesystem scans.
         # Until those scans have a completeness contract, never infer deletions.
         extra_extensions = set(getattr(settings, "text_extensions", ()))
@@ -169,7 +187,8 @@ class PreprocessInventoryMixin(PreprocessState):
                 or {str(ext).lower() for ext in extra_extensions} - known_extensions):
             retry_at = services_module.time.time() + 300
             self._set_project(root, status="error", phase="inventory", retry_after=retry_at,
-                              next_check_at=retry_at, last_error="inventory_incomplete:paged_policy_unsupported")
+                              next_check_at=retry_at, last_error="inventory_incomplete:paged_policy_unsupported",
+                              _expected_snapshot=row, _expected_inventory_generation=request_generation)
             return False
 
         def initialize(con: Any) -> None:
@@ -187,12 +206,16 @@ class PreprocessInventoryMixin(PreprocessState):
                 or dirty_paths):
             # A request generation or watcher event can invalidate already verified pages.
             rehash = bool(dirty_paths or recheck_pending or (state and state["rehash"]))
-            def reset(con: Any) -> None:
+            def reset(con: Any) -> bool:
+                if not _inventory_current(con, row, request_generation):
+                    return False
                 con.execute("DELETE FROM inventory_page_rows WHERE root=?", (root,))
                 con.execute("""INSERT OR REPLACE INTO inventory_page_state
                     (root,policy,request_generation,pass,cursor,verified,rehash,owner,size_gap) VALUES(?,?,?,1,'',0,?,?,0)""",
                     (root, digest, request_generation, int(rehash), _INVENTORY_PROCESS))
-            self._write_retry(reset, actor_priority=0)
+                return True
+            if not self._write_retry(reset, actor_priority=0):
+                return False
             pass_number, cursor, verified = 1, "", 0
         else:
             pass_number, cursor, verified = int(state["pass"]), str(state["cursor"]), int(state["verified"])
@@ -201,10 +224,17 @@ class PreprocessInventoryMixin(PreprocessState):
                 # Resume collection, but always restart verification from the beginning.
                 if pass_number >= 2:
                     pass_number, cursor, verified = 2, "", 0
-                def adopt(con: Any) -> None:
-                    con.execute("UPDATE inventory_page_state SET pass=?,cursor=?,verified=?,owner=? WHERE root=?",
-                                (pass_number, cursor, verified, _INVENTORY_PROCESS, root))
-                self._write_retry(adopt, actor_priority=0)
+                def adopt(con: sqlite3.Connection) -> bool:
+                    if not _inventory_current(con, row, request_generation):
+                        return False
+                    return con.execute(
+                        "UPDATE inventory_page_state SET pass=?,cursor=?,verified=?,owner=? "
+                        "WHERE root=? AND policy=? AND request_generation=? AND owner=?",
+                        (pass_number, cursor, verified, _INVENTORY_PROCESS, root, digest,
+                         request_generation, state["owner"]),
+                    ).rowcount == 1
+                if not self._write_retry(adopt, actor_priority=0):
+                    return False
 
         if pass_number == 3:
             return self._publish_paged_inventory(row, settings, context, request_generation, recheck_pending, force)
@@ -213,7 +243,8 @@ class PreprocessInventoryMixin(PreprocessState):
             reasons = ",".join(page.get("inventory_status", {}).get("reasons", [])) or "page_unavailable"
             retry_at = services_module.time.time() + 300
             self._set_project(root, status="error", phase="inventory", retry_after=retry_at,
-                              next_check_at=retry_at, last_error="inventory_incomplete:" + reasons)
+                              next_check_at=retry_at, last_error="inventory_incomplete:" + reasons,
+                              _expected_snapshot=row, _expected_inventory_generation=request_generation)
             return False
         if not context.config_is_current():
             return False
@@ -227,7 +258,13 @@ class PreprocessInventoryMixin(PreprocessState):
         next_cursor = page.get("next_path")
         if page.get("has_more") and (not isinstance(next_cursor, str) or next_cursor <= cursor):
             raise RuntimeError("inventory page cursor did not advance")
-        def checkpoint(con: Any) -> bool:
+        def checkpoint(con: Any) -> bool | None:
+            if not _inventory_current(con, row, request_generation) or not con.execute(
+                "SELECT 1 FROM inventory_page_state WHERE root=? AND policy=? AND request_generation=? "
+                "AND owner=? AND pass=? AND cursor=? AND verified=?",
+                (root, digest, request_generation, _INVENTORY_PROCESS, pass_number, cursor, verified),
+            ).fetchone():
+                return None
             if "oversized_file" in page.get("inventory_status", {}).get("reasons", ()):
                 con.execute("UPDATE inventory_page_state SET size_gap=1 WHERE root=?", (root,))
             if pass_number == 1:
@@ -258,6 +295,8 @@ class PreprocessInventoryMixin(PreprocessState):
         # A verified checkpoint is durable. Re-read the final page after a crash;
         # publishing is a separate transaction and never trusts an unverified pass.
         ok = self._write_retry(checkpoint, actor_priority=0)
+        if ok is None:
+            return False
         if not ok:
             return True
         if pass_number == 2 and not page.get("has_more"):
@@ -269,7 +308,7 @@ class PreprocessInventoryMixin(PreprocessState):
         """Apply watcher-confirmed path changes without rescanning the repository."""
         from . import preprocess as services_module
         root = str(row["root"])
-        force_options = {"_force_generation": _force_generation} if _force_generation is not None else {}
+        force_options: dict[str, Any] = {"_force_generation": _force_generation} if _force_generation is not None else {}
         base = services_module.Path(root)
         _, project_context = self._project_config_context(root)
         policy_digest = getattr(project_context, "config_digest", None)
@@ -675,7 +714,7 @@ class PreprocessInventoryMixin(PreprocessState):
                     retry_at = services_module.time.time() + 30.0
             self._set_project(root, status="waiting", phase="inventory", retry_after=retry_at,
                               next_check_at=retry_at, last_error=last_error,
-                              _expected_inventory_generation=request_generation)
+                              _expected_snapshot=row, _expected_inventory_generation=request_generation)
             return False
         if self._yield():
             return False
@@ -724,7 +763,7 @@ class PreprocessInventoryMixin(PreprocessState):
         )):
             # An omitted reference may still exist. Never infer a deletion
             # from an incomplete listing or ingest a forced oversized entry.
-            self._park_oversized_inventory(root, request_generation)
+            self._park_oversized_inventory(row, request_generation)
             return False
         changed.update(deleted)
         changed_ratio = len(changed) / max(1, max(len(old), len(new_files)))
@@ -780,12 +819,20 @@ class PreprocessInventoryMixin(PreprocessState):
                 )
             pending_stubs = self._pending_stub_cards(root)
             if uncarded == 0 and unragged == 0 and pending_stubs == 0:
+                def publish(**values: Any) -> bool:
+                    # An inventory checkpoint must not consume a later scan request
+                    # or overwrite a registration that replaced the scanned root.
+                    return self._set_project(
+                        root, force_refresh=0, _force_generation=request_generation,
+                        _expected_inventory_generation=request_generation,
+                        _expected_snapshot=row, **values,
+                    )
+
                 # A completed registry row can outlive its derived project card
                 # after a partial restore or index repair. Rebuild that card
                 # before declaring the unchanged inventory complete.
                 if project_card is None:
-                    self._set_project(root, phase="project", status="queued", force_refresh=0, _force_generation=request_generation)
-                    return True
+                    return publish(phase="project", status="queued")
                 from .preprocess_cards import BUSINESS_SOURCE_SCAN_VERSION, PROJECT_PROMPT_VERSION
                 synthesis_pending = False
                 source_scan_changed = False
@@ -806,17 +853,18 @@ class PreprocessInventoryMixin(PreprocessState):
 
                         source_scan_changed = source_business_scan_enabled(self.config, root)
                     if version != PROJECT_PROMPT_VERSION or source_scan_changed or (synthesis_pending and not self._gpu_yield()):
-                        self._set_project(root, phase="project", status="queued", force_refresh=0, _force_generation=request_generation)
-                        return True
+                        return publish(phase="project", status="queued")
                 # Matching source hashes can still have vectors in the old embedding space.
                 if rag_allowed and self._rag_reindex_paths(root, str(row["workspace"]), limit=1):
-                    self._set_project(root, phase="rag", force_refresh=0, _force_generation=request_generation)
-                    return True
+                    return publish(phase="rag")
                 if rag_allowed:
                     # The RAG store may have been restored independently of
                     # file_refs. Continue the bounded audit in the RAG phase
                     # before declaring an unchanged inventory complete.
-                    audit_more = self._audit_rag_sync_batch(root, str(row["workspace"]))
+                    _, current_registration = self._begin_rag_audit(row)
+                    audit_more = self._audit_rag_sync_batch(
+                        root, str(row["workspace"]), current_registration=current_registration,
+                    )
                     with self._db_lock, services_module.closing(self._connect()) as con:
                         missing_rag = con.execute(
                             "SELECT 1 FROM file_refs WHERE root=? AND needs_hash=0 "
@@ -824,20 +872,31 @@ class PreprocessInventoryMixin(PreprocessState):
                             (root,),
                         ).fetchone()
                     if audit_more or missing_rag is not None:
-                        self._set_project(root, phase="rag", status="queued", force_refresh=0, _force_generation=request_generation)
-                        return True
+                        return publish(phase="rag", status="queued")
                 recheck = float(self.cfg.get("auto_recheck_seconds", 1800))
                 if synthesis_pending:
                     recheck = min(recheck, 30.0)
-                self._set_project(root, phase="complete", status="complete", force_refresh=0, _force_generation=request_generation, next_check_at=now + recheck, updated_at=now)
-                return True
+                return publish(phase="complete", status="complete", next_check_at=now + recheck, updated_at=now)
 
         ratio_min_files = max(2, int(self.cfg.get("major_change_ratio_min_files", 12)))
         major = force or row.get("structural_hash") not in {None, structural_hash} or manifest_changed \
             or len(major_changed) >= int(self.cfg.get("major_change_files", 60)) \
             or (len(major_changed) >= ratio_min_files and major_changed_ratio >= float(self.cfg.get("major_change_ratio", 0.15)))
         generation = int(row.get("generation", 0)) + (1 if major else 0)
+        inventory_hash = services_module.stable_hash([(p, int(x.get("size", 0)), int(x.get("mtime_ns", 0))) for p, x in sorted(new_files.items())])
+        stats_json = services_module.json_dumps({
+            "changed_files": len(changed), "changed_paths": sorted(changed)[:256],
+            "changed_ratio": round(changed_ratio, 4), "major_change": major,
+            "incremental_watcher": False,
+            "inventory_content_recheck": recheck_pending,
+            **({"inventory_size_gap": True} if size_gap else {}),
+        })
+        updated_at = services_module.time.time()
+
         with self._db_lock, services_module.closing(self._connect()) as con:
+            con.execute("BEGIN IMMEDIATE")
+            if not _inventory_current(con, row):
+                return False
             for path in deleted:
                 con.execute("DELETE FROM file_refs WHERE root=? AND path=?", (root, path))
                 con.execute("DELETE FROM source_index WHERE root=? AND path=?", (root, path))
@@ -870,22 +929,6 @@ class PreprocessInventoryMixin(PreprocessState):
             # Keep project-wide derived caches intact. Per-path content changes
             # are handled by the hash/index phases; never clear every project
             # cache because an inventory crosses the major-change threshold.
-            con.commit()
-        self._link_content_reuse(root)
-        if major:
-            with self._stats_lock:
-                self._stats["major_invalidations"] += 1
-        inventory_hash = services_module.stable_hash([(p, int(x.get("size", 0)), int(x.get("mtime_ns", 0))) for p, x in sorted(new_files.items())])
-        stats_json = services_module.json_dumps({
-            "changed_files": len(changed), "changed_paths": sorted(changed)[:256],
-            "changed_ratio": round(changed_ratio, 4), "major_change": major,
-            "incremental_watcher": False,
-            "inventory_content_recheck": recheck_pending,
-            **({"inventory_size_gap": True} if size_gap else {}),
-        })
-        updated_at = services_module.time.time()
-
-        def finish_inventory(con: Any) -> None:
             con.execute(
                 """UPDATE projects SET phase='hash',status=CASE WHEN paused=1 THEN status ELSE 'running' END,generation=?,
                        force_refresh=CASE WHEN inventory_request_generation>? THEN force_refresh ELSE ? END,
@@ -897,8 +940,11 @@ class PreprocessInventoryMixin(PreprocessState):
                     request_generation, inventory_hash, structural_hash, stats_json, updated_at, root,
                 ),
             )
-
-        self._write_retry(finish_inventory, actor_priority=0)
+            con.commit()
+        self._link_content_reuse(root)
+        if major:
+            with self._stats_lock:
+                self._stats["major_invalidations"] += 1
         self._invalidate_status_cache()
         return True
 

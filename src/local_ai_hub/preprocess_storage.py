@@ -805,10 +805,11 @@ class PreprocessStorageMixin(PreprocessState):
 
     def _set_project(self, root: str, *, actor_priority: int | None = None,
                      _force_generation: int | None = None,
-                     _expected_inventory_generation: int | None = None, **values: Any) -> None:
+                     _expected_inventory_generation: int | None = None,
+                     _expected_snapshot: dict[str, Any] | None = None, **values: Any) -> bool:
         from . import preprocess as services_module
         if not values:
-            return
+            return False
         # Lifecycle writes jump ahead of queued background metadata writes.
         if actor_priority is None:
             actor_priority = 0 if "status" in values else 1
@@ -841,25 +842,39 @@ class PreprocessStorageMixin(PreprocessState):
                 assignments.append(f"{key}=?")
             params.append(value)
         columns = ",".join(assignments)
-        params.append(root)
+        condition: tuple[object, ...] = (root,)
         where = "root=?"
+        if _expected_snapshot is not None:
+            from .preprocess_phases import _SNAPSHOT_GUARD, _snapshot_args
+            if root != _expected_snapshot["root"]:
+                return False
+            where = _SNAPSHOT_GUARD
+            condition = _snapshot_args(_expected_snapshot)
         if _expected_inventory_generation is not None:
             # Never park a newer watch reconciliation behind an older scan.
             where += " AND inventory_request_generation=?"
-            params.append(_expected_inventory_generation)
-        self._write_retry(
-            lambda con: con.execute(f"UPDATE projects SET {columns} WHERE {where}", params),
+            condition += (_expected_inventory_generation,)
+        applied = self._write_retry(
+            lambda con: con.execute(f"UPDATE projects SET {columns} WHERE {where}", (*params, *condition)).rowcount,
             actor_priority=actor_priority,
         )
+        if not applied:
+            return False
         if complete_transition and not dirty_before_complete and self._dirty_paths_pending(root):
             # Close the race where an event arrives after the first in-memory
             # check but before the completion update reaches SQLite.
             now = services_module.time.time()
+            if _expected_snapshot is not None:
+                # The guarded update above advanced this snapshot to complete.
+                condition = _snapshot_args(_expected_snapshot, phase="complete")
+                if _expected_inventory_generation is not None:
+                    condition += (_expected_inventory_generation,)
             self._write_retry(lambda con: con.execute(
-                "UPDATE projects SET status='queued',phase='inventory',next_check_at=0,updated_at=? WHERE root=? AND paused=0",
-                (now, root),
+                "UPDATE projects SET status='queued',phase='inventory',next_check_at=0,updated_at=? "
+                f"WHERE {where} AND paused=0", (now, *condition),
             ))
         self._invalidate_status_cache()
+        return True
 
     def _mark_step_recovered(self, root: str) -> None:
         """Clear transient failure state after a preprocessing step succeeds."""

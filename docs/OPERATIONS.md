@@ -41,6 +41,14 @@ coverage audit at the first file. A watcher request alone keeps the page
 cursor and the completed registration intact. The next inventory consumes
 that request.
 
+An unchanged inventory can finish or schedule RAG repair only for the
+registration and scan request it checked. A replacement keeps its own
+file references and phase, even when it uses the same root. An ordinary
+full scan commits file references and the transition to hashing together.
+Saved inventory pages from an older registration or from a version that
+tracked only the policy are collected again. After a process restart,
+matching pages still require a fresh verification pass before publication.
+
 The native Windows IOCP watcher can receive file events without the
 optional watchdog package. Other watcher configurations use watchdog
 handlers. After the watcher stops, the Hub clears its active coverage

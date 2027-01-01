@@ -55,7 +55,7 @@ class PreprocessRegistryMixin(PreprocessStorageMixin):
                     **({"recovery_action": "inspect_cleanup_pending"} if code == "project_cleanup_pending" else {})}
         return None
 
-    def _set_project(self, root: str, *, actor_priority: int | None = None, **values: Any) -> None:
+    def _set_project(self, root: str, *, actor_priority: int | None = None, **values: Any) -> bool:
         if values.get("status") == "complete" and values.get("phase") == "complete":
             from . import preprocess as services_module
             current = self._project_row(root)
@@ -81,9 +81,10 @@ class PreprocessRegistryMixin(PreprocessStorageMixin):
                 values.update(phase="code_index", status="waiting", last_error=reason,
                               retry_after=retry_at, next_check_at=retry_at,
                               stats_json=json.dumps(stats, separators=(",", ":")))
-        super()._set_project(root, actor_priority=actor_priority, **values)
-        if values.get("status") == "complete" and values.get("phase") == "complete":
+        applied = super()._set_project(root, actor_priority=actor_priority, **values)
+        if applied and values.get("status") == "complete" and values.get("phase") == "complete":
             self._wake_discovered_worktrees(root)
+        return applied
 
     @staticmethod
     def _root(root: str) -> str:

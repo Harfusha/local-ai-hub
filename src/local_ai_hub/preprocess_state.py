@@ -169,8 +169,9 @@ class PreprocessState:
             actor_priority: int | None = None,
             _force_generation: int | None = None,
             _expected_inventory_generation: int | None = None,
+            _expected_snapshot: dict[str, Any] | None = None,
             **values: Any,
-        ) -> None: ...
+        ) -> bool: ...
 
         @abstractmethod
         def _write_retry(
@@ -363,6 +364,11 @@ class PreprocessState:
 
         @abstractmethod
         def _add_project_text_extensions(self, root: str, files: dict[str, dict[str, Any]], api: Any | None, context: Any | None) -> None: ...
+
+        @abstractmethod
+        def _begin_rag_audit(
+            self, row: dict[str, Any],
+        ) -> tuple[Any, Callable[[sqlite3.Connection], bool]]: ...
 
         @abstractmethod
         def _audit_rag_sync_batch(

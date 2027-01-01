@@ -96,6 +96,39 @@ class PreprocessRAGMixin(PreprocessState):
         from .preprocess_rag_routes import step_structural_rag_stage
         return step_structural_rag_stage(self,root,workspace,limit=limit)
 
+    def _begin_rag_audit(
+        self, row: dict[str, Any],
+    ) -> tuple[Any, Callable[[sqlite3.Connection], bool]]:
+        """Share audit pages across inventory and RAG only for the same completed snapshot."""
+        root, workspace = str(row["root"]), str(row["workspace"])
+        from .rag_workspace_router import RAGWorkspaceRouter
+        active_rag = self.rag.store_for_workspace(workspace) if isinstance(self.rag, RAGWorkspaceRouter) else self.rag
+        # Equal coverage counters in different workspaces or index files do
+        # not make an audit page or a previous prune reusable.
+        scope = (workspace, row.get("registered_at"), str(getattr(active_rag, "db_path", "")),
+                 str(getattr(active_rag, "index_fingerprint", "")),
+                 row.get("generation"), row.get("inventory_completed_generation"))
+        with self._db_lock:
+            if not hasattr(self, "_rag_audit_scopes"):
+                self._rag_audit_scopes = {}
+            if self._rag_audit_scopes.get(root) != scope:
+                getattr(self, "_rag_sync_audit_cursors", {}).pop(root, None)
+                getattr(self, "_rag_inventory_digests", {}).pop(root, None)
+            # Identity of this tuple also fences late results after a reset,
+            # even if a subsequent registration happens to use equal values.
+            self._rag_audit_scopes[root] = scope
+
+        def current_registration(con: sqlite3.Connection) -> bool:
+            if self._rag_audit_scopes.get(root) is not scope:
+                return False
+            if row.get("registered_at") is None:
+                return True
+            from .preprocess_phases import _SNAPSHOT_GUARD, _snapshot_args
+            return con.execute(
+                "SELECT 1 FROM projects WHERE " + _SNAPSHOT_GUARD, _snapshot_args(row),
+            ).fetchone() is not None
+        return active_rag, current_registration
+
     def _audit_rag_sync_batch(
         self, root: str, workspace: str, limit: int = 128,
         current_registration: Callable[[sqlite3.Connection], bool] | None = None,
@@ -264,35 +297,7 @@ class PreprocessRAGMixin(PreprocessState):
                 return redirected
         workspace = str(row["workspace"])
         from .rag import RAGStore
-        from .rag_workspace_router import RAGWorkspaceRouter
-        active_rag = self.rag.store_for_workspace(workspace) if isinstance(self.rag, RAGWorkspaceRouter) else self.rag
-        # Equal coverage counters in different workspaces or index files do
-        # not make an audit page or a previous prune reusable.
-        scope = (workspace, row.get("registered_at"), str(getattr(active_rag, "db_path", "")),
-                 str(getattr(active_rag, "index_fingerprint", "")),
-                 row.get("generation"), row.get("inventory_completed_generation"))
-        with self._db_lock:
-            if not hasattr(self, "_rag_audit_scopes"):
-                self._rag_audit_scopes = {}
-            if self._rag_audit_scopes.get(root) != scope:
-                getattr(self, "_rag_sync_audit_cursors", {}).pop(root, None)
-                getattr(self, "_rag_inventory_digests", {}).pop(root, None)
-            # Identity of this tuple also fences late results after a reset,
-            # even if a subsequent registration happens to use equal values.
-            self._rag_audit_scopes[root] = scope
-
-        def current_registration(con: sqlite3.Connection) -> bool:
-            if self._rag_audit_scopes.get(root) is not scope:
-                return False
-            if row.get("registered_at") is None:
-                return True
-            from .preprocess_phases import _SNAPSHOT_GUARD
-            # A queued refresh alone does not supersede the completed inventory.
-            return con.execute(
-                "SELECT 1 FROM projects WHERE " + _SNAPSHOT_GUARD,
-                (root, row["registered_at"], workspace, row["generation"], row["phase"],
-                 row["inventory_completed_generation"]),
-            ).fetchone() is not None
+        active_rag, current_registration = self._begin_rag_audit(row)
 
         def advance_phase(phase: str) -> bool:
             if row.get("registered_at") is None:

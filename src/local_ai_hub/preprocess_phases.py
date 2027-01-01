@@ -18,6 +18,12 @@ _SNAPSHOT_GUARD = (
 )
 
 
+def _snapshot_args(row: dict[str, Any], *, phase: str | None = None) -> tuple[object, ...]:
+    """Bind the project and completed inventory, independently of queued requests."""
+    return (row["root"], row["registered_at"], row["workspace"], row["generation"],
+            row["phase"] if phase is None else phase, row["inventory_completed_generation"])
+
+
 class PreprocessPhaseMixin(PreprocessState):
     def _invalidate_stale_source_refs(
         self, root: str, stale_paths: list[str], pending_hashes: dict[str, str],
