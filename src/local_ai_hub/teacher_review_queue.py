@@ -9,7 +9,7 @@ import time
 from typing import Any
 
 from .teacher_independent_review import compare_teacher_proposals
-from .training_teacher_worker import TeacherQueueWorker
+from .training_teacher_worker import TeacherQueueWorker, _teacher_digest
 
 
 def _json(value: Any) -> str:
@@ -52,7 +52,10 @@ def prepare_review(store, queue_id: str, model: str, revision: str) -> dict:
         if row["status"] != "verified" or not row["proposal_json"]:
             raise ValueError("primary proposal must be verified")
         primary = json.loads(row["proposal_json"])
-        if primary["teacher"]["model"].strip().casefold() == model.strip().casefold():
+        primary_teacher = primary["teacher"]
+        primary_digest = _teacher_digest(primary_teacher.get("revision"))
+        if (primary_teacher["model"].strip().casefold() == model.strip().casefold()
+                or (primary_digest is not None and primary_digest == _teacher_digest(revision))):
             raise ValueError("reviewer must be a distinct model")
         digest = _hash(primary)
         db.execute("""INSERT OR IGNORE INTO teacher_reviews

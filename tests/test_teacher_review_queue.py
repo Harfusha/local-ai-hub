@@ -11,7 +11,7 @@ from local_ai_hub.teacher_review_service import schedule_teacher_review
 from local_ai_hub.training_teacher_worker import TeacherQueueWorker
 
 
-def fixture(tmp_path, suffix=""):
+def fixture(tmp_path, suffix="", primary_revision="r1"):
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
     source = "class Alpha: source defines Alpha." + suffix
     record = store.record({
@@ -26,9 +26,16 @@ def fixture(tmp_path, suffix=""):
         return {**file_card_response(source), "reason": "Source names Alpha.", "confidence": .9}
 
     worker = TeacherQueueWorker(store, "fixture-worker", generate, model_id="primary",
-                                model_revision="r1", admit=lambda _: True)
+                                model_revision=primary_revision, admit=lambda _: True)
     assert worker.run_one(queue["queue_id"])["status"] == "verified"
     return store, queue["queue_id"], record["record_id"], generate
+
+
+def test_same_artifact_under_different_tag_is_not_independent(tmp_path):
+    store, qid, _, _ = fixture(tmp_path, primary_revision="a" * 64)
+    with pytest.raises(ValueError, match="distinct"):
+        prepare_review(store, qid, "different-tag", "sha256:" + "a" * 64)
+    assert review_status(store, qid) == []
 
 
 def test_blind_review_is_durable_idempotent_and_deleted_with_record(tmp_path):
@@ -174,9 +181,9 @@ def test_scheduler_admits_separate_reviewer_and_deduplicates(tmp_path, monkeypat
         return job
 
     app = SimpleNamespace(model_pipeline=store, scheduler=SimpleNamespace(enqueue=enqueue),
-                          runtime=SimpleNamespace(chat=chat),
+                          runtime=SimpleNamespace(chat=chat, model_digest=lambda model, **kwargs: "b" * 64),
                           config={"training_capture": {"teacher": {"enabled": True, "review": {
-                              "enabled": True, "model": "secondary", "revision": "r2"}}}})
+                              "enabled": True, "model": "secondary", "revision": "b" * 64}}}})
     try:
         assert schedule_teacher_review(app, qid)["status"] == "scheduled"
         assert schedule_teacher_review(app, qid)["status"] == "scheduled"

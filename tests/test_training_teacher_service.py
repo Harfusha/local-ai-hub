@@ -45,6 +45,9 @@ def test_service_schedules_low_priority_and_runs_only_inside_scheduler_callback(
             return SimpleNamespace(id=71)
 
     class Runtime:
+        def model_digest(self, model, **kwargs):
+            return "a" * 64
+
         def chat(self, model, **kwargs):
             calls.append(("chat", model, kwargs))
             return {"message": {"content": json.dumps(_proposal(source))}}
@@ -54,7 +57,7 @@ def test_service_schedules_low_priority_and_runs_only_inside_scheduler_callback(
         scheduler=Scheduler(),
         runtime=Runtime(),
         config={"training_capture": {"teacher": {
-            "enabled": True, "model": "teacher-4b", "revision": "local-r7",
+            "enabled": True, "model": "teacher-4b", "revision": "a" * 64,
         }}},
     )
 
@@ -218,12 +221,15 @@ def test_service_recovers_expired_claim_but_rejects_live_claim(tmp_path) -> None
             return SimpleNamespace(id=72)
 
     class Runtime:
+        def model_digest(self, model, **kwargs):
+            return "a" * 64
+
         def chat(self, model, **kwargs):
             return {"message": {"content": json.dumps(_proposal(source))}}
 
     app = SimpleNamespace(model_pipeline=store, scheduler=Scheduler(), runtime=Runtime(),
         config={"training_capture": {"teacher": {
-            "enabled": True, "model": "teacher-4b", "revision": "local-r7",
+            "enabled": True, "model": "teacher-4b", "revision": "a" * 64,
         }}})
     with pytest.raises(ValueError, match="not available"):
         schedule_teacher_queue_item(app, queue_id)

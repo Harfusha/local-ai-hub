@@ -206,7 +206,8 @@ def test_ollama_adapter_uses_existing_chat_client_and_rejects_non_json_safely() 
             return {"message": {"content": "not-json"}}
 
     client = Client()
-    generator = OllamaTeacherGenerator(client, "teacher-4b", "local-r7")
+    client.model_digest = lambda model, **kwargs: "a" * 64
+    generator = OllamaTeacherGenerator(client, "teacher-4b", "a" * 64)
     result = generator("preprocessing", {"input": {"source": "source"}})
 
     assert result == {"_invalid_response": "not-json"}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from contextlib import contextmanager
 from collections.abc import Callable, Mapping
@@ -42,6 +43,13 @@ class TeacherGenerator(Protocol):
     def __call__(self, task: str, payload: Mapping[str, Any]) -> Mapping[str, Any]: ...
 
 
+def _teacher_digest(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    digest = value.removeprefix("sha256:").lower()
+    return digest if re.fullmatch(r"[0-9a-f]{64}", digest) else None
+
+
 class OllamaTeacherGenerator:
     """Use an already-configured local Ollama client and exact model identity."""
 
@@ -57,7 +65,18 @@ class OllamaTeacherGenerator:
         self.revision = revision
         self.num_predict = num_predict
 
+    def _verify_identity(self) -> None:
+        # Revision is the installed artifact digest, not a mutable model tag.
+        expected = _teacher_digest(self.revision)
+        reader = getattr(self.client, "model_digest", None)
+        if expected is None or not callable(reader):
+            raise ValueError("teacher requires a pinned SHA-256 model revision and identity reader")
+        observed = reader(self.model, force_refresh=True, single_attempt=True)
+        if _teacher_digest(observed) != expected:
+            raise ValueError("teacher model identity does not match pinned revision")
+
     def __call__(self, task: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        self._verify_identity()
         system = (
             "You are a local data-labeling teacher. Return one JSON object only. "
             "Use only supplied evidence. Do not invent ground truth. If evidence is insufficient, "
@@ -72,6 +91,7 @@ class OllamaTeacherGenerator:
             options={"temperature": 0.1, "num_predict": self.num_predict},
             role="teacher",
         )
+        self._verify_identity()
         message = response.get("message") if isinstance(response, Mapping) else None
         content = message.get("content") if isinstance(message, Mapping) else None
         if not isinstance(content, str):

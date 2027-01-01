@@ -42,6 +42,11 @@ contain no raw prompts or labels.
 Teacher routes may be pinned per task. If `by_task` exists, each queued task must
 have an exact route; missing or malformed routes fail before scheduler enqueue.
 When `by_task` is absent, the legacy global `model` and `revision` remain active.
+For runtime teacher and independent review, `revision` must be the installed
+artifact SHA-256 (64 hexadecimal digits, optionally prefixed with `sha256:`).
+The runtime identity is checked before and after each generation. Missing or
+changed identity rejects the response. A mutable tag or arbitrary version name
+cannot establish the model identity.
 
 ```toml
 [training_capture.teacher]
@@ -50,13 +55,13 @@ num_predict = 1024
 
 [training_capture.teacher.by_task.decision]
 model = "PINNED-LOCAL-MODEL-ID"
-revision = "PINNED-LOCAL-REVISION"
+revision = "sha256:<64-hex-digits>"
 
 [training_capture.teacher.by_task.embedding]
 model = "PINNED-LOCAL-MODEL-ID"
-revision = "PINNED-LOCAL-REVISION"
+revision = "sha256:<64-hex-digits>"
 
 [training_capture.teacher.by_task.preprocessing]
 model = "PINNED-LOCAL-MODEL-ID"
-revision = "PINNED-LOCAL-REVISION"
+revision = "sha256:<64-hex-digits>"
 ```
