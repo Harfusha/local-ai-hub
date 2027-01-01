@@ -434,6 +434,49 @@ def test_opencode_proxy_bypasses_semantic_and_generation_caches_for_live_tool_re
 
     model = "gemma4:12b-128k"
     observed = {"semantic_get": 0, "semantic_set": 0, "generation": 0, "runtime": 0}
+    runtime_payload = {}
+    history = [
+        {"role": "system", "content": "Use Hub tools when relevant."},
+        {"role": "user", "content": "Check current status."},
+        {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "call_status_1",
+            "type": "function",
+            "function": {"name": "local_ai_status", "arguments": '{"detail":"brief"}'},
+        }]},
+        {"role": "tool", "tool_call_id": "call_status_1", "name": "local_ai_status", "content": "ready"},
+        {"role": "assistant", "content": "The Hub reports ready."},
+        {"role": "user", "content": "Use that result for the next step."},
+    ]
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "local_ai_status",
+            "description": "Read Hub status.",
+            "parameters": {
+                "type": "object",
+                "properties": {"detail": {"type": "string", "enum": ["brief", "full"]}},
+                "required": ["detail"],
+                "additionalProperties": False,
+            },
+            "strict": True,
+        },
+    }
+    translated, _ = to_ollama_chat(
+        {"model": model, "messages": history, "tools": [tool]},
+        {model},
+    )
+    expected_messages = [
+        {"role": "system", "content": "Use Hub tools when relevant."},
+        {"role": "user", "content": "Check current status."},
+        {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "call_status_1",
+            "type": "function",
+            "function": {"name": "local_ai_status", "arguments": {"detail": "brief"}},
+        }]},
+        {"role": "tool", "tool_call_id": "call_status_1", "name": "local_ai_status", "content": "ready"},
+        {"role": "assistant", "content": "The Hub reports ready."},
+        {"role": "user", "content": "Use that result for the next step."},
+    ]
 
     class SemanticCache:
         enabled = True
@@ -452,6 +495,7 @@ def test_opencode_proxy_bypasses_semantic_and_generation_caches_for_live_tool_re
 
     def request(endpoint, payload, *, timeout):
         observed["runtime"] += 1
+        runtime_payload["payload"] = payload
         assert endpoint == "/api/chat"
         assert payload["model"] == model
         return {"model": model, "message": {"content": "fresh model response"}}
@@ -466,15 +510,13 @@ def test_opencode_proxy_bypasses_semantic_and_generation_caches_for_live_tool_re
 
     result = service.proxy_request(
         "/api/chat",
-        {
-            "model": model,
-            "messages": [{"role": "user", "content": "Run the OpenCode tool once."}],
-            "tools": [{"type": "function", "function": {"name": "local_ai_status"}}],
-        },
+        translated,
         source="proxy:opencode",
     )
 
     assert result["message"]["content"] == "fresh model response"
+    assert runtime_payload["payload"]["messages"] == expected_messages
+    assert runtime_payload["payload"]["tools"] == [tool]
     assert observed == {"semantic_get": 0, "semantic_set": 0, "generation": 0, "runtime": 1}
 
 
