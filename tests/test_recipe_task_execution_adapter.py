@@ -172,6 +172,19 @@ def test_recipe_suite_binds_data_seed_and_methodology(monkeypatch):
             provider="llama_cpp", timeout_seconds=5, max_calls=1,
         )
     assert len(calls) == 1
+
+    def failed_run(*args, **kwargs):
+        raise RuntimeError("runner failed")
+
+    monkeypatch.setattr("local_ai_hub.task_qualification.run_task_cases", failed_run)
+    with pytest.raises(RuntimeError, match="runner failed"):
+        adapter.run_unverified_task(
+            "runner", candidate, spec, identity, suite, authorized_experiment_id=identity,
+            provider="llama_cpp", timeout_seconds=5, max_calls=1,
+        )
+    assert not adapter.is_owned_run(identity, result)
+    with pytest.raises(ValueError, match="recipe_task_run_origin_unverified"):
+        adapter.inspect_owned_run(candidate, spec, identity, result)
     changed = {**suite, "seed": 8}
     with pytest.raises(ValueError, match="recipe_task_suite_identity_mismatch"):
         adapter.validate_suite(candidate, spec, identity, changed, max_calls=1)

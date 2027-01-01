@@ -86,6 +86,7 @@ class RecipeTaskExecutionAdapter:
             raise ValueError("recipe_task_configuration_unsupported")
         if provider not in {"ollama", "llama_cpp", "magnitude"}:
             raise ValueError("recipe_task_provider_unsupported")
+        self._last_run = None
         result = run_task_cases(
             runner, suite, model=model, provider=provider, timeout_seconds=timeout_seconds,
             max_calls=max_calls, cpu_threads=config.get("cpu_threads"),
