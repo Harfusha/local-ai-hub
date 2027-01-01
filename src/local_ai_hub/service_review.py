@@ -174,14 +174,6 @@ class ServiceReviewMixin:
             return {"success": False, "error_code": "invalid_review_context",
                     "error": "Review context must be a string.", "operation_not_started": True,
                     "terminal": True, "retryable": False}
-        det_hint = ""
-        if det_diff:
-            det_hint = "\nDETERMINISTIC DIFF METADATA (facts only, verify semantics in the diff):\n" + json_dumps(det_diff, ensure_ascii=False, separators=(",", ":"))[:1800] + "\n"
-            if det_diff.get("breaking_changes"):
-                det_hint += "\nPOTENTIAL BREAKING CHANGES DETECTED:\n"
-                for bc in det_diff["breaking_changes"][:10]:
-                    det_hint += f"- [{bc.get('type')}] {bc.get('symbol')} in {bc.get('file')}: {bc.get('description')}\n"
-
         regressions: list[dict[str, Any]] = []
         from .process_utils import is_rooted_path
         regression_root = args.get("root")
@@ -205,11 +197,6 @@ class ServiceReviewMixin:
                 ]
             except Exception:
                 regressions = []
-        if regressions:
-            det_hint += "\nAUTO-REGRESSION WATCHDOG (verified fixes from prior incidents affecting changed files):\n"
-            for reg in regressions[:5]:
-                aff = ", ".join(reg.get("affected_paths", []))
-                det_hint += f"- [PRIOR VERIFIED FIX] {reg.get('error_class')} in {aff}: {reg.get('verified_fix')}\n"
 
         if args.get("mode") == "ast":
             if cancelled():
@@ -237,6 +224,22 @@ class ServiceReviewMixin:
             return {"success": False, "error_code": "invalid_output_budget",
                     "error": "The output budget must be positive.",
                     "operation_not_started": True, "terminal": True, "retryable": False}
+        # AST mode returns the full structured facts above; format only for a model review.
+        det_hint = ""
+        if det_diff:
+            det_hint = "\nDETERMINISTIC DIFF METADATA (facts only, verify semantics in the diff):\n" + json_dumps(det_diff, ensure_ascii=False, separators=(",", ":"))[:1800] + "\n"
+            if det_diff.get("breaking_changes"):
+                det_hint += "\nPOTENTIAL BREAKING CHANGES DETECTED:\n"
+                for bc in det_diff["breaking_changes"][:10]:
+                    det_hint += f"- [{bc.get('type')}] {bc.get('symbol')} in {bc.get('file')}: {bc.get('description')}\n"
+
+
+        if regressions:
+            det_hint += "\nAUTO-REGRESSION WATCHDOG (verified fixes from prior incidents affecting changed files):\n"
+            for reg in regressions[:5]:
+                aff = ", ".join(reg.get("affected_paths", []))
+                det_hint += f"- [PRIOR VERIFIED FIX] {reg.get('error_class')} in {aff}: {reg.get('verified_fix')}\n"
+
         # Caller instructions are required input. Budget the complete text below
         # so a constraint at the end cannot silently disappear.
         det_hint = fit_text(det_hint, 700).text if det_hint else ""
