@@ -87,6 +87,10 @@ def validate_projection_anchors(corpus, projection, anchors_raw, expected_sha256
         values = sets.get(name)
         require(type(values) is list and len(values) == len(actual)
                 and all(type(v) is str for v in values) and set(values) == actual, "projection set differs")
+    revisions = projection.get("source_revisions")
+    require(type(revisions) is list and all(type(value) is str for value in revisions)
+            and sorted(revisions) == sorted({row["commit"] for row in docs.values()}),
+            "source revision roster differs")
     return docs, queries
 
 
@@ -137,7 +141,12 @@ def screen_v3_archive(raw, screen, *args, **kwargs):
     report = screen(dataset, projection, *args, **kwargs)
     hits = report["projection_historical_overlap_digests"]
     affected = {key for key, row in docs.items() if row["source_blob_sha256"] in hits["source_sha256"]}
+    shared = set(report["revision_screen"]["matching_revisions"])
+    shared_docs = {key for key, row in docs.items() if row["commit"] in shared}
     report["archived_anchors"] = {
+        "revision_overlap_document_ids": sorted(shared_docs),
+        "revision_overlap_query_ids": sorted(key for key, row in queries.items()
+                                             if shared_docs.intersection(row["source_document_ids"])),
         "archive_sha256": ZIP_SHA, "snapshot_sha256": digest(snapshot),
         "whole_source_count": len(blobs), "excerpt_count": len(docs), "query_count": len(queries),
         "source_overlap_document_ids": sorted(affected),

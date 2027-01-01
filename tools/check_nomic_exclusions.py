@@ -45,6 +45,42 @@ def _historical_identities(roster, *, allow_partial=False):
     return sources, groups
 
 
+def _revision_screen(index, roster):
+    """Compare declared Git snapshots separately from file and text reuse."""
+    if "source_revisions" not in index:
+        return None
+
+    def revision(value):
+        if type(value) is not str or not re.fullmatch("[0-9a-f]{40}", value):
+            raise ValueError("invalid Git revision")
+        return value
+
+    revisions = index["source_revisions"]
+    if type(revisions) is not list or not revisions:
+        raise ValueError("missing candidate revisions")
+    candidate = {revision(value) for value in revisions}
+    if len(candidate) != len(revisions):
+        raise ValueError("duplicate candidate revision")
+
+    historical, missing = set(), set()
+    for scope, split in roster["splits"].items():
+        for project in split["projects"].values():
+            if "revision" in project:
+                historical.add(revision(project["revision"]))
+            else:
+                missing.add(scope)
+    challenge = roster.get("challenge512", {})
+    if "projects" not in challenge:
+        missing.add("challenge512")
+    else:
+        projects = challenge["projects"]
+        if type(projects) is not dict or not projects:
+            raise ValueError("invalid challenge revision roster")
+        historical.update(revision(value) for value in projects.values())
+    return {"candidate_count": len(candidate), "historical_count": len(historical),
+            "missing_scopes": sorted(missing), "matching_revisions": sorted(candidate & historical)}
+
+
 def _identities(rows, key, mapping):
     if not isinstance(rows, list) or not 1 <= len(rows) <= 80 or not isinstance(mapping, dict):
         raise ValueError("invalid identity collection")
@@ -238,6 +274,8 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
             "query_group_id_sha256": sorted(set(sets["query_group_id_sha256"]) & groups),
             "group_id_sha256": sorted(set(sets["group_id_sha256"]) & groups),
         }
+        revisions = _revision_screen(index, roster)
+        revision_hit = revisions is not None and bool(revisions["matching_revisions"])
         overlaps = {key: len(hits) for key, hits in overlap_values.items()}
         text_checks = {"normalized_text_checked": False}
         if text_history is not None:
@@ -247,7 +285,8 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
         if not isinstance(missing, dict) or any(type(value) is not int or value < 0 for value in missing.values()):
             raise ValueError("invalid projection missing metadata counts")
         return {
-            "status": "overlap" if (any(overlaps.values()) or any(
+            "revision_screen": revisions,
+            "status": "overlap" if (revision_hit or any(overlaps.values()) or any(
                 value for key, value in text_checks.items() if key.endswith("_hits")
             )) else "inconclusive",
             "dataset_sha256": dataset_sha,

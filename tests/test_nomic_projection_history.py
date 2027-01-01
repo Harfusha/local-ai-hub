@@ -69,6 +69,47 @@ def test_challenge_only_overlap_is_reported_without_text(tmp_path, capsys):
     assert "private candidate text" not in json.dumps(report)
 
 
+@pytest.mark.parametrize("scope", ["train", "validation", "holdout", "challenge512"])
+def test_shared_revision_is_visible_even_when_no_source_matches(scope):
+    dataset, projection, roster = _inputs()
+    projection["source_revisions"] = ["a" * 40]
+    roster["challenge512"] = {"projects": {"hidden": "b" * 40}, "sources": ["9" * 64]}
+    for split in roster["splits"].values():
+        split["projects"]["sample"]["revision"] = "b" * 40
+    if scope == "challenge512":
+        roster[scope]["projects"]["hidden"] = "a" * 40
+    else:
+        roster["splits"][scope]["projects"]["sample"]["revision"] = "a" * 40
+    report = _screen(dataset, projection, roster)
+    assert report["status"] == "overlap"
+    assert report["projection_historical_overlaps"]["source_sha256"] == 0
+    assert report["revision_screen"] == {
+        "candidate_count": 1, "historical_count": 2, "missing_scopes": [],
+        "matching_revisions": ["a" * 40],
+    }
+    assert "hidden" not in json.dumps(report)
+    assert report["independence_verified"] is report["activation_allowed"] is False
+
+
+def test_partial_history_cannot_report_complete_revision_screen():
+    dataset, projection, roster = _inputs(challenge=False)
+    projection["source_revisions"] = ["a" * 40]
+    roster["splits"]["train"]["projects"]["sample"]["revision"] = "b" * 40
+    result = _screen(dataset, projection, roster)["revision_screen"]
+    assert result["missing_scopes"] == ["challenge512", "holdout", "validation"]
+    assert result["historical_count"] == 1
+    assert result["matching_revisions"] == []
+
+
+@pytest.mark.parametrize("bad", [None, "bad", "x" * 40, 4])
+def test_bad_present_history_revision_is_rejected(bad):
+    dataset, projection, roster = _inputs()
+    projection["source_revisions"] = ["a" * 40]
+    roster["splits"]["validation"]["projects"]["sample"]["revision"] = bad
+    with pytest.raises(ValueError):
+        _screen(dataset, projection, roster)
+
+
 def test_same_source_in_challenge_and_split_counts_once():
     dataset, projection, roster = _inputs()
     roster["splits"]["train"]["projects"]["sample"]["sources"].append("1" * 64)

@@ -45,6 +45,7 @@ def _fixture():
     input_sha = hashlib.sha256(_raw(corpus)).hexdigest()
     projection = {
         "input_sha256": input_sha,
+        "source_revisions": sorted({row["commit"] for row in documents.values()}),
         "identity_sets": {
             "source_sha256": sorted(row["source_blob_sha256"] for row in documents.values()),
             "anchor_raw_sha256": sorted(row["excerpt_sha256"] for row in documents.values()),
@@ -74,6 +75,7 @@ def test_projection_anchors_bind_exact_text_and_explicit_missing_group():
     "pin", "candidate", "excerpt", "query_text", "language", "missing_doc", "extra_doc",
     "missing_query", "extra_query", "reference", "source_set", "anchor_set", "group_set",
     "raw_set", "duplicate", "missing_count", "independence",
+    "revision_missing", "revision_wrong", "revision_duplicate", "revision_extra",
 ])
 def test_projection_anchors_reject_incomplete_or_false_evidence(fault):
     corpus, projection, anchors = _fixture()
@@ -104,6 +106,14 @@ def test_projection_anchors_reject_incomplete_or_false_evidence(fault):
         projection["missing_metadata_counts"]["authored_query_group"] = 0
     elif fault == "independence":
         anchors["independence_claim"] = True
+    elif fault == "revision_missing":
+        del projection["source_revisions"]
+    elif fault == "revision_wrong":
+        projection["source_revisions"][0] = "f" * 40
+    elif fault == "revision_duplicate":
+        projection["source_revisions"].append(projection["source_revisions"][0])
+    elif fault == "revision_extra":
+        projection["source_revisions"].append("f" * 40)
     raw = _raw(anchors)
     if fault == "duplicate":
         raw = raw.replace(b'"doc-a":', b'"doc-a":null,"doc-a":', 1)
@@ -142,7 +152,7 @@ def test_archive_cli_links_source_and_group_hits_without_exporting_text(tmp_path
     history = tmp_path / "history.json"
     history.write_bytes(_raw({
         "query_group_encoding": "SHA256(UTF8(exact query_group_id))",
-        "challenge512": {"sources": [sets["source_sha256"][1]]},
+        "challenge512": {"projects": {"p": "1" * 40}, "sources": [sets["source_sha256"][1]]},
         "splits": {name: {"projects": {"p": {"sources": ["a" * 64],
                                               "query_groups": sets["query_group_id_sha256"]}}}
                    for name in ("train", "validation", "holdout")},
@@ -159,6 +169,8 @@ def test_archive_cli_links_source_and_group_hits_without_exporting_text(tmp_path
     report = json.loads(output)
     assert report["activation_allowed"] is report["independence_verified"] is False
     info = report["archived_anchors"]
+    assert info["revision_overlap_document_ids"] == ["doc-a"]
+    assert info["revision_overlap_query_ids"] == ["query-a"]
     assert info["source_overlap_document_ids"] == ["doc-b"]
     assert info["source_overlap_query_ids"] == ["query-b"]
     assert info["group_overlap_query_ids"] == ["query-a"]

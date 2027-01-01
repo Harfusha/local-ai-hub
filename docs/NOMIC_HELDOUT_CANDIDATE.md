@@ -433,8 +433,15 @@ IDs, exact excerpt bytes including line endings, query text and references
 to document IDs. It does not open recorded local paths, extract members or
 run bundled scripts. Optional text-history arguments work in both modes.
 
-The `archived_anchors` result lists affected IDs for whole-source matches
-and query-group matches, plus IDs with no authored query group. These
+The tool compares the archive's declared Git revisions with the revisions
+in train, validation, holdout and challenge512. `revision_screen` lists
+shared commits and scopes with missing history. Without candidate revisions
+in a standalone projection this field is null. A shared revision flags
+snapshot reuse for review even when no individual file matches.
+
+The `archived_anchors` result lists affected IDs separately for shared
+revisions, whole-source matches and query-group matches, plus IDs with
+no authored query group. These
 checks bind the submitted bytes to the archive. They cannot establish
 independent authorship, completeness of training history or a pre-score
 freeze. An archived Git blob ID alone does not establish commit membership.
