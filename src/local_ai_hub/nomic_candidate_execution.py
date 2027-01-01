@@ -745,6 +745,9 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                         embedder._nomic_candidate_active = False
                 if not cleanup:
                     return _rejection("nomic_candidate_cleanup_unconfirmed", unknown=True)
+                if shadow_candidate and inference_attempted and result is not None:
+                    from .rag_outcomes import released_shadow_result
+                    return released_shadow_result(result, stopped=stop() or not current_route())
                 if result is None or stop() or not current_route():
                     output = _rejection("nomic_candidate_cancelled_or_expired")
                     output["cleanup_confirmed"] = True
@@ -759,8 +762,6 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                         output.pop("operation_not_started", None)
                         output.pop("request_not_sent", None)
                     output.update(candidate_only=True, production_authorized=False, cleanup_confirmed=True)
-                    if shadow_candidate:
-                        output.pop("cleanup_unconfirmed", None)
                     return output
                 result["cleanup_confirmed"] = True
                 if measured:
@@ -1243,10 +1244,6 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                 and not result.get("cleanup_unconfirmed")):
             result["cleanup_confirmed"] = True
     if shadow_candidate and owner is not None and type(result) is dict and lease.lost.is_set():
-        if shadow_binding is not None and result.get("success") is True and stop(released=True):
-            result = _rejection("nomic_shadow_cancelled_after_dispatch")
-            result.pop("operation_not_started", None)
-            result.pop("request_not_sent", None)
-        result.pop("cleanup_unconfirmed", None)
-        result["cleanup_confirmed"] = True
+        from .rag_outcomes import released_shadow_result
+        return released_shadow_result(result, stopped=stop(released=True))
     return result if type(result) is dict else _rejection("nomic_cpu_runtime_failed")

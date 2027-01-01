@@ -43,6 +43,48 @@ def shadow_outcome_unconfirmed(result: Any) -> bool:
             or result.get("cleanup_confirmed", True) is not True)
 
 
+def retained_candidate_reference(result: dict[str, Any] | None) -> dict[str, Any]:
+    if (result is not None and result.get("success") is True
+            and result.get("candidate_only") is True
+            and result.get("production_authorized") is False
+            and result.get("activation_allowed") is False
+            and result.get("full_coverage_verified") is False
+            and result.get("owner_receipt_verified") is True
+            and type(result.get("index_path")) is str
+            and type(result.get("artifact_binding")) is dict):
+        return {"stale_candidate_retained": True, "index_path": result["index_path"],
+                "artifact_binding": result["artifact_binding"]}
+    return {}
+
+
+def cancelled_after_dispatch(result: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"success": False, "error_code": "nomic_shadow_cancelled", "cancelled": True,
+            "candidate_only": True, "production_authorized": False, "qualified": False,
+            "activation_allowed": False, "terminal": True, "retryable": False,
+            **retained_candidate_reference(result)}
+
+
+def released_shadow_result(result: dict[str, Any], *, stopped: bool) -> dict[str, Any]:
+    """A released parent lease cannot establish the callback's outcome."""
+    contradictory = result.get("success") is True and any(
+        result.get(key, False) is not False for key in (
+            "operation_not_started", "request_not_sent", "cancelled", "timed_out",
+            "partial", "degraded", "fallback", "stale_candidate_retained"))
+    if contradictory or shadow_outcome_unconfirmed(result):
+        return {"success": False, "error_code": "nomic_shadow_cleanup_unconfirmed",
+                "candidate_only": True, "production_authorized": False, "activation_allowed": False,
+                "outcome_unknown": True, "cleanup_unconfirmed": True, "terminal": False, "retryable": False}
+    if stopped:
+        result = cancelled_after_dispatch(result)
+    else:
+        result = dict(result)
+        result.pop("embeddings", None)
+        result.pop("operation_not_started", None)
+        result.pop("request_not_sent", None)
+    result["cleanup_confirmed"] = True
+    return result
+
+
 def unconfirmed_embedding_result(result: Any) -> dict[str, Any] | None:
     if (not isinstance(result, dict) or not result
             or any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "waiting", "_lah_partial_response"))

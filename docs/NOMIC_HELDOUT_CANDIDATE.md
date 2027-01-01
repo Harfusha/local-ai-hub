@@ -276,8 +276,10 @@ queueing share the original timeout.
 After owner cleanup the service checks for cancellation and expiry between
 workspaces. If the owner already confirmed completion, a stopped recheck can
 retain the private candidate reference for inspection. The HTTP response
-exposes only the artifact digest for that reference. If cleanup is uncertain,
-cancellation preserves `outcome_unknown: true` and `terminal: false`.
+exposes only the artifact digest for that reference. This includes cancellation
+between completion of the private stage and release of its CPU or GPU capacity.
+Releasing capacity does not confirm the outcome of the stage itself. If cleanup
+is uncertain, cancellation preserves `outcome_unknown: true` and `terminal: false`.
 Do not retry or use the candidate until the owner reconciles the outcome.
 
 The shadow producer checks the owner's stop signal between source reads,

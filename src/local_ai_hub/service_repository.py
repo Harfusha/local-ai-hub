@@ -539,24 +539,7 @@ class ServiceRepositoryMixin:
                 result.update(operation_not_started=True, request_not_sent=True)
             return result
 
-        def retained_candidate_reference(result: dict[str, Any] | None) -> dict[str, Any]:
-            if (result is not None and result.get("success") is True
-                    and result.get("candidate_only") is True
-                    and result.get("production_authorized") is False
-                    and result.get("activation_allowed") is False
-                    and result.get("full_coverage_verified") is False
-                    and result.get("owner_receipt_verified") is True
-                    and type(result.get("index_path")) is str
-                    and type(result.get("artifact_binding")) is dict):
-                return {"stale_candidate_retained": True, "index_path": result["index_path"],
-                        "artifact_binding": result["artifact_binding"]}
-            return {}
-
-        def cancelled_after_dispatch(result: dict[str, Any] | None = None) -> dict[str, Any]:
-            return {"success": False, "error_code": "nomic_shadow_cancelled", "cancelled": True,
-                    "candidate_only": True, "production_authorized": False, "qualified": False,
-                    "activation_allowed": False, "terminal": True, "retryable": False,
-                    **retained_candidate_reference(result)}
+        from .rag_outcomes import cancelled_after_dispatch, retained_candidate_reference, shadow_outcome_unconfirmed
 
         def stale_candidate(code: str, result: dict[str, Any] | None = None) -> dict[str, Any]:
             return {"success": False, "error_code": code, "candidate_only": True,
@@ -565,7 +548,6 @@ class ServiceRepositoryMixin:
                     "terminal": True, "retryable": False, **retained_candidate_reference(result)}
 
         from .nomic_retrieval_config import valid_nomic_shadow_workspace
-        from .rag_outcomes import shadow_outcome_unconfirmed
 
         if (not valid_nomic_shadow_workspace(workspace)
                 or type(device) is not str or device not in {"cpu", "cuda:0"}
@@ -776,6 +758,11 @@ class ServiceRepositoryMixin:
             if linked.is_set():
                 if shadow_outcome_unconfirmed(result):
                     return held("nomic_shadow_cleanup_unconfirmed", unknown=True)
+                # A stop during parent release may already have projected
+                # the completed stage to its retained reference.
+                if (result.get("success") is False and result.get("cancelled") is True
+                        and result.get("cleanup_confirmed") is True):
+                    return result
                 return cancelled_after_dispatch(result)
             return result
 
