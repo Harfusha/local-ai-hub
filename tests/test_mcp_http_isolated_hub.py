@@ -24,8 +24,19 @@ def _exercise_isolated_hub(directory: Path) -> None:
     mcp_thread = None
     listener = None
     try:
-        from local_ai_hub import http_server
+        from local_ai_hub import __version__, http_server
+        from local_ai_hub.install_identity import INSTALL_MANIFEST_NAME, RUNTIME_INSTALL_ROOT_ENV
+        from local_ai_hub.runtime_source_identity import package_source_fingerprint
 
+        # Exercise the managed startup path under a disposable installation
+        # identity. Never inherit the running supervisor's ownership marker.
+        install_root = directory.resolve()
+        os.environ[RUNTIME_INSTALL_ROOT_ENV] = str(install_root)
+        (install_root / INSTALL_MANIFEST_NAME).write_text(json.dumps({
+            "schema_version": 1, "product": "local-ai-hub", "install_id": "isolated-mcp",
+            "install_root": str(install_root), "managed_paths": [],
+        }), encoding="utf-8")
+        expected_source = package_source_fingerprint()
         hub_http = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
@@ -172,6 +183,13 @@ def _exercise_isolated_hub(directory: Path) -> None:
             assert recipes["execution"] == {"performed": False, "activation_performed": False}
             assert client.delete(url, headers=headers).status_code in (200, 204)
             http_root = f"http://127.0.0.1:{hub_http.server_address[1]}"
+            response = client.get(http_root + "/ready")
+            response.raise_for_status()
+            readiness = response.json()
+            assert readiness["success"] is True and readiness["ready"] is True
+            assert readiness["version"] == __version__
+            assert readiness["install_id"] == "isolated-mcp"
+            assert readiness["runtime_source_sha256"] == expected_source
             response = client.post(http_root + "/api/repo/file_info", json={
                 "root": str(fixture_root), "path": "example.py",
             })

@@ -12,7 +12,7 @@ def test_fingerprint_covers_packaged_resources(tmp_path):
     (package / "__init__.py").write_bytes(b"")
     baseline = package_source_fingerprint(package)
     for name in ("defaults.toml", "automation_browser.js", "grammars/card.gbnf",
-                 "data/model.json", "repo_plan/repo-plan.v1.schema.json"):
+                 "data/model.json", "data/qualified_recipes/stock.json", "repo_plan/repo-plan.v1.schema.json"):
         path = package / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"original")
@@ -46,10 +46,14 @@ def test_resource_patterns_follow_package_data_contract():
     root = Path(__file__).resolve().parents[1]
     with (root / "pyproject.toml").open("rb") as stream:
         package_data = tomllib.load(stream)["tool"]["setuptools"]["package-data"]
-    expected = {"local_ai_hub": {"defaults.toml", "automation_browser.js", "grammars/*.gbnf", "data/*.json"},
+    expected = {"local_ai_hub": {"defaults.toml", "automation_browser.js", "grammars/*.gbnf",
+                                 "data/*.json", "data/qualified_recipes/*.json"},
                 "local_ai_hub.repo_plan": ["repo-plan.v1.schema.json"]}
     assert set(package_data["local_ai_hub"]) == expected["local_ai_hub"]
     assert package_data["local_ai_hub.repo_plan"] == expected["local_ai_hub.repo_plan"]
     for name in ("defaults.toml", "automation_browser.js", "grammars/card.gbnf",
-                 "data/model.json", "repo_plan/repo-plan.v1.schema.json"):
+                 "data/model.json", "data/qualified_recipes/stock.json", "repo_plan/repo-plan.v1.schema.json"):
         assert _package_resource(Path(name))
+    for name in ("data/other/stock.json", "data/qualified_recipes/local/stock.json",
+                 "data/qualified_recipes/stock.json.tmp", "qualified_recipes/stock.json"):
+        assert not _package_resource(Path(name))

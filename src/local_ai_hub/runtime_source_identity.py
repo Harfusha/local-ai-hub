@@ -17,7 +17,9 @@ def _package_resource(relative: Path) -> bool:
             or len(parts) == 2 and (
                 parts[0] == "grammars" and relative.suffix == ".gbnf"
                 or parts[0] == "data" and relative.suffix == ".json"
-            ))
+            )
+            or len(parts) == 3 and parts[:2] == ("data", "qualified_recipes")
+            and relative.suffix == ".json")
 
 
 def _linked(info: os.stat_result) -> bool:
@@ -62,8 +64,8 @@ def package_source_fingerprint(package_dir: Path | None = None) -> str:
                 (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) !=
                 (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
             raise ValueError("runtime source changed while fingerprinting")
-        name = path.relative_to(root).as_posix().encode("utf-8")
-        h.update(len(name).to_bytes(4, "big"))
-        h.update(name)
+        encoded_name = path.relative_to(root).as_posix().encode("utf-8")
+        h.update(len(encoded_name).to_bytes(4, "big"))
+        h.update(encoded_name)
         h.update(hashlib.sha256(data).digest())
     return h.hexdigest()
