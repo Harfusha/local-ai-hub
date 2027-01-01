@@ -4,6 +4,63 @@ from local_ai_hub import recipe_nomic_publication as publication
 from local_ai_hub import recipe_qualification_signatures as signatures
 
 
+def test_signed_catalog_variant_is_selected_and_tampered_variant_rejected(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
+
+    base = next(c for c in selected_stock_recipe_candidates("embedding")
+                if c["id"] == "nomic-notebook-cpu-batch8-t4")
+    variant = {**base["recipe"], "threads": 2}
+    rows = [{"experiment_id": "d" * 64, "receipt_sha256": str(i) * 64,
+             "quality_score": .95, "duration_ms": 100} for i in range(1, 4)]
+    review = {"schema": "hub-recipe-qualification-review/1", "status": "promotion_ready",
+              "activation_authorized": False, "workload_sha256": "c" * 64,
+              "candidate_experiment_id": "d" * 64,
+              "candidate_receipt_sha256": [r["receipt_sha256"] for r in rows],
+              "portable_requirements": {"os": "windows", "architecture": "amd64",
+                  "isa_features": ["avx2"], "minimum_logical_cores": 4,
+                  "minimum_physical_ram_bytes": 1024}}
+    review["review_sha256"] = hashlib.sha256(json.dumps(review, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    signed = {"version": "a" * 64, "candidate_id": base["id"], "role": "embedding",
+              "qualification_status": "qualified", "recipe": variant,
+              **{k: base[k] for k in ("model_identity", "runtime_identity", "capability_predicates")},
+              "qualification_review": review, "benchmark_evidence": rows}
+    setup_records(monkeypatch, [signed])
+    selected = publication.owned_qualified_stock_candidates(tmp_path, [base], hardware=inventory())
+    assert selected[0]["recipe"] == variant and selected[0]["qualification_evidence"] == signed["version"]
+    from local_ai_hub.recipe_stock_installation import plan_qualified_stock_installation
+    from local_ai_hub.selected_pack_installer import portable_capability_for_profile
+    hardware = {**inventory(), "capabilities": {"cpu": True, "avx2": True}}
+    target = portable_capability_for_profile(base["source_profile_id"])
+    actual = {**target, "driver_major": target["driver_min_major"]}
+    plan = plan_qualified_stock_installation(tmp_path, "embedding", hardware=hardware, hardware_ceiling={},
+        actual_capabilities=[actual])
+    assert plan["recipe"] == variant and plan["qualified_version"] == signed["version"]
+    from local_ai_hub import recipe_stock_installation as install
+    from local_ai_hub.selected_pack_installer import PortablePackError
+    inventory_args = dict(hardware=hardware, hardware_ceiling={}, actual_capabilities=[actual])
+    transaction = dict(expected_plan_sha256=plan["plan_sha256"], install_authorized=True, activation_authorized=True,
+                       artifact_store=None, model_root="models", runtime_root="runtime", prior_active_revision=None,
+                       owner_idle=lambda: True, register=lambda _: {}, unregister=lambda _: True,
+                       activate=lambda *_: True, restore_active=lambda _: True)
+    with pytest.raises(PortablePackError, match="registry_adapter_required"):
+        install.install_qualified_stock_recipe(tmp_path, "embedding", **inventory_args, **transaction)
+    monkeypatch.setattr(publication, "ensure_qualified_recipe_local", lambda *a, **k: None)
+    monkeypatch.setattr(install, "_record_install_receipt", lambda *a: None)
+    def install_stub(*args, **kwargs):
+        return kwargs["register"]("stage")
+    monkeypatch.setattr(install, "install_managed_stock_pack_from_store", install_stub)
+    def register_qualified(stage, candidate, version):
+        assert stage == "stage" and candidate["recipe"] == variant and version == signed["version"]
+        return "registered"
+    assert install.install_qualified_stock_recipe(tmp_path, "embedding", **inventory_args, **transaction,
+                                                  register_qualified=register_qualified) == "registered"
+    signed["recipe"] = {**variant, "threads": 999}
+    assert publication.owned_qualified_stock_candidates(tmp_path, [base], hardware=inventory()) == [base]
+
+
 def candidate():
     return {"id": "stock", "roles": ["embedding"], "model_identity": {"id": "model"},
             "runtime_identity": {"id": "runtime"}, "capability_predicates": {}, "recipe": {}}

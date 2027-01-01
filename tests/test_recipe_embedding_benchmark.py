@@ -41,6 +41,8 @@ def test_discovery_binds_exact_nomic_schedule_to_cli_and_api(tmp_path):
     mixed["candidate"]["spec"]["methodology"] = {"id": "embedding-heldout-retrieval-v1", "metric": "ndcg_at_10"}
     with pytest.raises(ValueError, match="workload_mismatch"):
         embedding_comparison_identity(mixed, raw, "c" * 64, 0.9)
+    with pytest.raises(ValueError, match="quality_floor_mismatch"):
+        build_recipe_discovery_response({**payload, "embedding_comparison_plan": {**request, "quality_floor": 0.1}}, config={})
     with pytest.raises(ValueError, match="experiment_missing"):
         build_recipe_discovery_response({**payload, "embedding_comparison_plan": {**request, "experiment_id": "bad"}}, config={})
     with pytest.raises(ValueError, match="workload_mismatch"):

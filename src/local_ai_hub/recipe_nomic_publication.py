@@ -54,7 +54,7 @@ def owned_qualified_stock_candidates(
 
     owned = [row for row in (RecipeCandidateStore(state_dir).list_versions() if state_dir is not None else [])
              if isinstance(row.get("qualification_review"), dict)
-             and row["qualification_review"].get("status") == "eligible_for_review"
+             and row["qualification_review"].get("status") in {"eligible_for_review", "promotion_ready"}
              and isinstance(row["qualification_review"].get("portable_requirements"), dict)
              and verify_recipe_record(state_dir, row, trusted_public_keys=trusted_public_keys)]
     local_versions = {row["version"] for row in owned}
@@ -71,48 +71,53 @@ def owned_qualified_stock_candidates(
         raise ValueError("recipe_qualified_version_invalid")
     result = []
     selected = False
+    # The generic signed review supports catalog variants as well as the base.
+    # Reuse the same strict projection used for preprocessing.
+    from .recipe_preprocessing_publication import _project
+
     for candidate in candidates:
         matches = [row for row in owned if row["candidate_id"] == candidate["id"]
-                   and row["role"] in candidate.get("roles", ())
-                   and row["model_identity"] == candidate.get("model_identity")
-                   and row["runtime_identity"] == candidate.get("runtime_identity")
-                   and row["capability_predicates"] == candidate.get("capability_predicates")
-                   and row["recipe"] == candidate.get("recipe")
                    and (preferred_version is None or row["version"] == preferred_version)]
-        if hardware is not None:
-            compatible = []
-            for row in matches:
-                if _signed_qualification_measurement(row) is None:
+        projected = []
+        for row in matches:
+            review = row["qualification_review"]
+            if review.get("status") == "promotion_ready":
+                item = _project(row, candidate, None)
+                if item is None:
                     continue
-                requirements = row["qualification_review"]["portable_requirements"]
-                failures = _qualified_portable_failures(
-                    {**candidate, "qualified_portable_requirements": requirements}, hardware)
+            elif (review.get("status") == "eligible_for_review"
+                  and row["role"] in candidate.get("roles", ())
+                  and all(row.get(key) == candidate.get(key) for key in
+                          ("model_identity", "runtime_identity", "capability_predicates", "recipe"))):
+                measurement = _signed_qualification_measurement(row)
+                if measurement is None:
+                    continue
+                item = {**candidate, "qualification_status": "qualified",
+                        "qualified_portable_requirements": review["portable_requirements"],
+                        "qualification_evidence": row["version"], "activation_authorized": False,
+                        "qualified_measurement": measurement}
+            else:
+                continue
+            if hardware is not None:
+                failures = _qualified_portable_failures(item, hardware)
                 if failures:
                     if incompatible_recipes is not None:
                         incompatible_recipes.append({
                             "candidate_id": candidate["id"], "model_id": candidate.get("model_id"),
-                            "backend_id": candidate.get("backend_id"), "recipe": dict(row["recipe"]),
+                            "backend_id": candidate.get("backend_id"), "recipe": dict(item["recipe"]),
                             "differences": failures, "resource_gaps": [], "qualification_evidence": "signed_verified",
-                            "qualified_version": row["version"], "portable_requirements": requirements,
+                            "qualified_version": row["version"],
+                            "portable_requirements": item["qualified_portable_requirements"],
                             "compatible_on_this_host": False, "activation_authorized": False,
                         })
-                else:
-                    compatible.append(row)
-            matches = compatible
-        measurements = [(row, _signed_qualification_measurement(row)) for row in matches]
-        if hardware is not None and len({m["comparison_key"] for _, m in measurements}) > 1:
-            measurements = []
-        if measurements:
-            row, _ = min(measurements, key=lambda pair: (
-                -(pair[1] or {}).get("quality_score", 0), (pair[1] or {}).get("duration_ms", float("inf")),
-                pair[0]["version"]))
+                    continue
+            projected.append(item)
+        if hardware is not None and len({item["qualified_measurement"]["comparison_key"] for item in projected}) > 1:
+            projected = []
+        if projected:
             selected = True
-            candidate = {**candidate, "qualification_status": "qualified",
-                         "qualified_portable_requirements": row["qualification_review"].get("portable_requirements"),
-                         "qualification_evidence": row["version"], "activation_authorized": False}
-            measurement = _signed_qualification_measurement(row)
-            if measurement is not None:
-                candidate["qualified_measurement"] = measurement
+            candidate = min(projected, key=lambda item: (-item["qualified_measurement"]["quality_score"],
+                item["qualified_measurement"]["duration_ms"], item["qualification_evidence"]))
         result.append(candidate)
     if preferred_version is not None and not selected:
         raise ValueError("recipe_qualified_version_incompatible_or_unavailable")

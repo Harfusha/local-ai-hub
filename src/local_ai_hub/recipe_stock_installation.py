@@ -100,7 +100,10 @@ def plan_qualified_stock_installation(
             "profile_id": pack.profile_id, "manifest_sha256": pack.manifest_sha256,
             "qualified_version": candidate["qualification_evidence"],
             "actual_capability": actual_by_id[candidate["id"]]}
-    if role == "preprocessing":
+    base = next((c for c in selected_stock_recipe_candidates(role) if c["id"] == candidate["id"]), None)
+    if base is None:
+        raise PortablePackError("qualified_install_candidate_missing")
+    if role == "preprocessing" or candidate["recipe"] != base["recipe"]:
         plan["recipe"] = candidate["recipe"]
     if policy is not None:
         plan["selection_policy"] = policy
@@ -377,7 +380,7 @@ def install_qualified_stock_recipe(
             or gpu_admission.profile_id != plan["profile_id"]
             or gpu_admission.manifest_sha256 != plan["manifest_sha256"]):
         raise PortablePackError("qualified_install_gpu_admission_required")
-    if role == "preprocessing" and not callable(register_qualified):
+    if "recipe" in plan and not callable(register_qualified):
         raise PortablePackError("qualified_install_recipe_registry_adapter_required")
     from .recipe_nomic_publication import ensure_qualified_recipe_local
     ensure_qualified_recipe_local(state_dir, plan["qualified_version"], trusted_public_keys=trusted_public_keys)
@@ -385,14 +388,21 @@ def install_qualified_stock_recipe(
     from .selected_pack_installer import serialize_stage_receipt
 
     qualified_candidate = None
-    if role == "preprocessing":
-        from .recipe_preprocessing_publication import qualified_preprocessing_candidates
+    if "recipe" in plan:
         base = next(c for c in selected_stock_recipe_candidates(role) if c["id"] == plan["profile_id"])
+        inventory = {**hardware, "available_resources": dict(hardware_ceiling)}
         try:
-            qualified_candidate = qualified_preprocessing_candidates(
-                state_dir, [base], {**hardware, "available_resources": dict(hardware_ceiling)},
-                trusted_public_keys=trusted_public_keys, preferred_version=plan["qualified_version"],
-            )[0]
+            if role == "preprocessing":
+                from .recipe_preprocessing_publication import qualified_preprocessing_candidates
+                qualified_candidate = qualified_preprocessing_candidates(
+                    state_dir, [base], inventory, trusted_public_keys=trusted_public_keys,
+                    preferred_version=plan["qualified_version"],
+                )[0]
+            else:
+                qualified_candidate = owned_qualified_stock_candidates(
+                    state_dir, [base], hardware=inventory, trusted_public_keys=trusted_public_keys,
+                    preferred_version=plan["qualified_version"],
+                )[0]
         except ValueError as exc:
             raise PortablePackError("qualified_install_plan_changed") from exc
         if qualified_candidate["recipe"] != plan["recipe"]:

@@ -95,6 +95,9 @@ def prepare_scheduled_embedding_comparison(
             or len(dataset_json.encode()) > 2_000_000):
         raise ValueError("recipe_embedding_discovery_invalid")
     benchmark = discovery.get("benchmark")
+    suite = benchmark.get("suite") if isinstance(benchmark, dict) else None
+    if not isinstance(suite, dict) or type(quality_floor) not in (int, float) or suite.get("quality_floor") != quality_floor:
+        raise ValueError("recipe_embedding_quality_floor_mismatch")
     schedules = benchmark.get("candidate_schedules") if isinstance(benchmark, dict) else None
     if not isinstance(schedules, list):
         raise ValueError("recipe_embedding_schedule_missing")
