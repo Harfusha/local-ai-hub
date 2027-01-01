@@ -106,7 +106,7 @@ def full_candidate_judgments(case: Mapping[str, Any], document_ids: set[str], *,
     Never silently label an absent judgment negative. Positive-only known-anchor
     retrieval uses a separate evaluation contract, not full qrels metrics.
     """
-    candidates = case.get("candidate_document_ids", sorted(document_ids))
+    candidates = case["candidate_document_ids"] if "candidate_document_ids" in case else sorted(document_ids)
     if (not isinstance(candidates, list) or len(candidates) < minimum_candidates
             or any(not isinstance(i, str) or i not in document_ids for i in candidates)
             or len(set(candidates)) != len(candidates)):

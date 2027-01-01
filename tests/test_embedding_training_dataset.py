@@ -124,3 +124,31 @@ def test_unknown_document_identity_modes_are_explicit_errors(mode):
         validate_train([train_row(document_identity_mode=mode, label_source="human_reviewed")])
     with pytest.raises(ValueError, match="human-reviewed labels"):
         validate_train([train_row(document_identity_mode="exact_code.v1")])
+
+
+def test_explicit_qrels_candidates_do_not_sort_the_full_corpus(monkeypatch):
+    import builtins
+    from tools.model_training import embedding_training_dataset as dataset
+
+    calls = []
+
+    def tracked_sorted(values, *args, **kwargs):
+        if isinstance(values, set):
+            calls.append(len(values))
+        return builtins.sorted(values, *args, **kwargs)
+
+    monkeypatch.setattr(dataset, "sorted", tracked_sorted, raising=False)
+
+    ds = evaluation("validation")
+    ranking = {"q": ["1", "3", "0", "2"]}
+    explicit = validate_evaluation(ds, "validation"), evaluate_rankings(ds, ranking)
+    assert calls == []
+    case = ds["cases"][0]
+    del case["candidate_document_ids"]
+    assert (validate_evaluation(ds, "validation"), evaluate_rankings(ds, ranking)) == explicit
+    assert calls == [4, 4]
+    # Explicit invalid values must not silently become the default full corpus.
+    case["candidate_document_ids"] = None
+    with pytest.raises(ValueError, match="unique known candidates"):
+        validate_evaluation(ds, "validation")
+    assert calls == [4, 4]
