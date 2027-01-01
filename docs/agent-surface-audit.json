@@ -8806,14 +8806,15 @@
     "POST /api/model-training/teacher/queue": {
       "decision": "retain",
       "role": "operator",
-      "reason": "Inspect or control an operator teacher queue item.",
-      "response_policy": "Preserve queue pagination, counts and control revision outcomes. A queued or requested operation is not training completion.",
+      "reason": "Inspect or control a teacher queue item, or submit confirmed feedback when personal capture is enabled.",
+      "response_policy": "Preserve queue pagination, counts, revision checks and the feedback record stage. Report teacher scheduling separately. Feedback and queue admission cannot establish training completion or approval.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_model_training_teacher_queue_1",
         "literal_response_fields": [
           "count",
           "error",
+          "feedback",
           "jobs",
           "limit",
           "offset",
@@ -8823,7 +8824,8 @@
         ],
         "response_producers": [
           "control_teacher_queue",
-          "local:result"
+          "local:result",
+          "store.record_feedback"
         ],
         "action_literals": []
       }
@@ -8855,8 +8857,8 @@
     "POST /api/models/manage": {
       "decision": "retain",
       "role": "readiness_or_control",
-      "reason": "Manage local models, measure Nomic candidates and explicitly activate or roll back Decision artifacts.",
-      "response_policy": "Keep action outcomes, budget usage, cleanup uncertainty and candidate restrictions. Measurement does not grant activation. Never retry an uncertain mutation automatically.",
+      "reason": "Manage local models, stage qualified stock recipes, run a staged CPU smoke check, measure Nomic candidates and explicitly activate or roll back Decision artifacts.",
+      "response_policy": "Preserve staging receipts, smoke outcomes, budget usage, cleanup uncertainty and candidate restrictions. Staging, smoke checks and measurements do not grant activation. Never retry an uncertain mutation automatically.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_models_manage_1",
@@ -8889,7 +8891,9 @@
           "handle_cpu_preprocessing_request",
           "handle_nomic_settings",
           "handle_preprocessing_settings",
+          "handle_qualified_stock_staging",
           "handle_staged_preprocessing_smoke",
+          "handle_staged_stock_smoke",
           "held",
           "hold",
           "local:body",
