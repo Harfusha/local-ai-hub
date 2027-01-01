@@ -2070,6 +2070,27 @@ class PreprocessCardsMixin(PreprocessState):
         warm_only = row.get("_warm_cards_only") is True
         if warm_only and not self._warm_file_card_ready():
             return False
+        from .preprocess_inventory import _inventory_current
+        snapshot = row if row.get("registered_at") is not None else None
+        request_generation = row.get("inventory_request_generation")
+
+        def advance(phase: str, **values: Any) -> bool:
+            if snapshot is None:
+                self._set_project(root, phase=phase, **values)
+                return True
+            return self._set_project(
+                root, phase=phase, _expected_snapshot=snapshot,
+                _expected_inventory_generation=request_generation, **values,
+            )
+
+        def current(con: services_module.sqlite3.Connection) -> bool:
+            return snapshot is None or _inventory_current(con, snapshot, request_generation)
+
+        def needs_hash(con: services_module.sqlite3.Connection) -> bool:
+            return con.execute(
+                "SELECT 1 FROM file_refs WHERE root=? AND needs_hash=1 LIMIT 1", (root,),
+            ).fetchone() is not None
+
         migration_paths = getattr(getattr(self, "rag", None), "chunker_migration_paths", None)
         if row.get("phase") == "files" and row.get("workspace") and callable(migration_paths):
             stale = migration_paths(root, workspace=str(row["workspace"]), limit=128)
@@ -2083,16 +2104,13 @@ class PreprocessCardsMixin(PreprocessState):
                 if owned is not None:
                     # Resume the earlier RAG phase before generating more
                     # optional cards from an obsolete chunk index.
-                    self._set_project(root, phase="rag")
-                    return True
+                    return advance("rag")
         with self._db_lock, services_module.closing(self._connect()) as con:
-            pending_hash = con.execute(
-                "SELECT 1 FROM file_refs WHERE root=? AND needs_hash=1 LIMIT 1",
-                (root,),
-            ).fetchone()
-        if pending_hash is not None:
-            self._set_project(root, phase="hash")
-            return True
+            if not current(con):
+                return False
+            pending_hash = needs_hash(con)
+        if pending_hash:
+            return advance("hash")
         # Finish the deterministic index first. The existing deferred queue
         # schedules model enrichment for completed projects independently.
         enrich_cards = (row.get("phase") == "file_card_enrichment"
@@ -2106,7 +2124,11 @@ class PreprocessCardsMixin(PreprocessState):
         if not items:
             if warm_only:
                 return False
-            def store_oversized(con: services_module.sqlite3.Connection) -> None:
+            def store_oversized(con: services_module.sqlite3.Connection) -> bool:
+                # The reader can yield long enough for a replacement, a forced
+                # inventory, or a watcher invalidation to win the next write.
+                if not current(con) or needs_hash(con):
+                    return False
                 oversized = con.execute(
                     "SELECT * FROM file_refs WHERE root=? AND card_key IS NULL AND size>?",
                     (root, int(self.cfg.get("file_card_max_bytes", 180000))),
@@ -2120,11 +2142,20 @@ class PreprocessCardsMixin(PreprocessState):
                         (card_key, content_hash, "deterministic-oversized", services_module.PREPROCESS_ANALYZER_VERSION, services_module.json_dumps(data), services_module.time.time(), services_module.time.time()),
                     )
                     con.execute("UPDATE file_refs SET card_key=?,updated_at=? WHERE root=? AND path=?", (card_key, services_module.time.time(), root, item["path"]))
-            self._write_retry(store_oversized)
-            if str(row.get("phase")) == "file_card_enrichment":
+                if snapshot is not None and row["phase"] == "files":
+                    # Commit the ordinary handoff with its last derived cards.
+                    con.execute("UPDATE projects SET phase='serena_optional',force_refresh=0,updated_at=? "
+                                "WHERE root=?", (services_module.time.time(), root))
+                return True
+
+            if not self._write_retry(store_oversized):
+                return False
+            if row.get("phase") == "file_card_enrichment":
                 return bool(self._refresh_deferred_card_summaries(row))
-            elif str(row.get("phase")) == "files":
-                self._set_project(root, phase="serena_optional", force_refresh=0)
+            if row.get("phase") == "files":
+                if snapshot is None:
+                    return advance("serena_optional", force_refresh=0)
+                self._invalidate_status_cache()
             return True
 
         graph = self._role_graph()
@@ -2168,7 +2199,9 @@ class PreprocessCardsMixin(PreprocessState):
             now = services_module.time.time()
             pipeline_version = self._file_card_pipeline_version() if enrich_cards else ""
 
-            def update_cache(con: services_module.sqlite3.Connection) -> tuple[dict[tuple[str, str], str], int, bool]:
+            def update_cache(con: services_module.sqlite3.Connection) -> tuple[dict[tuple[str, str], str], int, bool] | None:
+                if not current(con) or needs_hash(con):
+                    return None
                 found: dict[tuple[str, str], str] = {}
                 linked_keys: list[str] = []
                 stale_refs = False
@@ -2219,7 +2252,10 @@ class PreprocessCardsMixin(PreprocessState):
                     )
                 return found, len(linked_keys), stale_refs
 
-            cached_cards, cache_hits, deferred_enrichment = self._write_retry(update_cache)
+            cache_result = self._write_retry(update_cache)
+            if cache_result is None:
+                return False
+            cached_cards, cache_hits, deferred_enrichment = cache_result
             if cache_hits:
                 with self._stats_lock:
                     self._stats["file_card_hits"] += cache_hits

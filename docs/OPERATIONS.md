@@ -59,6 +59,10 @@ At the end of a worker step, success, failure and retry updates belong
 to the registration that ran the step. An uncertain write still blocks
 further work for that root pending recovery, even when its old error
 cannot be written to a replacement registration.
+File-card workers recheck pending hashes and inventory identity before
+linking cached results or recording oversized files. The final oversized
+cards and the move to optional external indexing commit together. A forced
+refresh arriving during lookup remains pending for the next scan.
 Saved inventory pages from an older registration or from a version that
 tracked only the policy are collected again. After a process restart,
 matching pages still require a fresh verification pass before publication.
