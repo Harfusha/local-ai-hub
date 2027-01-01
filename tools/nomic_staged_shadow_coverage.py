@@ -134,6 +134,17 @@ def verify_staged_nomic_shadow_coverage(
             for con in (old, new):
                 con.execute("PRAGMA query_only=ON")
                 con.execute("BEGIN")
+            # Compare the complete global roster, including original payloads.
+            # Receipt hashes alone cannot detect a changed raw body or title.
+            from itertools import zip_longest
+
+            source_rows_sql = """SELECT workspace,path,root_path_sha256,source_id,generation,
+                raw_content_sha256,indexed_input_sha256,raw_content,title,metadata_json,
+                content_bytes,updated_at_ns FROM rag_original_sources ORDER BY workspace,path"""
+            missing = object()
+            if any(left != right for left, right in zip_longest(
+                    old.execute(source_rows_sql), new.execute(source_rows_sql), fillvalue=missing)):
+                raise ValueError("Nomic staged original source payload or roster differs")
             rows = old.execute("""SELECT workspace,path,root_path_sha256,source_id,generation,
                 raw_content_sha256,indexed_input_sha256,content_bytes,updated_at_ns
                 FROM rag_original_sources ORDER BY workspace,source_id""").fetchall()
