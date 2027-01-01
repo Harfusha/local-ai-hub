@@ -119,10 +119,10 @@ def _key(root: str, revision: str) -> str:
 
 def _continuation_revision(
     result: dict[str, Any], previous: str, current: dict[str, dict[str, str]],
-    old: dict[str, dict[str, str]],
+    old: dict[str, dict[str, str]], cursor_offset: int,
 ) -> str:
     parts = [
-        str(result.get("observed_change_set_id", "")), previous,
+        str(result.get("observed_change_set_id", "")), previous, str(cursor_offset),
     ]
     for label, snapshot in (("current", current), ("previous", old)):
         parts.append(label)
@@ -174,7 +174,7 @@ def change_delta(
                for k, v in old.items())
     ):
         return {"success": False, "error": "Prior baseline unavailable or invalid; refresh the full summary"}
-    page_revision = _continuation_revision(result, previous, current, old)
+    page_revision = _continuation_revision(result, previous, current, old, offset)
     if offset > 0 and continuation_revision != page_revision:
         return {
             "success": False,
@@ -221,7 +221,9 @@ def change_delta(
         "projection_mode": "delta",
         "has_more": has_more,
         "next_offset": offset + limit if has_more else None,
-        "continuation_revision": page_revision if has_more else None,
+        "continuation_revision": _continuation_revision(
+            result, previous, current, old, offset + limit,
+        ) if has_more else None,
         "previous_observed_change_set_id": previous,
         "changed_group_count": len(changed),
         "updated_group_count": len(updated),

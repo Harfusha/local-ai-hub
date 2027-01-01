@@ -1942,6 +1942,18 @@ def test_delta_pagination_keeps_mixed_changes_stable_when_observation_order_chan
     assert first["continuation_revision"] == reordered_first["continuation_revision"]
     assert first["has_more"] is True
 
+    skipped = change_delta(
+        reordered_current,
+        cache,
+        old["observed_change_set_id"],
+        limit=2,
+        offset=4,
+        continuation_revision=first["continuation_revision"],
+    )
+    assert skipped["success"] is False
+    assert skipped["restart_required"] is True
+    assert skipped.get("baseline_stored") is not True
+
     second = change_delta(
         reordered_current,
         cache,
