@@ -1111,23 +1111,29 @@ def install_managed_stock_pack_from_store(
         raise PortablePackError("managed_install_owner_busy")
     if smoke is None and not stage_only:
         raise PortablePackError("managed_install_native_smoke_adapter_required")
-    # Reuse verified member blobs before deciding whether an archive is needed.
+    # Reuse verified member blobs even when a pinned remote source is available.
     for member in pack.members:
         key = f"{member.kind}:{member.name}"
-        if key not in local_paths and key not in remote_urls:
+        if key not in local_paths:
             cached = artifact_store.find_verified_artifact(
                 member.name, expected_sha256=member.sha256, size_bytes=member.size_bytes,
             )
             if cached is not None:
                 local_paths[key] = str(cached.path)
-    if stage_only and downloads_authorized is not True and required_keys - set(local_paths):
-        raise PortablePackError("managed_staging_download_authorization_required")
+    def require_download_authority() -> None:
+        if downloads_authorized is not True:
+            code = ("managed_staging_download_authorization_required" if stage_only
+                    else "managed_install_download_authorization_required")
+            raise PortablePackError(code)
+
     unavailable_nonruntime = {
         key for key in required_keys - (set(local_paths) | set(remote_urls))
         if not key.startswith("runtime:")
     }
     if unavailable_nonruntime:
         raise PortablePackError("managed_artifact_source_roster_mismatch")
+    if (required_keys - set(local_paths)) & set(remote_urls):
+        require_download_authority()
     runtime_members = [
         member for member in pack.members
         if member.kind == "runtime" and f"runtime:{member.name}" not in local_paths
@@ -1156,13 +1162,19 @@ def install_managed_stock_pack_from_store(
         for source in sources:
             if not isinstance(source, Mapping):
                 raise PortablePackError("managed_runtime_source_invalid")
+            if downloads_authorized is not True:
+                cached_archive = artifact_store.find_verified_artifact(
+                    source.get("filename"), expected_sha256=source.get("sha256"), size_bytes=source.get("size_bytes"),
+                )
+                if cached_archive is None:
+                    require_download_authority()
             capacity_identities.append((source.get("filename"), source.get("sha256"), source.get("size_bytes")))
         artifact_store.preflight_capacity(
             capacity_identities, temporary_bytes=sum(member.size_bytes for member in runtime_members) + executable_bytes,
         )
         try:
             local_paths.update(import_runtime_members_from_archives(
-                artifact_store, runtime_members, sources,
+                artifact_store, runtime_members, sources, downloads_authorized=downloads_authorized,
             ))
         except PortablePackError:
             raise

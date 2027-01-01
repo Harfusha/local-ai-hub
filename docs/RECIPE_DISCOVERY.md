@@ -173,7 +173,9 @@ binds the profile, manifest, qualified version and compatible local capability.
 It grants no installation or activation permission.
 
 `install_qualified_stock_recipe` rechecks that digest and requires explicit
-installation and activation authorization. It delegates staging, native smoke,
+installation and activation authorization. Missing remote artifacts also require
+`downloads_authorized=True`; verified local members and cached runtime archives
+can be reused without download permission. It delegates staging, native smoke,
 registration and rollback to the existing managed installer and shared artifact
 store. Registry and owner-admission callbacks must be supplied by the owning
 integration. For preprocessing, the plan also binds the exact recipe settings.

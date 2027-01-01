@@ -43,6 +43,35 @@ def _synthetic_pack(monkeypatch, data: bytes = b"verified model bytes", *, pinne
     return raw, member
 
 
+def test_install_requires_download_permission_but_reuses_verified_cache(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    raw, member = _synthetic_pack(monkeypatch)
+    store = ManagedArtifactStore(tmp_path / "store")
+    args = dict(expected_sha256=hashlib.sha256(raw).hexdigest(), profile_id="synthetic-profile",
+                actual_capability={}, artifact_store=store, model_root=str(tmp_path / "models"),
+                runtime_root=str(tmp_path / "runtime"), prior_active_revision=None, owner_idle=lambda: True,
+                register=None, unregister=None, activate=None, restore_active=None, smoke=lambda *_: {})
+    downloads = []
+    def download(*_args, **_kwargs):
+        downloads.append(True)
+        return SimpleNamespace(path=tmp_path / member.name)
+
+    monkeypatch.setattr(store, "ensure_artifact", download)
+    monkeypatch.setattr(install, "install_managed_stock_pack",
+                        lambda *_args, **kwargs: kwargs["source_locations"])
+    with pytest.raises(install.PortablePackError, match="install_download_authorization_required"):
+        install.install_managed_stock_pack_from_store(raw, **args)
+    assert not downloads
+    source = tmp_path / member.name
+    source.write_bytes(b"verified model bytes")
+    result = install.install_managed_stock_pack_from_store(raw, **args, downloads_authorized=True)
+    assert downloads == [True] and result["model:" + member.name] == str(source)
+    store.import_file(str(source), member.name, expected_sha256=member.sha256, size_bytes=member.size_bytes)
+    result = install.install_managed_stock_pack_from_store(raw, **args)
+    assert downloads == [True] and result["model:" + member.name] != str(source)
+
+
 def test_qualified_stage_only_never_activates_or_downloads_without_permission(tmp_path, monkeypatch):
     raw, member = _synthetic_pack(monkeypatch, pinned_source=True, authorized=False)
     calls = []
@@ -199,6 +228,7 @@ def test_managed_install_uses_only_manifest_pinned_model_source(tmp_path, monkey
         artifact_store=store,
         artifact_paths={},
         artifact_urls={},
+        downloads_authorized=True,
         model_root=str(tmp_path / "models"),
         runtime_root=str(tmp_path / "runtime"),
         prior_active_revision=None,
@@ -314,6 +344,9 @@ def test_managed_install_extracts_verified_runtime_closure_from_cached_release_a
     model_path = tmp_path / "model.gguf"
     model_path.write_bytes(model_bytes)
     captured = {}
+    def forbidden_download(*_args, **_kwargs):
+        pytest.fail("cached archive must not call the download path")
+    monkeypatch.setattr(store, "ensure_artifact", forbidden_download)
     monkeypatch.setattr(
         install, "install_managed_stock_pack",
         lambda _raw, **kwargs: captured.update(kwargs) or "installed",
@@ -461,6 +494,7 @@ def test_posix_staging_space_includes_private_executable_before_fetch(tmp_path, 
             raw, expected_sha256=hashlib.sha256(raw).hexdigest(), profile_id="test-profile",
             actual_capability=capability, artifact_store=store,
             artifact_paths={} if archive_required else {"runtime:llama-server": "unused"},
+            downloads_authorized=True,
             model_root=str(tmp_path / "models"), runtime_root=str(tmp_path / "runtime"),
             prior_active_revision=None, owner_idle=lambda: True, smoke=lambda *_: {},
             register=lambda *_: {}, unregister=lambda *_: True, activate=lambda *_: "active",

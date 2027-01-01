@@ -20,6 +20,7 @@ def import_runtime_members_from_archives(
     store: ManagedArtifactStore,
     members: Sequence[PackMember],
     sources: Sequence[Mapping[str, Any]],
+    *, downloads_authorized: bool = False,
 ) -> dict[str, str]:
     """Fetch pinned source archives lazily and import only exact runtime members.
 
@@ -47,9 +48,14 @@ def import_runtime_members_from_archives(
         size = source.get("size_bytes")
         url = source.get("source_url")
         try:
-            archive = store.ensure_artifact(
-                filename, expected_sha256=digest, size_bytes=size, source_url=url,
-            )
+            if downloads_authorized is True:
+                archive = store.ensure_artifact(
+                    filename, expected_sha256=digest, size_bytes=size, source_url=url,
+                )
+            else:
+                archive = store.find_verified_artifact(filename, expected_sha256=digest, size_bytes=size)
+                if archive is None:
+                    raise ManagedRuntimeArchiveError("managed_runtime_archive_download_authorization_required")
         except Exception as exc:
             raise ManagedRuntimeArchiveError(
                 f"managed_runtime_archive_prepare_failed:{type(exc).__name__}"

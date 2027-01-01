@@ -340,7 +340,7 @@ def install_qualified_stock_recipe(
     owner_idle: Any, register: Any, unregister: Any, activate: Any, restore_active: Any,
     artifact_paths: Mapping[str, str] | None = None, artifact_urls: Mapping[str, str] | None = None,
     smoke: Any = None, register_qualified: Any = None, gpu_admission: Any = None, cpu_admission: Any = None,
-    selection_policy: Mapping[str, Any] | None = None,
+    selection_policy: Mapping[str, Any] | None = None, downloads_authorized: bool = False,
 ) -> Any:
     """Revalidate the selected version and delegate the transaction to the managed installer."""
     if install_authorized is not True or activation_authorized is not True:
@@ -429,6 +429,7 @@ def install_qualified_stock_recipe(
         qualification_state_dir=state_dir, qualified_version=plan["qualified_version"],
         trusted_public_keys=trusted_public_keys, qualification_hardware={
             **hardware, "available_resources": dict(hardware_ceiling)}, activation_authorized=True,
+        downloads_authorized=downloads_authorized,
     )
     try:
         _record_install_receipt(state_dir, receipt)
