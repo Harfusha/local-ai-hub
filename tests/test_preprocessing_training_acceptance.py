@@ -15,7 +15,7 @@ from tools.model_training.pipeline_export import (
 )
 
 
-def test_grounded_capture_review_and_preprocessing_export(tmp_path, monkeypatch):
+def test_grounded_capture_review_and_preprocessing_export(tmp_path, monkeypatch, capsys):
     pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
     record = pipeline.record
 
@@ -69,6 +69,26 @@ def test_grounded_capture_review_and_preprocessing_export(tmp_path, monkeypatch)
     assert all(row["source_text"] in sources for rows in splits.values() for row in rows)
     written = write_preprocessing_sft_dataset(manifest, tmp_path / "export")
     assert set(written) == {"train", "dev", "test"}
+    import json
+    from tools.model_training.portable_preprocessing import main, train_synthetic_preprocessing
+
+    trained = train_synthetic_preprocessing(manifest)
+    assert trained == train_synthetic_preprocessing(manifest)
+    assert trained["deployable"] is False and trained["qualification"] == "not_assessed"
+    assert trained["metrics"]["test"]["count"] == 1
+    assert len(trained["artifact_sha256"]) == 64
+    manifest_file = tmp_path / "synthetic-manifest.json"
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    digest = hashlib.sha256(manifest_file.read_bytes()).hexdigest()
+    output = tmp_path / "smoke.json"
+    assert main(["--manifest", str(manifest_file), "--manifest-file-sha256", digest,
+                 "--output", str(output)]) == 0
+    assert json.loads(capsys.readouterr().out)["artifact_sha256"] == trained["artifact_sha256"]
+    assert json.loads(output.read_text(encoding="utf-8")) == trained
+    real = deepcopy(manifest)
+    real["examples"][0]["sample"]["provenance"].pop("synthetic", None)
+    with pytest.raises(ValueError):
+        train_synthetic_preprocessing(real)
     corrupted = deepcopy(manifest)
     corrupted["examples"][0]["sample"]["input"]["source"] += "changed"
     with pytest.raises(ValueError):
