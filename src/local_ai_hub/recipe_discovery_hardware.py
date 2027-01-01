@@ -167,11 +167,12 @@ def detect_recipe_discovery_hardware(
     disk_path: str | Path | None = None,
     disk_sampler: Callable[[Path], Any] | None = None,
     disk_media_detector: Callable[[Path], Any] | None = None,
+    probe_openvino: bool = False,
 ) -> dict[str, Any]:
     """Return planner capabilities/resources, inventory, provenance, unknowns.
 
-    Only existing Hub providers are called. Inject providers for deterministic
-    tests. No runtime probing, activation, or benchmark execution occurs here.
+    Only existing Hub providers are called. OpenVINO enumeration is opt-in.
+    No model activation or benchmark execution occurs here.
     """
     if hardware_detector is None:
         from .hardware import detect_hardware
@@ -194,8 +195,10 @@ def detect_recipe_discovery_hardware(
         "device.supported_operations: not established by hardware inventory",
         "device.supported_precisions: not established by hardware inventory",
     ]
+    if type(probe_openvino) is not bool:
+        raise ValueError("probe_openvino must be boolean")
     try:
-        detected = hardware_detector("auto", include_openvino=False)
+        detected = hardware_detector("auto", include_openvino=probe_openvino)
     except Exception as exc:
         detected, detection_error = None, type(exc).__name__
     else:
@@ -275,9 +278,29 @@ def detect_recipe_discovery_hardware(
         "cpu": isinstance(inventory.get("cpu"), Mapping),
         # Explicit provider reports only; not proof runtime is installed or usable.
         "reported_accelerator_backends": backends,
-        **{backend: True for backend in backends},
+        **{backend: True for backend in backends if backend != "openvino"},
+        # Physical Intel NPU inventory is only a backend hint. Runtime
+        # enumeration must explicitly confirm an OpenVINO device.
+        **({"openvino": None} if "openvino" in backends else {}),
         **{flag: True for flag in isa_flags},
     }
+    ov_kinds = set()
+    for key in ("openvino_devices", "npus", "gpus"):
+        devices = inventory.get(key)
+        for device in devices if isinstance(devices, list) else ():
+            if (not isinstance(device, Mapping) or device.get("backend") != "openvino"
+                    or device.get("runtime_available") is not True):
+                continue
+            kind = device.get("kind")
+            if kind not in ("gpu", "npu"):
+                name = device.get("device")
+                kind = name.split(".", 1)[0].lower() if isinstance(name, str) else None
+            if kind in ("gpu", "npu"):
+                ov_kinds.add(kind)
+    if ov_kinds:
+        capabilities["openvino"] = True
+        for kind in sorted(ov_kinds):
+            capabilities[f"openvino_{kind}"] = True
     gpu_rows = inventory.get("gpus")
     if isinstance(gpu_rows, list) and all(isinstance(row, Mapping) for row in gpu_rows):
         integrated_flags = [row.get("integrated") for row in gpu_rows if type(row.get("integrated")) is bool]
@@ -401,6 +424,11 @@ def detect_recipe_discovery_hardware(
                 "sample_age_seconds": None,
                 "sampled_during_request": disk_free_mib is not None,
                 "error": disk_error,
+            },
+            "openvino": {
+                "probe_requested": probe_openvino,
+                "enumerated_device_kinds": sorted(ov_kinds),
+                "device_placement_verified": False,
             },
             "cpu_isa": {
                 "source": "windows.IsProcessorFeaturePresent or linux./proc/cpuinfo",

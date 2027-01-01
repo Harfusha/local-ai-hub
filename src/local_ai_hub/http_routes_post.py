@@ -159,11 +159,14 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
             trust_config = effective_config.get("recipe_discovery", {})
             keys = trust_config.get("trusted_public_keys", []) if isinstance(trust_config, dict) else []
             trusted_keys = tuple(key for key in keys if isinstance(key, str)) if isinstance(keys, list) else ()
+    probe_openvino = payload.get("probe_openvino", False)
+    if type(probe_openvino) is not bool or (probe_openvino and payload.get("hardware") is not None):
+        raise ValueError("probe_openvino requires a boolean and locally detected hardware")
     hardware = payload.get("hardware")
     detected_hardware = None
     if hardware is None:
         from .physical_memory import detect_local_recipe_hardware
-        detected_hardware = detect_local_recipe_hardware()
+        detected_hardware = detect_local_recipe_hardware(probe_openvino=True) if probe_openvino else detect_local_recipe_hardware()
         hardware = detected_hardware
     if not isinstance(hardware, dict):
         raise ValueError("hardware must be an object when supplied")

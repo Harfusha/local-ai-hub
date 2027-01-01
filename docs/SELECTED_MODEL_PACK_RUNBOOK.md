@@ -135,8 +135,8 @@ signature. Pack/source verification is only one part of runtime qualification.
 ### Machine-readable recipe discovery
 
 The existing read-only `/api/recipe-discovery` operation accepts
-`candidate_catalog: "selected_stock_models"` with role `embedding` or
-`preprocessing`. It builds candidates only from the selected Nomic, Qwen3.5
+`candidate_catalog: "selected_stock_models"` with role `embedding`,
+`preprocessing`, or `vision`. It builds candidates only from the selected Nomic, Qwen3.5
 4B+DFlash2, and Gemma E2B recipes, then uses the existing bounded planner for
 compatibility gaps, nearest candidates, baseline-first paired experiment IDs,
 quality/speed/energy ranking, and Pareto evidence. Candidates remain
@@ -152,10 +152,20 @@ Example request shape:
   "role": "preprocessing",
   "hardware": {
     "capabilities": {"cuda": true},
-    "available_resources": {"ram_gib": 16, "vram_gib": 12}
+    "available_resources": {"ram_mib": 16384, "vram_mib": 12288}
   }
 }
 ```
+
+Omit `hardware` to detect the local machine. Set `probe_openvino: true`
+to request OpenVINO device enumeration. This option cannot be combined with
+a supplied hardware snapshot. The same request works with the CLI
+(`python tools/recipe_discovery.py --input -`) and MCP
+`local_ai_recipe_candidates` action `plan`. Enumeration does not prove
+model placement, supported operations, or native qualification. Without
+enumeration a physical NPU is only an OpenVINO backend hint. Storage media
+evidence describes the requested path or working directory and may be
+unknown when the OS cannot report it.
 
 ### Nomic
 
