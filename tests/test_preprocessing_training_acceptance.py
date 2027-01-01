@@ -1,6 +1,9 @@
 """Synthetic-only source capture through grounded preprocessing export."""
+from contextlib import closing
 from copy import deepcopy
 import hashlib
+import os
+import sqlite3
 
 import pytest
 
@@ -27,6 +30,13 @@ def test_grounded_capture_review_and_preprocessing_export(tmp_path, monkeypatch,
     monkeypatch.setattr(pipeline, "record", synthetic_record)
     owner = object.__new__(PreprocessCardStoreMixin)
     owner.model_pipeline = pipeline
+    registry_path = tmp_path / "registry.sqlite3"
+    with closing(sqlite3.connect(registry_path)) as con, con:
+        con.execute(
+            "CREATE TABLE projects (root TEXT PRIMARY KEY, registered_at REAL NOT NULL, "
+            "paused INTEGER NOT NULL DEFAULT 0, last_error TEXT)"
+        )
+    owner._read_connection = lambda *, deadline: sqlite3.connect(registry_path)
     sources = (
         "def reserve_slot(capacity):\n    return capacity > 0\n",
         "class Invoice:\n    def total(self): return sum(self.lines)\n",
@@ -38,6 +48,11 @@ def test_grounded_capture_review_and_preprocessing_export(tmp_path, monkeypatch,
         path = root / "src" / "module.py"
         path.parent.mkdir(parents=True)
         path.write_text(source, encoding="utf-8")
+        with closing(sqlite3.connect(registry_path)) as con, con:
+            con.execute(
+                "INSERT INTO projects(root, registered_at, paused, last_error) VALUES(?, 1, 0, NULL)",
+                (os.path.normcase(str(root.resolve())),),
+            )
         owner.config = {"training_capture": {"enabled": True, "mode": "personal", "personal_roots": [str(root)]}}
         captured = owner._capture_preprocessing_training_example(
             str(root), {"path": "src/module.py"}, "f" * 64, {"summary": "Synthetic draft"},

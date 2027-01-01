@@ -1,6 +1,8 @@
 import ast
+from contextlib import closing
 import hashlib
 import inspect
+import os
 import sqlite3
 import textwrap
 
@@ -23,7 +25,41 @@ def _capture_owner(root, pipeline):
         }
     }
     owner.model_pipeline = pipeline
+    owner.registry_path = root.parent / "project-registry.sqlite"
+    with closing(sqlite3.connect(owner.registry_path)) as con, con:
+        con.execute(
+            "CREATE TABLE projects (root TEXT PRIMARY KEY, registered_at REAL NOT NULL, "
+            "paused INTEGER NOT NULL DEFAULT 0, last_error TEXT)"
+        )
+        con.execute(
+            "INSERT INTO projects(root, registered_at, paused, last_error) VALUES(?, 1, 0, NULL)",
+            (os.path.normcase(str(root.resolve())),),
+        )
+    owner._read_connection = lambda *, deadline: sqlite3.connect(owner.registry_path)
     return owner
+
+
+def test_capture_rejects_unregistered_or_inactive_registered_root(tmp_path):
+    root = tmp_path / "synthetic-project"
+    source_path = root / "src" / "module.py"
+    source_path.parent.mkdir(parents=True)
+    source_path.write_text("def example(): return True\n", encoding="utf-8")
+    pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    owner = _capture_owner(root, pipeline)
+    owner.config["training_capture"]["personal_roots"] = [str(root)]
+
+    with closing(sqlite3.connect(owner.registry_path)) as con, con:
+        con.execute("UPDATE projects SET paused=1 WHERE root=?", (os.path.normcase(str(root.resolve())),))
+    args = (
+        str(root), {"path": "src/module.py"}, "f" * 64, {"summary": "Synthetic"},
+        "fixture@r1", hashlib.sha256(source_path.read_bytes()).hexdigest(),
+    )
+    assert owner._capture_preprocessing_training_example(*args) is None
+
+    with closing(sqlite3.connect(owner.registry_path)) as con, con:
+        con.execute("DELETE FROM projects WHERE root=?", (os.path.normcase(str(root.resolve())),))
+    assert owner._capture_preprocessing_training_example(*args) is None
+    assert pipeline.list_records(retrieval_authorized=True) == []
 
 
 def test_authorized_current_file_card_enters_raw_pipeline_and_teacher_queue(tmp_path):
@@ -172,6 +208,16 @@ def test_preprocessor_constructor_wires_model_pipeline_to_training_capture(tmp_p
         model_pipeline=pipeline,
     )
     try:
+        con = preprocessor._connect()
+        try:
+            con.execute(
+                "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at) "
+                "VALUES(?,?,'queued','inventory',1,1)",
+                (os.path.normcase(preprocessor._root(str(root))), str(root)),
+            )
+            con.commit()
+        finally:
+            con.close()
         captured = preprocessor._capture_preprocessing_training_example(
             str(root),
             {"path": "src/module.py"},

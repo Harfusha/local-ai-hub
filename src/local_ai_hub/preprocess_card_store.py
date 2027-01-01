@@ -787,6 +787,21 @@ class PreprocessCardStoreMixin(PreprocessState):
             return None
         if not scope or scope not in allowed_roots:
             return None
+        from contextlib import closing
+        from . import preprocess as services_module
+        try:
+            with closing(self._read_connection(
+                deadline=services_module.time.monotonic() + 0.25,
+            )) as con:
+                registered = con.execute(
+                    "SELECT 1 FROM projects WHERE root=? AND paused=0 "
+                    "AND COALESCE(last_error,'')!='project_cleanup_pending' LIMIT 1",
+                    (scope,),
+                ).fetchone()
+        except Exception:
+            return None
+        if registered is None:
+            return None
         if (not isinstance(source_hash, str) or len(source_hash) != 64
                 or any(ch not in "0123456789abcdef" for ch in source_hash)
                 or not isinstance(model, str) or not model.strip()):
