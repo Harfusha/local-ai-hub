@@ -11,8 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import model_pipeline
+from local_ai_hub import model_pipeline, teacher_adjudication
 from local_ai_hub.model_pipeline import ModelPipelineStore
+from local_ai_hub.teacher_adjudication import adjudicate_review
+from local_ai_hub.teacher_review_queue import prepare_review, review_status, run_review
 from local_ai_hub.training_teacher_worker import TeacherQueueWorker
 from tools.model_training.evaluate_teacher_holdout import evaluate_teacher_training_admission
 from tools.model_training.shared_training_service import _require_teacher_quality
@@ -34,9 +36,11 @@ def write_json(path, value):
 
 @pytest.fixture
 def simulated_review(tmp_path, monkeypatch):
-    # Separate capture and approval times, with no sleeping or wall-clock races.
+    # One deterministic clock keeps forward-available split boundaries reproducible.
     ticks = itertools.count(1000)
-    monkeypatch.setattr(model_pipeline, "time", SimpleNamespace(time=lambda: next(ticks)))
+    clock = SimpleNamespace(time=lambda: next(ticks))
+    monkeypatch.setattr(model_pipeline, "time", clock)
+    monkeypatch.setattr(teacher_adjudication, "time", clock)
     database = tmp_path / "simulated.sqlite3"
     store = ModelPipelineStore(database)
 
@@ -48,19 +52,32 @@ def simulated_review(tmp_path, monkeypatch):
 
     worker = TeacherQueueWorker(store, "simulated-worker", generate, model_id="simulated-teacher",
                                 model_revision="fixture-r1", admit=lambda _: True)
-    for index in range(60):
-        # Source is deliberately simulated local provenance for this test only.
-        request = f"{'cs' if index % 2 else 'en'} {'negative' if index % 4 < 2 else 'positive'} {index}"
-        record = store.record({"task_types": ["decision"], "role": "fixture", "input": {"request": request},
-            "allowed_options": ["a", "b"], "contract_version": "v1", "group_id": f"fixture-{index}",
-            "provenance": {"source": "local-operator-fixture"}},
-            capture_authorized=True)
-        rid = record["record_id"]
-        queued = store.enqueue_teacher(rid, "decision", capture_authorized=True)
-        assert worker.run_one(queued["queue_id"])["status"] == "verified"
-        store.transition(rid, "approved", {"reviewer": "simulated-reviewer", "reason": "fixture only",
-                                          "label": "a"})
-    manifest = store.build_manifest(task_type="decision", split_policy="forward_available_v1")
+    for start, stop in ((0, 36), (36, 48), (48, 60)):
+        batch = []
+        for index in range(start, stop):
+            # Source is deliberately simulated local provenance for this test only.
+            request = f"{'cs' if index % 2 else 'en'} {'negative' if index % 4 < 2 else 'positive'} {index}"
+            record = store.record({"task_types": ["decision"], "role": "fixture", "input": {"request": request},
+                "allowed_options": ["a", "b"], "contract_version": "v1", "group_id": f"fixture-{index}",
+                "provenance": {"source": "local-operator-fixture"}},
+                capture_authorized=True)
+            queued = store.enqueue_teacher(record["record_id"], "decision", capture_authorized=True)
+            batch.append((request, queued))
+        for request, queued in batch:
+            assert worker.run_one(queued["queue_id"])["status"] == "verified"
+            review = prepare_review(store, queued["queue_id"], "simulated-reviewer", "fixture-r2")
+            secondary = {**generate("decision", {"input": {"request": request}}),
+                         "teacher": {"model": "simulated-reviewer", "revision": "fixture-r2"}}
+            assert run_review(store, review, lambda _task, _prompt: secondary)["status"] == "agreement"
+            revision = review_status(store, queued["queue_id"])[0]["revision"]
+            approved = adjudicate_review(
+                store, queued["queue_id"], "simulated-reviewer", "fixture-r2", review["primary_sha256"],
+                expected_revision=revision, decision="primary", reviewer="simulated-reviewer",
+                reason="synthetic fixture only", human_confirmed=True,
+            )
+            assert approved["stage"] == "approved"
+    manifest = store.build_manifest(task_type="decision", dev_fraction=0.2, test_fraction=0.2,
+                                    split_policy="forward_available_v1")
     gold = []
     for row in manifest["examples"]:
         if row["split"] != "test":
