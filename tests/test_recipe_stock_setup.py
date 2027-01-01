@@ -123,6 +123,50 @@ def test_cuda_setup_requires_explicit_vram_budget(tmp_path, monkeypatch):
     assert result["success"] and result["status"] == "settings_pending_activation"
 
 
+def test_setup_other_roles_require_explicit_one_shot_smoke_consent(tmp_path, monkeypatch):
+    import http.client
+    import json
+    from local_ai_hub import config as hub_config
+
+    state, root = tmp_path / "state", tmp_path / "models"
+    state.mkdir()
+    policy = {"prepare_on_setup": True, "setup_memory_limit_mib": 1024}
+    config = {"server": {"port": 11435}, "recipe_discovery": policy}
+    request = {"state": state, "models_root": root}
+    report = {"roles": {"embedding": {"status": "staged_pending_smoke", "backend": "cpu",
+                                      "profile_id": "nomic", "plan_sha256": "a" * 64}}}
+    calls = []
+
+    class Connection:
+        def __init__(self, *a, **kw):
+            pass
+        def request(self, method, path, body, headers):
+            payload = json.loads(body)
+            calls.append(payload)
+            assert not setup.claim_setup_preparation(state, {**config, "recipe_discovery": {
+                **policy, "setup_smoke_roles": ["vision"]}}, payload)
+            assert setup.claim_setup_preparation(state, config, payload)
+            assert not setup.claim_setup_preparation(state, config, payload)
+        def getresponse(self):
+            return self
+        def read(self, limit):
+            return b'{"success":true,"status":"native_smoke_passed"}'
+        def close(self):
+            pass
+
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(hub_config, "runtime_override_revision", lambda _: pytest.fail("no settings write"))
+    assert setup.prepare_fresh_stock_role(request, report, config, tmp_path / "config.toml",
+                                         role="embedding")["status"] == "not_selected"
+    policy["setup_smoke_roles"] = ["embedding"]
+    result = setup.prepare_fresh_stock_role(request, report, config, tmp_path / "config.toml", role="embedding")
+    assert result["status"] == "native_smoke_passed"
+    assert len(calls) == 1 and calls[0]["authorize_downloads"] is False
+    assert "authorize_settings_write" not in calls[0] and "expected_config_revision" not in calls[0]
+    assert setup.prepare_fresh_stock_role(request, report, config, tmp_path / "config.toml",
+                                         role="vision")["status"] == "not_selected"
+
+
 def test_existing_stock_artifact_paths_require_exact_digest(tmp_path, monkeypatch):
     import hashlib
     from types import SimpleNamespace

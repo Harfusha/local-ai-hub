@@ -7360,6 +7360,23 @@ def install_managed_runtime(
             except (OSError, ValueError, TypeError, KeyError, RuntimeError):
                 qualified_stock_report["preprocessing_preparation"] = {
                     "status": "outcome_unknown", "do_not_retry": True}
+            from local_ai_hub.recipe_stock_setup import prepare_fresh_stock_role
+            policy = cfg.get("recipe_discovery", {})
+            roles = policy.get("setup_smoke_roles", []) if isinstance(policy, dict) else []
+            preprocessing = qualified_stock_report["preprocessing_preparation"]
+            if isinstance(roles, list) and not preprocessing.get("do_not_retry"):
+                for role in ("embedding", "vision"):
+                    if role not in roles:
+                        continue
+                    try:
+                        result = prepare_fresh_stock_role(
+                            cfg["_setup_qualified_stock"], qualified_stock_report, cfg,
+                            install_dir / "config.toml", role=role)
+                    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                        result = {"status": "outcome_unknown", "do_not_retry": True}
+                    qualified_stock_report.setdefault("stock_preparation", {})[role] = result
+                    if result.get("do_not_retry"):
+                        break
         return True, detail
 
     def restore_runtime_before_rollback() -> tuple[bool, str]:

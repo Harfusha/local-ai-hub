@@ -88,7 +88,8 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
             return _hold("qualified_staging_mode_unavailable")
         if client == "setup":
             from .recipe_stock_setup import claim_setup_preparation
-            if (not preparing or payload["role"] != "preprocessing" or not configure
+            if (not preparing or (payload["role"] == "preprocessing" and not configure)
+                    or (payload["role"] != "preprocessing" and configure)
                     or payload["authorize_downloads"] is not False
                     or not claim_setup_preparation(state, app.config, payload)):
                 return _hold("qualified_setup_preparation_not_authorized", 403)

@@ -82,6 +82,31 @@ def test_setup_client_cannot_prepare_without_exact_intent(tmp_path, monkeypatch)
     assert not (tmp_path / "recipe-setup-intents").exists()
 
 
+def test_setup_embedding_smoke_requires_role_intent_and_cannot_write_settings(tmp_path, monkeypatch):
+    from local_ai_hub import http_server, operational_mode, state_paths, recipe_stock_setup
+
+    handler, payload = request(tmp_path)
+    handler.headers["X-LocalAI-Client"] = "setup"
+    payload.update(action="prepare_qualified_stock_recipe", role="embedding", authorize_smoke=True,
+                   memory_limit_mib=1024, runtime_root=str(tmp_path / "runtime"))
+    jobs = SimpleNamespace(try_begin_exclusive_resource_release=lambda: "c" * 32,
+                           register_resource_release_worker=lambda *a: True,
+                           end_resource_release=lambda token: None, inference_actions_active=lambda: False,
+                           stats=lambda: {"counts": {}, "counts_truncated": False})
+    scheduler = SimpleNamespace(status=lambda: {"inflight": 1})
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={}, async_jobs=jobs, scheduler=scheduler))
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(operational_mode, "load_operational_mode", lambda _: SimpleNamespace(mode="active", degraded=False))
+    claims = []
+    monkeypatch.setattr(recipe_stock_setup, "claim_setup_preparation",
+                        lambda state, config, body: claims.append(body["role"]) or True)
+    assert handle_qualified_stock_staging(handler, payload)["error_code"] == "qualified_staging_resource_busy"
+    assert claims == ["embedding"]
+    result = handle_qualified_stock_staging(handler, {**payload, "authorize_settings_write": True,
+                                                     "expected_config_revision": "a" * 64})
+    assert result["status_code"] == 400 and claims == ["embedding"]
+
+
 def test_staging_rejects_nonlocal_and_unjournaled_requests(tmp_path):
     handler, payload = request(tmp_path)
     handler.headers["Origin"] = "https://example.org"

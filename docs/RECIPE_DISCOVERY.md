@@ -295,7 +295,12 @@ this step. CUDA additionally requires an explicit integer
 `recipe_discovery.setup_vram_budget_mib` (512–131072) and a fresh matching
 device admission. An uncertain result must
 not be retried automatically. Runtime adoption remains subject to the worker's
-normal batch-boundary checks. Other roles use the reviewed preparation flow.
+normal batch-boundary checks. To additionally authorize setup smoke for
+embedding or vision, list the desired roles in
+`recipe_discovery.setup_smoke_roles`, for example `["embedding", "vision"]`.
+The same memory and CUDA budgets apply. These roles receive a signed smoke
+receipt only. Setup does not write their runtime settings or activate them.
+An uncertain result stops further setup smoke requests.
 
 ## Stage a qualified stock pack
 

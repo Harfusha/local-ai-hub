@@ -65,6 +65,15 @@ def claim_setup_preparation(state: Path, config: dict, payload: dict) -> bool:
     policy = config.get("recipe_discovery", {})
     if not isinstance(policy, dict) or policy.get("prepare_on_setup") is not True:
         return False
+    role = payload.get("role")
+    roles = policy.get("setup_smoke_roles", [])
+    if role == "preprocessing":
+        if payload.get("authorize_settings_write") is not True:
+            return False
+    elif (role not in ("embedding", "vision") or not isinstance(roles, list)
+          or role not in roles or payload.get("authorize_settings_write") not in (None, False)
+          or "expected_config_revision" in payload):
+        return False
     limit = policy.get("setup_memory_limit_mib")
     if type(limit) is not int or not 512 <= limit <= 32768 or payload.get("memory_limit_mib") != limit:
         return False
@@ -92,6 +101,11 @@ def claim_setup_preparation(state: Path, config: dict, payload: dict) -> bool:
 
 
 def prepare_fresh_preprocessing(request: dict, report: dict, config: dict, config_path: Path) -> dict:
+    """Submit the explicitly enabled preprocessing setup preparation."""
+    return prepare_fresh_stock_role(request, report, config, config_path, role="preprocessing")
+
+
+def prepare_fresh_stock_role(request: dict, report: dict, config: dict, config_path: Path, *, role: str) -> dict:
     """Submit one explicitly enabled setup preparation to the running Hub."""
     import http.client
     import uuid
@@ -101,12 +115,17 @@ def prepare_fresh_preprocessing(request: dict, report: dict, config: dict, confi
     from .process_utils import atomic_write_file
 
     policy = config.get("recipe_discovery", {})
-    staged = report.get("roles", {}).get("preprocessing", {})
+    staged = report.get("roles", {}).get(role, {})
     from .recipe_cuda_preprocessing_owner import _PROFILES as cuda_preprocessing_profiles
 
-    cpu = staged.get("backend") == "cpu" and staged.get("profile_id") == "gemma-cpu-short-4k"
-    cuda = staged.get("backend") == "cuda" and staged.get("profile_id") in cuda_preprocessing_profiles
-    if (not isinstance(policy, dict) or policy.get("prepare_on_setup") is not True
+    roles = policy.get("setup_smoke_roles", []) if isinstance(policy, dict) else []
+    enabled = role == "preprocessing" or (role in ("embedding", "vision")
+              and isinstance(roles, list) and role in roles)
+    cpu = staged.get("backend") == "cpu" and (role != "preprocessing"
+          or staged.get("profile_id") == "gemma-cpu-short-4k")
+    cuda = staged.get("backend") == "cuda" and (role != "preprocessing"
+           or staged.get("profile_id") in cuda_preprocessing_profiles)
+    if (not isinstance(policy, dict) or policy.get("prepare_on_setup") is not True or not enabled
             or staged.get("status") != "staged_pending_smoke" or not (cpu or cuda)):
         return {"status": "not_selected"}
     vram = policy.get("setup_vram_budget_mib") if cuda else None
@@ -120,11 +139,12 @@ def prepare_fresh_preprocessing(request: dict, report: dict, config: dict, confi
     run_id = uuid.uuid4().hex
     payload = {"action": "prepare_qualified_stock_recipe", "confirm": True, "run_id": run_id,
                "valid_until": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
-               "role": "preprocessing", "expected_plan_sha256": staged["plan_sha256"],
+               "role": role, "expected_plan_sha256": staged["plan_sha256"],
                "artifact_store_root": str(root / ".hub-cas"), "model_root": str(root),
                "runtime_root": str(state / "runtime"), "authorize_downloads": False,
-               "authorize_smoke": True, "memory_limit_mib": limit, "authorize_settings_write": True,
-               "expected_config_revision": runtime_override_revision(config_path)}
+               "authorize_smoke": True, "memory_limit_mib": limit}
+    if role == "preprocessing":
+        payload.update(authorize_settings_write=True, expected_config_revision=runtime_override_revision(config_path))
     if cuda:
         payload["vram_budget_mib"] = vram
     if "selection_policy" in staged:
