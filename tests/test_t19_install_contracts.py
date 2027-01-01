@@ -128,6 +128,21 @@ def _assert_portable_keys_are_supported(config: dict, defaults: dict, prefix: st
             _assert_portable_keys_are_supported(value, defaults[key], path)
 
 
+EXPECTED_PACKAGE_DATA = [
+    "defaults.toml",
+    "automation_browser.js",
+    "grammars/*.gbnf",
+    "data/*.json",
+    "data/qualified_recipes/*.json",
+]
+
+
+def test_package_data_includes_qualified_recipe_manifests():
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert project["tool"]["setuptools"]["package-data"]["local_ai_hub"] == EXPECTED_PACKAGE_DATA
+    assert "recursive-include src/local_ai_hub/data *.json" in (ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+
+
 def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(tmp_path):
     install_dir = tmp_path / "install-fixture"
     assert setup.copy_install_tree(install_dir, ROOT / "config.toml.example")
@@ -149,12 +164,7 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
     manifest = (ROOT / "MANIFEST.in").read_text(encoding="utf-8")
     assert "include config.toml.example" in manifest
     assert "include defaults.toml" in manifest
-    assert project["tool"]["setuptools"]["package-data"]["local_ai_hub"] == [
-        "defaults.toml",
-        "automation_browser.js",
-        "grammars/*.gbnf",
-        "data/*.json",
-    ]
+    assert project["tool"]["setuptools"]["package-data"]["local_ai_hub"] == EXPECTED_PACKAGE_DATA
     assert not (install_dir / "src" / "local_ai_hub" / "ui_static").exists()
     assert (install_dir / "desktop" / "Cargo.toml").is_file()
     assert (install_dir / "desktop" / "Cargo.lock").is_file()
