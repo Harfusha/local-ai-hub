@@ -73,6 +73,48 @@ class Worker:
     assert all("SYNTHETIC_DEFAULT" not in chunk.signature for chunk in chunks)
 
 
+def test_python_decorator_is_part_of_symbol_hash():
+    old_source = "@lru_cache(maxsize=32)\ndef cached():\n    return 1\n"
+    new_source = old_source.replace("maxsize=32", "maxsize=64")
+
+    old_chunk = extract_ast_symbol_chunks("cache.py", old_source)[0]
+    new_chunk = extract_ast_symbol_chunks("cache.py", new_source)[0]
+
+    assert old_chunk.start_line == 1
+    assert old_chunk.body_sha256 != new_chunk.body_sha256
+    diff = diff_ast_symbols([old_chunk], [new_chunk])
+    assert len(diff.modified) == 1
+    assert diff.modified[0][0].name == "cached"
+    assert diff.modified[0][1].name == "cached"
+
+
+def test_duplicate_property_accessor_change_is_not_lost():
+    old_source = '''class Item:
+    @property
+    def value(self):
+        return self._value
+
+    @value.setter
+    def value(self, new_value):
+        self._value = new_value
+'''
+    new_source = old_source.replace("return self._value", "return self._value + 1")
+
+    old_chunks = extract_ast_symbol_chunks("item.py", old_source)
+    new_chunks = extract_ast_symbol_chunks("item.py", new_source)
+    diff = diff_ast_symbols(old_chunks, new_chunks)
+
+    changed_accessors = [
+        pair for pair in diff.modified if pair[1].name == "Item.value"
+    ]
+    unchanged_accessors = [
+        chunk for chunk in diff.unchanged if chunk.name == "Item.value"
+    ]
+    assert len(changed_accessors) == 1
+    assert changed_accessors[0][0].body_sha256 != changed_accessors[0][1].body_sha256
+    assert len(unchanged_accessors) == 1
+
+
 def test_diff_ast_symbols_and_reuse():
     code_v1 = '''
 def func_a():

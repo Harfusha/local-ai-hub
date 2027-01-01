@@ -220,7 +220,7 @@ def _extract_python_symbols(source: str) -> list[AstSymbolChunk]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             fn_name = f"{parent_name}.{node.name}" if parent_name else node.name
             kind = "method" if parent_name else ("async_function" if isinstance(node, ast.AsyncFunctionDef) else "function")
-            start = getattr(node, "lineno", 1)
+            start = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
             end = getattr(node, "end_lineno", start)
             doc = ast.get_docstring(node) or ""
             
@@ -259,7 +259,7 @@ def _extract_python_symbols(source: str) -> list[AstSymbolChunk]:
 
         elif isinstance(node, ast.ClassDef):
             cls_name = f"{parent_name}.{node.name}" if parent_name else node.name
-            start = getattr(node, "lineno", 1)
+            start = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
             end = getattr(node, "end_lineno", start)
             doc = ast.get_docstring(node) or ""
             body_sha = _compute_chunk_sha(lines, start, end)
@@ -338,28 +338,65 @@ def diff_ast_symbols(
     old_chunks: Sequence[AstSymbolChunk],
     new_chunks: Sequence[AstSymbolChunk],
 ) -> SymbolDiffResult:
-    """Compare old vs new symbol chunks to determine cached reuse vs modified."""
-    old_by_name = {c.name: c for c in old_chunks}
-    new_by_name = {c.name: c for c in new_chunks}
+    """Compare symbol chunks without reusing ambiguous duplicate names."""
+    old_by_name: dict[str, list[AstSymbolChunk]] = {}
+    new_by_name: dict[str, list[AstSymbolChunk]] = {}
+    for chunk in old_chunks:
+        old_by_name.setdefault(chunk.name, []).append(chunk)
+    for chunk in new_chunks:
+        new_by_name.setdefault(chunk.name, []).append(chunk)
 
     unchanged: list[AstSymbolChunk] = []
     modified: list[tuple[AstSymbolChunk, AstSymbolChunk]] = []
     added: list[AstSymbolChunk] = []
     deleted: list[AstSymbolChunk] = []
 
-    for name, new_chunk in new_by_name.items():
-        if name in old_by_name:
-            old_chunk = old_by_name[name]
+    for name in dict.fromkeys((*old_by_name, *new_by_name)):
+        old_group = old_by_name.get(name, [])
+        new_group = new_by_name.get(name, [])
+        if not old_group:
+            added.extend(new_group)
+            continue
+        if not new_group:
+            deleted.extend(old_group)
+            continue
+        if len(old_group) == 1 and len(new_group) == 1:
+            old_chunk, new_chunk = old_group[0], new_group[0]
             if old_chunk.body_sha256 == new_chunk.body_sha256:
                 unchanged.append(new_chunk)
             else:
                 modified.append((old_chunk, new_chunk))
-        else:
-            added.append(new_chunk)
+            continue
 
-    for name, old_chunk in old_by_name.items():
-        if name not in new_by_name:
-            deleted.append(old_chunk)
+        old_hashes: dict[str, list[int]] = {}
+        new_hashes: dict[str, list[int]] = {}
+        for index, chunk in enumerate(old_group):
+            old_hashes.setdefault(chunk.body_sha256, []).append(index)
+        for index, chunk in enumerate(new_group):
+            new_hashes.setdefault(chunk.body_sha256, []).append(index)
+
+        matched_old: set[int] = set()
+        matched_new: set[int] = set()
+        for digest, old_indexes in old_hashes.items():
+            new_indexes = new_hashes.get(digest, [])
+            if len(old_indexes) == 1 and len(new_indexes) == 1:
+                old_index, new_index = old_indexes[0], new_indexes[0]
+                matched_old.add(old_index)
+                matched_new.add(new_index)
+                unchanged.append(new_group[new_index])
+
+        remaining_old = [
+            chunk for index, chunk in enumerate(old_group) if index not in matched_old
+        ]
+        remaining_new = [
+            chunk for index, chunk in enumerate(new_group) if index not in matched_new
+        ]
+        if len(remaining_old) == 1 and len(remaining_new) == 1:
+            modified.append((remaining_old[0], remaining_new[0]))
+        else:
+            # Ambiguous overload/accessor changes must be reprocessed, never reused.
+            deleted.extend(remaining_old)
+            added.extend(remaining_new)
 
     return SymbolDiffResult(
         unchanged=tuple(unchanged),
