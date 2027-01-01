@@ -99,6 +99,30 @@ def test_live_http_refreshes_when_repository_scope_changes(running_http_hub, tmp
     assert changed["status_counts"] == {"queued": 1}
 
 
+def test_live_http_reports_only_authorized_recorded_states_during_deferred_checks(
+        running_http_hub, tmp_path, monkeypatch):
+    base, app = running_http_hub
+    roots = [tmp_path / name for name in ("queued", "running", "other")]
+    for root in roots:
+        root.mkdir()
+    monkeypatch.setitem(app.config["security"], "allowed_roots", [str(root) for root in roots[:2]])
+    _serve_inventory(monkeypatch, [
+        {"root": str(root), "status": "unavailable", "filesystem_identity_state": "deferred",
+         "paused": False, "recorded_status": state}
+        for root, state in zip(roots, ["queued", "running", "error"], strict=True)
+    ])
+    with urlopen(base + "/api/live/status?light=1", timeout=20) as response:
+        result = json.load(response)["preprocessing"]
+    assert result["status_read_complete"] is True
+    assert result["status_counts"] == {"unavailable": 2}
+    queue = result["queue_summary"]
+    assert queue["registered_projects"] == 2
+    assert queue["recorded_status_counts"] == {"queued": 1, "running": 1}
+    assert queue["running_slots"] is None and queue["queued_projects"] is None
+    assert result["activity_snapshot"]["executing_projects"] is None
+    assert str(roots[-1]) not in repr(result)
+
+
 def test_light_http_distinguishes_complete_registration_from_partial_read(running_http_hub, tmp_path, monkeypatch):
     base, app = running_http_hub
     roots = [tmp_path / name for name in ("ready", "delayed")]

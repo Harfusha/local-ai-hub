@@ -224,14 +224,30 @@ def scope_live_preprocessing(status: Any, config: dict, *, deadline: float, auth
             pass
     status_complete = all(row.get("status_read_complete", True) is True for row in projects)
     safe["status_read_complete"] = status_complete
-    if not status_complete:
-        # Unknown rows cannot establish queue totals.
+    deferred = sum(row.get("filesystem_identity_state") == "deferred" for row in projects)
+    queue = safe["queue_summary"]
+    if not status_complete or deferred:
+        # A deferred row uses "unavailable" regardless of its stored phase.
+        # It cannot establish current queue totals, even on a complete read.
         for key in ("queued_projects", "running_slots", "waiting_projects", "waiting_indicator_projects",
-                    "paused_projects", "error_projects", "retry_cooldown_projects", "recheck_scheduled_projects"):
-            safe["queue_summary"][key] = None
+                    "error_projects"):
+            queue[key] = None
+    if not status_complete:
+        for key in ("paused_projects", "retry_cooldown_projects", "recheck_scheduled_projects"):
+            queue[key] = None
+    elif deferred and deferred == len(projects):
+        recorded: dict[str, int] = {}
+        for row in projects:
+            state = row.get("recorded_status")
+            if state not in ("queued", "running", "waiting", "paused", "error", "complete"):
+                state = "unknown"
+            recorded[state] = recorded.get(state, 0) + 1
+        queue["recorded_status_counts"] = recorded
     activity = status.get("activity_snapshot", {})
-    observed = (isinstance(activity, dict) and activity.get("state") == "observed"
-                and all(isinstance(row.get("step_activity"), dict) for row in projects))
+    observed = (status_complete and isinstance(activity, dict) and activity.get("state") == "observed"
+                and all(isinstance(row.get("step_activity"), dict)
+                        and row["step_activity"].get("state") in ("executing", "reserved", "idle")
+                        for row in projects))
     safe["activity_snapshot"] = {
         "state": "observed" if observed else "unknown",
         "sampled_at": activity.get("sampled_at") if observed else None,

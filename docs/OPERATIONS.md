@@ -54,6 +54,13 @@ folder check. Current overall progress is unknown. Use
 `recorded_overall_progress_pct` for the last recorded pass. Request a
 project page to verify current folder access.
 
+If the live reader defers every folder check and reads every registration,
+`queue_summary.recorded_status_counts` groups the last saved states within
+the authorized scope. A saved `running` state does not establish current
+execution. Check `activity_snapshot` for executing and reserved steps.
+During deferred checks, current queue counts are null. A complete registry
+read still supplies pause and timer counts.
+
 ## Compare project registrations with retained RAG data
 
 Run `python -m tools.audit_preprocess_inventory --reconcile-pages` with one UTF-8
