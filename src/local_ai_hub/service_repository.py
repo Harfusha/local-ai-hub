@@ -2938,7 +2938,10 @@ class ServiceRepositoryMixin:
             else:
                 if offset != 0:
                     return self._stale_snapshot_response("current_delta_observation_unavailable")
-                from .change_snapshot_sessions import MAX_PAGE_PATHS
+                from .change_snapshot_sessions import (
+                    DATABASE_NAME, MAX_PAGE_PATHS, advance_session, create_session,
+                    mark_stale, read_finalized_observation,
+                )
 
                 inventory = self.deterministic.split_changes(root, [], **cancel_options)
                 if inventory.get("cancelled") is True:
@@ -2952,6 +2955,56 @@ class ServiceRepositoryMixin:
                     return result
                 if result.get("success") is not True or result.get("observed_change_set_id") != current_observed_change_set_id:
                     return self._stale_snapshot_response("current_delta_observation_unavailable")
+
+                metadata = result.get("git_snapshot_metadata") or {}
+                snapshot_fingerprint = result.get("snapshot_fingerprint")
+                worktree_id = metadata.get("git_dir")
+                canonical_root = str(Path(root).resolve())
+                if not isinstance(snapshot_fingerprint, str) or not snapshot_fingerprint or not isinstance(worktree_id, str) or not worktree_id:
+                    return self._stale_snapshot_response("current_delta_observation_unavailable")
+                database = configured_state_dir(getattr(self, "config", {})) / DATABASE_NAME
+                session_id = None
+                try:
+                    session_payload = {"result": {
+                        key: value for key, value in result.items()
+                        if key not in {"clusters", "unavailable_patch_scopes"}
+                    }}
+                    session, cursor = create_session(
+                        database, canonical_root=canonical_root, worktree_id=worktree_id,
+                        snapshot_fingerprint=snapshot_fingerprint, payload=session_payload,
+                        path_records=_snapshot_path_records(result, set(_snapshot_unobserved_paths(result))),
+                    )
+                    session_id = session["session_id"]
+                    advance_session(
+                        database, cursor=cursor, canonical_root=canonical_root, worktree_id=worktree_id,
+                        snapshot_fingerprint=snapshot_fingerprint, payload=session_payload, state="finalized",
+                    )
+                except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                    try:
+                        persisted = read_finalized_observation(
+                            database, observation_id=current_observed_change_set_id,
+                            canonical_root=canonical_root, offset=0, limit=MAX_PAGE_PATHS,
+                        )
+                    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                        return _snapshot_session_create_error(exc)
+                    if persisted is not None:
+                        result = persisted
+                    else:
+                        if session_id is not None:
+                            try:
+                                mark_stale(database, session_id=session_id, canonical_root=canonical_root)
+                            except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                                pass
+                        return _snapshot_session_create_error(exc)
+                if result is None:
+                    return self._stale_snapshot_response("current_delta_observation_unavailable")
+                result["continuation_state"] = "finalized"
+                result = self._complete_snapshot_delta_baseline(
+                    result, root, tasks=tasks, revision_before=revision_before, truncated=truncated,
+                    validate_current=True, cancel_event=cancel_event,
+                )
+                if result is None:
+                    return self._stale_snapshot_response("current_delta_snapshot_changed")
         elif continuation_token is not None:
             result = self._continue_change_snapshot(root, continuation_token, cancel_event=cancel_event)
         elif base is not None:

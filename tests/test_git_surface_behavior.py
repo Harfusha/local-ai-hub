@@ -111,6 +111,72 @@ def test_http_split_changes(git_surface):
     _changes(result)
 
 
+def test_http_delta_pagination_returns_stable_complete_pages(git_surface):
+    from pathlib import Path
+
+    base = _http(git_surface, "POST", "/api/repo/split_changes", mode="summary")
+    assert base["baseline_stored"] is True
+    previous_revision = base["observed_change_set_id"]
+
+    _, _, root = git_surface
+    for name in ("alpha", "bravo", "charlie"):
+        (Path(root) / f"{name}.py").write_text(f"VALUE = {name!r}\n", encoding="utf-8")
+
+    current = _http(git_surface, "POST", "/api/repo/split_changes", mode="summary")
+    current_revision = current["observed_change_set_id"]
+    expected_keys = {
+        group["group_key"] for group in current["clusters"]
+    } - {
+        group["group_key"] for group in base["clusters"]
+    }
+    assert len(expected_keys) > 1, current
+
+    def page(offset, continuation_revision=None):
+        return _http(
+            git_surface,
+            "POST",
+            "/api/repo/split_changes",
+            mode="delta",
+            expected_revision=previous_revision,
+            current_observed_change_set_id=current_revision,
+            limit=1,
+            offset=offset,
+            continuation_revision=continuation_revision,
+        )
+
+    first = page(0)
+    assert first["projection_mode"] == "delta"
+    assert first["has_more"] is True
+    assert first["next_offset"] == 1
+    assert isinstance(first["continuation_revision"], str)
+    first_keys = [group["group_key"] for group in first["clusters"]]
+    assert len(first_keys) == 1
+
+    replay = page(0)
+    assert replay["clusters"] == first["clusters"]
+    assert replay["continuation_revision"] == first["continuation_revision"]
+
+    (Path(root) / "later.py").write_text("VALUE = 'later'\n", encoding="utf-8")
+
+    all_keys = list(first_keys)
+    all_groups = list(first["clusters"])
+    cursor = first["next_offset"]
+    continuation_revision = first["continuation_revision"]
+    last = first
+    while last["has_more"]:
+        last = page(cursor, continuation_revision)
+        all_keys.extend(group["group_key"] for group in last["clusters"])
+        all_groups.extend(last["clusters"])
+        cursor = last["next_offset"]
+        continuation_revision = last["continuation_revision"]
+
+    assert len(all_keys) == len(set(all_keys))
+    assert set(all_keys) == expected_keys
+    assert "later.py" not in json.dumps(all_groups)
+    assert last["baseline_stored"] is True
+    assert last["continuation_revision"] is None
+
+
 @pytest.fixture
 def git_mcp(git_surface, monkeypatch):
     base, _, root = git_surface
