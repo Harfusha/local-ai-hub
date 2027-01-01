@@ -130,6 +130,22 @@ def test_unmatched_cli_and_api_explain_inferred_backend_requirement(tmp_path, cu
         assert option["evidence"] == "candidate_declared_unverified"
         assert option["requires_approval"] is True and option["runnable"] is False
         assert row["confidence"] == "unknown" and row["runnable"] is False
+        assert guidance["status"] == "no_qualified_match"
+        assert guidance["hardware_snapshot"]["static_capabilities"]["cpu_isa_flags"] == ["avx2"]
+        assert guidance["hardware_snapshot"]["static_inventory"]["accelerators"]["gpus"][0]["kind"] == "igpu"
+        assert guidance["hardware_snapshot"]["static_inventory"]["accelerators"]["npus"][0]["backend"] == "openvino"
+        assert guidance["capability_status"]["cuda"] == status
+        assert guidance["capability_status"]["npu"] == "unknown"
+        assert guidance["available_resources"] == {"ram_mib": 16384, "vram_mib": 2048}
+        assert guidance["native_qualification_proven"] is False
+        assert guidance["execution_authorized"] is False
+        assert {step["action"] for step in guidance["next_steps"]} >= {
+            "verify_capability_and_runtime_evidence",
+            "measure_available_resources",
+            "rebuild_recipe_discovery_plan",
+            "measure_repeated_baseline",
+            "benchmark_supported_optimization_options",
+        }
         assert guidance["available_resources"] == payload["hardware"]["available_resources"]
         assert guidance["hardware_snapshot"]["static_inventory"] == payload["hardware"]["static_inventory"]
         assert result["hardware_evidence"]["snapshot"] == payload["hardware"]
