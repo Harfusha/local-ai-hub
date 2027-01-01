@@ -61,6 +61,12 @@ activate a model. The current stock-only Hub runtime does not admit arbitrary
 trained GGUFs. A separately qualified owned runtime adapter is still needed
 for a real measurement.
 
+## Cross-hardware screening
+
+Run `python -m tools.model_training.nomic_cross_hardware --corpus corpus.json --cpu-report cpu.json --cuda-report cuda.json --tolerances limits.json` on local owner-supplied query vectors. The corpus is an ordered list of `case_id` and unprefixed `text` objects. Each report uses `nomic-query-vectors.v1`, the canonical corpus SHA-256, an identity with artifact, runtime and hardware SHA-256, device (`cpu` or `cuda:0`) and dimension 256, an evidence class, and cases containing `case_id` and `vector`. Limits specify `cosine_distance`, `max_absolute` and `l2_distance`.
+
+The comparator checks exact artifact and corpus identity, case coverage and finite nonzero vectors. It reports per-case drift and report fingerprints. Device placement remains owner-reported. This screening does not establish retrieval quality, runtime admission or activation eligibility.
+
 ## Quality screening
 
 Save the measurement as strict JSON. Run the review with an operator-written
