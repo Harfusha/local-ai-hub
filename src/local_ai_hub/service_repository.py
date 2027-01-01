@@ -564,7 +564,9 @@ class ServiceRepositoryMixin:
                     "activation_allowed": False, "full_coverage_verified": False,
                     "terminal": True, "retryable": False, **retained_candidate_reference(result)}
 
-        if (type(workspace) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,255}", workspace)
+        from .nomic_retrieval_config import valid_nomic_shadow_workspace
+
+        if (not valid_nomic_shadow_workspace(workspace)
                 or type(device) is not str or device not in {"cpu", "cuda:0"}
                 or type(run_id) is not str or re.fullmatch(r"[a-f0-9]{32}", run_id) is None
                 or type(valid_until) is not str or not 1 <= len(valid_until) <= 40

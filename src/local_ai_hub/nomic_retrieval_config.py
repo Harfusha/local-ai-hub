@@ -360,6 +360,17 @@ def nomic_cuda_measurement_owner_config(config: dict[str, Any], *, model_dir: st
     return nomic_cuda_owner_config(preview)
 
 
+def valid_nomic_shadow_workspace(value: Any) -> bool:
+    """Check the selector syntax. The service separately checks registry and root."""
+    if type(value) is not str or not 1 <= len(value) <= 256:
+        return False
+    if value.startswith("."):
+        # RAGStore preserves the basename of a hidden checkout before the
+        # canonical root digest. A bare hidden name or path is not a selector.
+        return re.fullmatch(r"\.[A-Za-z0-9][A-Za-z0-9._ -]*-[0-9a-f]{12}", value) is not None
+    return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]*", value) is not None
+
+
 def nomic_shadow_owner_config(config: dict[str, Any]) -> dict[str, Any] | None:
     """Resolve the opt-in staging target without changing the retained retrieval namespace."""
     if "nomic_shadow" not in config:

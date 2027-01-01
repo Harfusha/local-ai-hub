@@ -191,6 +191,12 @@ request must come from the loopback local operator, include no `Origin` or
 }
 ```
 
+Use the exact registered workspace ID. A hidden checkout such as
+`.local-ai-hub` retains its leading dot and the 12-character lowercase
+hexadecimal suffix derived from its root. The service verifies the ID
+against both the registration and the root. The selector identifies the
+requesting workspace. Coverage still requires the complete registered set.
+
 The service and the registered owner must share their configuration.
 For a retained BGE index, the operator can declare one private target in
 `[nomic_shadow]` before using this action. The table requires all of these

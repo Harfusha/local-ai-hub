@@ -1021,12 +1021,13 @@ class HTTPAdminMixin:
                 or any(headers.get(name) for name in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"))
                 or headers.get("X-LocalAI-Cancel-On-Disconnect") != "1"):
             return held("nomic_shadow_local_operator_required", 403)
+        from .nomic_retrieval_config import valid_nomic_shadow_workspace
+
         required = {"action", "confirm", "workspace", "device", "run_id", "valid_until"}
         if (type(payload) is not dict or set(payload) != required
                 or payload.get("action") != "prepare_nomic_shadow_index_candidate"
                 or payload.get("confirm") is not True
-                or type(payload.get("workspace")) is not str
-                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,255}", payload["workspace"]) is None
+                or not valid_nomic_shadow_workspace(payload.get("workspace"))
                 or type(payload.get("device")) is not str
                 or payload["device"] not in {"cpu", "cuda:0"}):
             return held("nomic_shadow_request_invalid", 400)
