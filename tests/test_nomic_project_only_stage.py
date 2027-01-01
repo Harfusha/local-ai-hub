@@ -48,8 +48,7 @@ class _LazyCandidate(_CandidateSQLiteFixture):
             con.commit()
 
 
-@pytest.fixture(params=["cpu", "cuda:0"])
-def project_only_stage(tmp_path, request):
+def _empty_standalone_store(tmp_path):
     config, store, root = _project_store(tmp_path)
     # Establish the canonical schema through its writer, then remove only
     # this synthetic source. Missing schema alone cannot prove an empty set.
@@ -64,6 +63,12 @@ def project_only_stage(tmp_path, request):
     assert inventory["status"] == "verified", inventory
     assert inventory["count"] == 0
     assert inventory["receipts"] == []
+    return config, store, root, inventory
+
+
+@pytest.fixture(params=["cpu", "cuda:0"])
+def project_only_stage(tmp_path, request):
+    config, store, root, inventory = _empty_standalone_store(tmp_path)
     legacy_before = hashlib.sha256(store.db_path.read_bytes()).hexdigest()
     result = produce_nomic_shadow_final_index_set(
         config, workspace_entries=[{"workspace": "project-only", "root": str(root),
@@ -74,6 +79,63 @@ def project_only_stage(tmp_path, request):
     assert result["owner_terminal_receipt"]["device"] == request.param
     assert result["identity"]["device"] == request.param
     return config, result, root, store, legacy_before
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_admin_to_closed_stage_preserves_real_owner_receipt(tmp_path, monkeypatch, device):
+    """Use the actual handler, service, callback, finalizer and verifier offline."""
+    from types import SimpleNamespace
+    import threading
+    import time
+    from local_ai_hub import embeddings, http_server, nomic_candidate_execution, nomic_shadow_producer
+    from local_ai_hub.nomic_managed_owner import NomicShadowTerminalReceipt
+    from tests.test_nomic_shadow_api import ShadowServiceTests, _Handler, payload
+
+    config, store, root, inventory = _empty_standalone_store(tmp_path)
+    retained_sha = hashlib.sha256(store.db_path.read_bytes()).hexdigest()
+    service = ShadowServiceTests()._service(
+        inventory, project_rows=[{"workspace": "project-only", "root": str(root)}])
+    service.config = config
+    service.embeddings.device = device
+    service.rag = store
+    monkeypatch.setattr(store, "workspace_id", lambda path: "project-only" if path == str(root) else None)
+    monkeypatch.setattr(embeddings, "EmbeddingModel", type(service.embeddings))
+
+    class OfflineOwner(Owner):
+        def candidate_shadow_terminal_receipt(self):
+            return NomicShadowTerminalReceipt(**self.terminal)
+
+    def run(_embedder, *, callback, cancel_event, wait_timeout_seconds, **kwargs):
+        return nomic_candidate_execution._run_candidate_shadow_callback(
+            callback, OfflineOwner(device), time.monotonic() + wait_timeout_seconds, cancel_event.is_set)
+
+    staged = []
+
+    def build(config, **kwargs):
+        result = produce_nomic_shadow_final_index_set(
+            config, **kwargs, store_factory=lambda config, **kw: _LazyCandidate(config, source=store))
+        staged.append(result)
+        return result
+
+    monkeypatch.setattr(nomic_candidate_execution, "run_nomic_shadow_index_candidate", run)
+    monkeypatch.setattr(nomic_shadow_producer, "produce_nomic_shadow_final_index_set", build)
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(services=service))
+    monkeypatch.setattr(http_server, "_invoke_cancellable_request",
+                        lambda registry, callback, body, **kw: callback(body, cancel_event=threading.Event()))
+    response = _Handler()._handle_nomic_shadow_index_action(payload(workspace="project-only", device=device))
+    assert response["success"] is True, response
+    assert response["status"] == "candidate_index_prepared_unqualified"
+    assert response["source_count"] == 0
+    assert response["activation_allowed"] is response["qualified"] is False
+    assert not ({"index_path", "owner_terminal_receipt", "artifact_binding"} & response.keys())
+    assert len(staged) == 1
+    assert response["artifact_sha256"] == staged[0]["artifact_binding"]["artifact_sha256"]
+    assert response["owner_receipt_sha256"] == staged[0]["artifact_binding"]["terminal_receipt_sha256"]
+    report = verify_staged_nomic_shadow_coverage(
+        config, staged_result=staged[0], workspace_roots={"project-only": str(root)}, source_snapshot={})
+    assert report["coverage_verified"] is True
+    assert report["activation_allowed"] is False
+    assert hashlib.sha256(store.db_path.read_bytes()).hexdigest() == retained_sha
 
 
 def test_wrong_terminal_identity_cannot_bind_or_verify_stage(project_only_stage):

@@ -27,6 +27,29 @@ class NomicShadowRunnerCallbackTests(unittest.TestCase):
             self.assertFalse(result["production_authorized"])
             self.assertFalse(result["activation_allowed"])
 
+    def test_real_slotted_terminal_receipt_must_match_producer_snapshot(self):
+        from dataclasses import asdict
+        from local_ai_hub.nomic_managed_owner import NomicShadowTerminalReceipt
+
+        for device in ("cpu", "cuda:0"):
+            terminal = NomicShadowTerminalReceipt(
+                schema="hub-nomic-shadow-terminal-owner-receipt/1", session_id="a" * 32,
+                startup_receipt_sha256="b" * 64, runtime_fingerprint="c" * 64,
+                model_digest="d" * 64, device=device, native_process_identity=(123, 456),
+                terminal_ns=12345, cleanup_confirmed=True)
+            owner = SimpleNamespace(candidate_shadow_terminal_receipt=lambda: terminal)
+            for change in ({}, {"terminal_ns": 12345.0}, {"cleanup_confirmed": 1},
+                           {"session_id": "e" * 32}, {"native_process_identity": (123.0, 456)}):
+                with self.subTest(device=device, change=change):
+                    snapshot = {**asdict(terminal), **change}
+                    result = execution._run_candidate_shadow_callback(
+                        lambda *args, **kwargs: {"success": True, "owner_terminal_receipt": snapshot},
+                        owner, 1.0, lambda: False)
+                    self.assertIs(result["success"], not change, result)
+                    if change:
+                        self.assertTrue(result["outcome_unknown"])
+                    self.assertFalse(result["activation_allowed"])
+
     def test_callback_exception_stays_candidate_only_and_unknown(self):
         owner = object()
 

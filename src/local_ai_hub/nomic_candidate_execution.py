@@ -62,9 +62,21 @@ def _run_candidate_shadow_callback(callback: Any, owner: Any, deadline: float,
     safe = dict(result)
     if safe.get("success") is True:
         terminal_method = getattr(owner, "candidate_shadow_terminal_receipt", None)
-        terminal = terminal_method() if callable(terminal_method) else None
-        terminal_data = terminal if type(terminal) is dict else getattr(terminal, "__dict__", None)
-        if type(terminal_data) is not dict or safe.get("owner_terminal_receipt") != terminal_data:
+        from dataclasses import asdict
+        from .nomic_managed_owner import NomicShadowTerminalReceipt, _receipt_sha256
+
+        # The managed receipt uses slots. Compare the same detached data as
+        # the producer, including numeric types that compare equal in Python.
+        snapshot = safe.get("owner_terminal_receipt")
+        try:
+            terminal = terminal_method() if callable(terminal_method) else None
+            terminal_data = asdict(terminal) if isinstance(terminal, NomicShadowTerminalReceipt) else terminal
+            confirmed = (type(terminal_data) is dict and terminal_data.get("cleanup_confirmed") is True
+                         and type(snapshot) is dict and snapshot == terminal_data
+                         and _receipt_sha256(snapshot) == _receipt_sha256(terminal_data))
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, OverflowError):
+            confirmed = False
+        if not confirmed:
             return failed("nomic_shadow_candidate_terminal_receipt_unconfirmed", unknown=True)
     safe.update(candidate_only=True, production_authorized=False, activation_allowed=False)
     return safe
