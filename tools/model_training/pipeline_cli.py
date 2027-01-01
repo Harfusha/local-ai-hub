@@ -264,7 +264,12 @@ def _run_decision_training(store: ModelPipelineStore, state_dir: Path, *, task_t
     orchestrator = TrainingOrchestrator(store)
     orchestrator.register("decision_classical", run_decision)
     orchestrator.enqueue(job_id, recipe, manifest_sha)
-    return {"manifest_sha256": manifest_sha, **orchestrator.run(job_id)}
+    # This CLI only registers the bounded classical CPU trainer.
+    admit_cpu_decision = lambda queued_recipe: (
+        queued_recipe.get("trainer") == "decision_classical"
+        and queued_recipe.get("kind") == "decision_classical"
+    )
+    return {"manifest_sha256": manifest_sha, **orchestrator.run(job_id, admit=admit_cpu_decision)}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
