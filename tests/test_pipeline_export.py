@@ -31,7 +31,13 @@ def _example(record_id: str, split: str, source: str) -> dict[str, object]:
             "input": {"source": source, "contract_version": CONTRACT},
             "contract_version": CONTRACT,
             "model_version": "preprocessor-v1",
-            "provenance": {"source": "authorized-local-fixture"},
+            "provenance": {
+                "source": "synthetic-fixture",
+                "evidence_class": "synthetic-fixture",
+                "source_path": "C:\\Private\\example\\source.py",
+                "repository_root": "C:\\Private\\example",
+                "capture_location": "C:/Private/example/source.py",
+            },
         },
         "events": [
             {
@@ -134,8 +140,11 @@ def test_export_preserves_three_group_splits_and_passes_sft_validation(tmp_path)
     exported = export_preprocessing_sft_rows(manifest)
 
     assert [len(exported[split]) for split in ("train", "dev", "test")] == [1, 1, 1]
+    provenance = exported["train"][0]["provenance"]
+    assert provenance["source"] == "synthetic-fixture"
+    assert not {"source_path", "repository_root", "capture_location"} & set(provenance)
+    assert "C:\\Private" not in json.dumps(provenance)
     train_path, test_path = tmp_path / "train.jsonl", tmp_path / "test.jsonl"
-    import json
 
     train_path.write_text(json.dumps(exported["train"][0]) + "\n", encoding="utf-8")
     test_path.write_text(json.dumps(exported["test"][0]) + "\n", encoding="utf-8")
@@ -173,11 +182,21 @@ def test_write_export_is_idempotent_and_refuses_different_overwrite(tmp_path) ->
     _seal(manifest)
     output = tmp_path / "private-dataset"
 
-    receipts = write_preprocessing_sft_dataset(manifest, output)
-    repeated = write_preprocessing_sft_dataset(manifest, output)
+    with pytest.raises(ValueError, match="synthetic data cannot be reclassified"):
+        write_preprocessing_sft_dataset(manifest, output, data_class="operator-reviewed-local")
+    assert not output.exists()
+
+    receipts = write_preprocessing_sft_dataset(manifest, output, data_class="synthetic-fixture")
+    repeated = write_preprocessing_sft_dataset(manifest, output, data_class="synthetic-fixture")
 
     assert receipts == repeated
+    assert all(receipts[split]["path"] == f"{split}.jsonl" for split in ("train", "dev", "test"))
     assert all(receipts[split]["rows"] == 1 for split in ("train", "dev", "test"))
+    sidecar = json.loads((output / "dataset-manifest.json").read_text(encoding="utf-8"))
+    assert sidecar["schema"] == "preprocessing_sft_export.v1"
+    assert sidecar["data_class"] == "synthetic-fixture"
+    assert sidecar["source_manifest_sha256"] == manifest["sha256"]
+    assert sidecar["splits"] == receipts
     (output / "train.jsonl").write_text("different\n", encoding="utf-8")
     with pytest.raises(FileExistsError, match="refusing to overwrite"):
-        write_preprocessing_sft_dataset(manifest, output)
+        write_preprocessing_sft_dataset(manifest, output, data_class="synthetic-fixture")

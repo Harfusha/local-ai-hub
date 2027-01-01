@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import ntpath
 import os
+import posixpath
 import tempfile
 from pathlib import Path
 from typing import Any, Mapping
@@ -28,6 +30,30 @@ def _source_matches_original(text: str, original_hash: str, styles: Any) -> bool
     endings = {"L": "\n", "C": "\r\n", "R": "\r"}
     original = "".join(piece + endings[style] for piece, style in zip(pieces, styles)) + pieces[-1]
     return digest(original) == original_hash
+
+
+def _portable_provenance(value: Any) -> Any:
+    """Drop local path fields and absolute path values from exported provenance."""
+    if isinstance(value, Mapping):
+        cleaned = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                continue
+            normalized = key.casefold().replace("-", "_")
+            if (normalized in {"path", "root", "directory", "dir"}
+                    or normalized.endswith(("_path", "_root", "_directory", "_dir"))):
+                continue
+            if isinstance(item, str) and (Path(item).is_absolute() or ntpath.isabs(item) or posixpath.isabs(item)):
+                continue
+            cleaned[key] = _portable_provenance(item)
+        return cleaned
+    if isinstance(value, list):
+        return [
+            _portable_provenance(item) for item in value
+            if not isinstance(item, str)
+            or not (Path(item).is_absolute() or ntpath.isabs(item) or posixpath.isabs(item))
+        ]
+    return value
 
 
 def validate_preprocessing_data_class(manifest: Mapping[str, Any], data_class: str) -> None:
@@ -215,7 +241,7 @@ def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list
             "source_sha256": digest,
             "contract_version": contract_version,
             "model_version": model_version,
-            "provenance": dict(provenance),
+            "provenance": _portable_provenance(provenance),
             "label_provenance": {
                 "status": "teacher_verified",
                 "confidence": confidence,
@@ -245,48 +271,64 @@ def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list
 
 
 def write_preprocessing_sft_dataset(
-    manifest: Mapping[str, Any], output_dir: str | Path,
+    manifest: Mapping[str, Any], output_dir: str | Path, *, data_class: str,
 ) -> dict[str, dict[str, Any]]:
-    """Write immutable local JSONL split files, refusing different-file overwrite."""
-    from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
-
-    validate_pipeline_manifest(manifest, task_type="preprocessing")
+    """Write immutable splits and a pinned sidecar; require explicit data class."""
+    validate_preprocessing_data_class(manifest, data_class)
     rows_by_split = export_preprocessing_sft_rows(manifest)
     destination = Path(output_dir)
     destination.mkdir(parents=True, exist_ok=True)
     encoded_by_split = {
-        split: "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows).encode("utf-8")
+        split: "".join(json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n" for row in rows).encode("utf-8")
         for split, rows in rows_by_split.items()
     }
-    for split, raw in encoded_by_split.items():
-        target = destination / f"{split}.jsonl"
-        if target.exists() and target.read_bytes() != raw:
-            raise FileExistsError(f"refusing to overwrite different export file: {target}")
-    receipts: dict[str, dict[str, Any]] = {}
-    for split, rows in rows_by_split.items():
-        raw = encoded_by_split[split]
-        target = destination / f"{split}.jsonl"
-        if not target.exists():
-            descriptor, temporary_name = tempfile.mkstemp(prefix=f".{split}.", suffix=".tmp", dir=destination)
-            try:
-                with os.fdopen(descriptor, "wb") as stream:
-                    stream.write(raw)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.link(temporary_name, target)
-            except BaseException:
-                try:
-                    os.unlink(temporary_name)
-                except FileNotFoundError:
-                    pass
-                raise
-            else:
-                os.unlink(temporary_name)
-        receipts[split] = {
-            "path": str(target.resolve()),
+    receipts = {
+        split: {
+            "path": f"{split}.jsonl",
             "sha256": hashlib.sha256(raw).hexdigest(),
-            "rows": len(rows),
+            "rows": len(rows_by_split[split]),
         }
+        for split, raw in encoded_by_split.items()
+    }
+    export_manifest = {
+        "schema": "preprocessing_sft_export.v1",
+        "data_class": data_class,
+        "source_manifest_sha256": manifest["sha256"],
+        "splits": receipts,
+    }
+    manifest_bytes = (json.dumps(export_manifest, ensure_ascii=False, sort_keys=True,
+                                 separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+    targets = {split: destination / receipt["path"] for split, receipt in receipts.items()}
+    manifest_target = destination / "dataset-manifest.json"
+    for split, raw in encoded_by_split.items():
+        target = targets[split]
+        if target.exists() and target.read_bytes() != raw:
+            raise FileExistsError(f"refusing to overwrite different export file: {target.name}")
+    if manifest_target.exists() and manifest_target.read_bytes() != manifest_bytes:
+        raise FileExistsError("refusing to overwrite different dataset manifest")
+
+    def create_once(target: Path, raw: bytes) -> None:
+        if target.exists():
+            return
+        descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=destination)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.link(temporary_name, target)
+        except BaseException:
+            try:
+                os.unlink(temporary_name)
+            except FileNotFoundError:
+                pass
+            raise
+        else:
+            os.unlink(temporary_name)
+
+    for split, raw in encoded_by_split.items():
+        create_once(targets[split], raw)
+    create_once(manifest_target, manifest_bytes)
     return receipts
 
 
@@ -294,12 +336,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Export approved local pipeline labels to preprocessing SFT JSONL")
     parser.add_argument("--manifest", required=True, type=Path, help="Approved ModelPipelineStore manifest JSON")
     parser.add_argument("--output-dir", required=True, type=Path, help="Local directory for immutable train/dev/test JSONL")
+    parser.add_argument("--data-class", required=True,
+                        choices=("synthetic-fixture", "operator-reviewed-local"),
+                        help="Explicitly distinguish synthetic fixtures from reviewed local data")
     args = parser.parse_args(argv)
     try:
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
         if not isinstance(manifest, Mapping):
             raise ValueError("pipeline manifest must be a JSON object")
-        receipts = write_preprocessing_sft_dataset(manifest, args.output_dir)
+        receipts = write_preprocessing_sft_dataset(manifest, args.output_dir, data_class=args.data_class)
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(receipts, indent=2, ensure_ascii=False))
