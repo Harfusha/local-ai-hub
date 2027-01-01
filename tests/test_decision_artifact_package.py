@@ -139,3 +139,27 @@ def test_package_cli_round_trip_and_refuses_overwrite(tmp_path, monkeypatch, cap
         package_decision_candidate.main(args)
     assert exc_info.value.code == 2
     assert output_path.read_bytes() == _package()
+
+
+def test_package_cli_atomic_write_failure_leaves_no_partial_file(tmp_path, monkeypatch):
+    monkeypatch.setattr("local_ai_hub.decision_artifact_package._qualified", lambda *args: None)
+    source = json.loads(_package())
+    members = {member["name"]: base64.b64decode(member["content_base64"]) for member in source["members"]}
+    candidate_path = tmp_path / "candidate.json"
+    qualification_path = tmp_path / "qualification.json"
+    output_path = tmp_path / "candidate-package.json"
+    candidate_path.write_bytes(members["candidate.json"])
+    qualification_path.write_bytes(members["qualification.json"])
+
+    def fail_link(*args):
+        raise OSError("synthetic atomic publish failure")
+
+    monkeypatch.setattr(package_decision_candidate.os, "link", fail_link)
+    with pytest.raises(SystemExit) as exc_info:
+        package_decision_candidate.main([
+            "--candidate", str(candidate_path), "--qualification", str(qualification_path),
+            "--output", str(output_path),
+        ])
+    assert exc_info.value.code == 2
+    assert not output_path.exists()
+    assert list(tmp_path.glob(".candidate-package.json.*.tmp")) == []

@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import tempfile
 
 from local_ai_hub.decision_artifact_package import (
     _MAX_ARTIFACT,
@@ -23,6 +24,25 @@ def _read_bounded(path: Path, maximum: int, label: str) -> bytes:
     return value
 
 
+def _write_new_atomically(output: Path, package: bytes) -> None:
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=output.parent, prefix=f".{output.name}.", suffix=".tmp", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(package)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, output)
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", type=Path, required=True)
@@ -30,7 +50,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     output = args.output.expanduser()
-    created = False
     try:
         candidate = _read_bounded(args.candidate.expanduser(), _MAX_ARTIFACT, "candidate artifact")
         qualification = _read_bounded(args.qualification.expanduser(), _MAX_QUALIFICATION, "qualification")
@@ -39,17 +58,8 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("candidate package exceeds its size limit")
         if not output.parent.is_dir():
             raise ValueError("output directory must already exist")
-        with output.open("xb") as stream:
-            created = True
-            stream.write(package)
-            stream.flush()
-            os.fsync(stream.fileno())
+        _write_new_atomically(output, package)
     except (OSError, ValueError) as exc:
-        if created:
-            try:
-                output.unlink()
-            except OSError:
-                pass
         parser.exit(2, f"Package export failed: {type(exc).__name__}\n")
     print(json.dumps({"package_sha256": digest, "size_bytes": len(package)}, sort_keys=True))
     return 0
