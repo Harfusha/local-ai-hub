@@ -43,6 +43,11 @@ response leaves the built-in indexes available without counting a Serena success
 
 ## Reading live project status
 
+Polling `/api/live/status` uses the background worker's current routes.
+It can check an owned server, but it does not search for newly installed
+preprocessing artifacts or adopt a provider. The worker retains its
+normal discovery and retry checks when evaluating work.
+
 In `/api/live/status?light=1`, `preprocessing.scope_complete` describes
 the authorized registration list. A slow status read can leave this list
 complete while `preprocessing.status_read_complete` is false. Affected rows

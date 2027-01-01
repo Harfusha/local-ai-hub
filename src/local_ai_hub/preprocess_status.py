@@ -1212,7 +1212,9 @@ def _derive_preprocess_status(
         activity_rows = activity.get("projects") if isinstance(activity, dict) else None
         activity_observed = isinstance(activity_rows, dict)
         readiness: list[bool] = []
-        background_gpu = getattr(preprocessor, "background_gpu", None)
+        # Light rows defer filesystem identity and discard active details.
+        # Avoid probing the worker for a readiness value we cannot report.
+        background_gpu = None if light_status else getattr(preprocessor, "background_gpu", None)
 
         def background_model_ready() -> bool:
             # Only eligible file-phase rows need this probe. It reads shared
@@ -1835,7 +1837,8 @@ def _derive_preprocess_status(
     )
     if getattr(preprocessor, "_startup_repair_unconfirmed", False):
         global_diagnostic = "Preprocessing startup recovery is unconfirmed. Restore state storage and resume all projects."
-    route_error_reader = getattr(getattr(preprocessor, "background_gpu", None), "preprocessing_route_error", None)
+    route_reader = "recorded_preprocessing_route_error" if light_status else "preprocessing_route_error"
+    route_error_reader = getattr(getattr(preprocessor, "background_gpu", None), route_reader, None)
     route_error = route_error_reader() if callable(route_error_reader) else None
     if (not isinstance(route_error, str)
             or route_error not in {"registered_preprocessing_cpu_route_unavailable", "basalt_mini_request_unsupported"}):

@@ -93,7 +93,7 @@ def test_paired_cleanup_hold_is_visible_without_probing_ordinary_runtime():
                                 qualified_preprocessing_device=ordinary_qualified),
         cfg={"enabled": True}, enabled=True, model=pair.MODEL, endpoint="loopback",
         cpu_fallback_enabled=False, idle_seconds=10, parallel=1,
-        cpu_endpoint="cpu-loopback", cpu_parallel=1, _cpu_lease=False,
+        cpu_endpoint="cpu-loopback", cpu_parallel=1, _cpu_lease=False, cpu_runtime=SimpleNamespace(),
         scheduler=SimpleNamespace(foreground_idle_seconds=lambda: 10),
         ready=lambda *, server_online: not worker._stop_unconfirmed and server_online,
         _retry_after=0, _startup_circuit_open=False,

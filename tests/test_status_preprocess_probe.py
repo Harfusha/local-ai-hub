@@ -44,6 +44,32 @@ def test_light_status_does_not_query_global_preprocessing_stats(monkeypatch, sec
     assert ("counters" in calls) is ("allowed_roots" not in security)
 
 
+@pytest.mark.parametrize(("light", "health_only"), [(True, False), (True, True), (False, False)])
+def test_live_status_reads_background_worker_without_artifact_discovery(
+        monkeypatch, status_executor, light, health_only):
+    app = status_tests.make_live_app(monkeypatch)
+    calls = []
+
+    def observe():
+        calls.append("observe")
+        return {"ready": False, "enabled": False}
+
+    def refresh():
+        calls.append("refresh")
+        raise AssertionError("live polling must not adopt a newly installed runtime")
+
+    app.background_gpu = SimpleNamespace(status=refresh, live_status=observe)
+    monkeypatch.setattr(preprocess_project_page, "bounded_live_preprocessing_status",
+                        lambda *a, **kw: (200, {"success": True, "projects": [],
+                                                "preprocessing_route_error": "registered_preprocessing_cpu_route_unavailable"}))
+    result = app.realtime_status(light=light, health_only=health_only)
+    if not health_only:
+        assert result["preprocessing"]["preprocessing_route_error"] == "registered_preprocessing_cpu_route_unavailable"
+    assert calls == ["observe"]
+    assert result["background_gpu"]["ready"] is False
+    assert result["dependency_status"]["background_gpu"]["degraded"] is False
+
+
 def test_light_status_preserves_unverified_recorded_progress(monkeypatch, status_executor):
     app = status_tests.make_live_app(monkeypatch)
     app.config["security"] = {}

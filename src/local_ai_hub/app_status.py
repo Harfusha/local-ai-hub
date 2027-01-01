@@ -417,10 +417,13 @@ class AppStatusMixin:
             recovery_obj = getattr(self, "recovery", None)
             if recovery_obj is not None:
                 core_probes.append(("recovery", lambda: recovery_obj.status(limit=8), {}))
+            background_status = getattr(self.background_gpu, "live_status", None)
+            if not callable(background_status):
+                background_status = self.background_gpu.status
             optional_probes = [
                 ("telemetry.summary", lambda: self.telemetry.realtime_summary(scope=scope, light=light), {}),
                 ("accelerators", lambda: accelerator_status(self.config), _accelerator_status_fallback(self.config)),
-                ("background_gpu", self.background_gpu.status, {}),
+                ("background_gpu", background_status, {}),
                 ("model_execution", model_policy.summary if model_policy else lambda: {}, {}),
                 ("vram_balancer", (lambda: vram_balancer_obj.status(force=False)) if vram_balancer_obj else lambda: {}, {}),
                 ("benchmark", benchmark_obj.get_latest_summary if benchmark_obj else lambda: {"available": False}, {"available": False}),
@@ -509,7 +512,7 @@ class AppStatusMixin:
             fs = FeatureSet.from_config({**self.config, "_assist_manifest": assist}, execution_manifest=manifest)
             observability, telemetry_healthy = read("telemetry.summary", lambda: self.telemetry.realtime_summary(scope=scope, light=light), {})
             accelerators, accelerator_healthy = read("accelerators", lambda: accelerator_status(self.config), _accelerator_status_fallback(self.config))
-            background_gpu, background_gpu_healthy = read("background_gpu", self.background_gpu.status, {})
+            background_gpu, background_gpu_healthy = read("background_gpu", background_status, {})
             model_execution, model_execution_healthy = read("model_execution", model_policy.summary if model_policy else lambda: {}, {})
             from .model_lifecycle import lifecycle_status
             model_execution = {**model_execution, "lifecycle": lifecycle_status()}
@@ -657,6 +660,7 @@ class AppStatusMixin:
                         **{key: prep_status[key] for key in (
                             "phases", "status_counts", "snapshot_at", "activity_snapshot", "queue_summary",
                             "storage_maintenance", "scope_complete", "status_read_complete", "registered_content_summary",
+                            "preprocessing_route_error",
                         ) if key in prep_status},
                     } if light and isinstance(prep_status, dict) else (prep_status if isinstance(prep_status, dict) else {})),
                     **({} if light else prep_stats),

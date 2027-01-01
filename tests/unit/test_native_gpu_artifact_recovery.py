@@ -62,6 +62,27 @@ def _worker(tmp_path, monkeypatch, *, enabled=True, profile="high", gpus=None,
     return worker, artifact, clock, probes, created, failures
 
 
+def test_polling_does_not_consume_late_artifact_recovery(tmp_path, monkeypatch):
+    worker, artifact, clock, probes, created, _ = _worker(tmp_path, monkeypatch)
+    try:
+        worker.scheduler.foreground_idle_seconds = lambda: 10
+        artifact.write_bytes(DATA)
+        clock[0] = 1000.0
+        before = worker._cpu_route_recheck_at
+        for _ in range(3):
+            assert worker.recorded_preprocessing_route_error() is None
+            snapshot = worker.live_status()
+            assert not snapshot["enabled"] and not snapshot["ready"]
+        assert probes == [MODEL] and len(created) == 2
+        assert worker._cpu_route_recheck_at == before
+        # The worker may still recover when asked to prepare for work.
+        worker._refresh_registered_cpu_route()
+        assert worker.enabled and probes == [MODEL, MODEL]
+        assert len(created) == 3
+    finally:
+        worker._executor.shutdown(wait=True)
+
+
 def test_gpu_only_missing_artifact_recovers_once_with_exact_qualified_config(tmp_path, monkeypatch):
     worker, artifact, clock, probes, created, _ = _worker(tmp_path, monkeypatch)
     try:

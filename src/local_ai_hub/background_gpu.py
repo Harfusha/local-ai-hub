@@ -1424,6 +1424,12 @@ class IdleGPUWorker:
         if getattr(self, "_primary_structured_model_unsupported", False):
             return "basalt_mini_request_unsupported"
         self._refresh_registered_cpu_route()
+        return self.recorded_preprocessing_route_error()
+
+    def recorded_preprocessing_route_error(self) -> str | None:
+        """Read the selected route without discovering or adopting new artifacts."""
+        if getattr(self, "_primary_structured_model_unsupported", False):
+            return "basalt_mini_request_unsupported"
         if (not self.enabled and self.cpu_fallback_enabled
                 and getattr(self, "_cpu_route_unavailable", False)):
             return "registered_preprocessing_cpu_route_unavailable"
@@ -1433,6 +1439,11 @@ class IdleGPUWorker:
         if getattr(self, "_primary_structured_model_unsupported", False):
             return False
         self._refresh_registered_cpu_route()
+        return self._ready_on_current_routes(server_online=server_online)
+
+    def _ready_on_current_routes(self, *, server_online: bool | None) -> bool:
+        if getattr(self, "_primary_structured_model_unsupported", False):
+            return False
         try:
             from .operational_mode import load_operational_mode, preprocessing_mode_ready
             state_dir = self.config.get("server", {}).get("state_dir")
@@ -2559,8 +2570,14 @@ class IdleGPUWorker:
         }], preprocessing=preprocessing)
         return result[0] if result else {"success": False, "error": "background worker unavailable"}
 
-    def status(self) -> dict[str, Any]:
-        self._refresh_registered_cpu_route()
+    def live_status(self) -> dict[str, Any]:
+        """Do not spend the worker's artifact recovery attempt on dashboard polling."""
+        return self.status(refresh_routes=False)
+
+    def status(self, *, refresh_routes: bool = True) -> dict[str, Any]:
+        if refresh_routes:
+            self._refresh_registered_cpu_route()
+        ready = self.ready if refresh_routes else self._ready_on_current_routes
         with self._lock:
             stats = dict(self._stats)
             lease = self._lease
@@ -2624,7 +2641,7 @@ class IdleGPUWorker:
                 "gpu_layers": fit_plan.gpu_layers, "gpu_required_bytes": fit_plan.gpu_required_bytes,
                 "host_required_bytes": fit_plan.host_required_bytes} if fit_plan is not None else None),
             "active": active,
-            "ready": False if paired_cleanup_hold else self.ready(server_online=server_online),
+            "ready": False if paired_cleanup_hold else ready(server_online=server_online),
             "server_online": server_online,
             **({"cleanup_unconfirmed": True} if paired_cleanup_hold else {}),
             "models": details,
