@@ -7079,16 +7079,10 @@ def install_managed_runtime(
     main_reused = main_verified or frozenset()
     repair_groups = tuple(name for name in selected_main if name not in main_verified) if main_verified is not None else ()
     preserve_main_runtime = main_verified == frozenset(selected_main)
-    laya_reused = verified_laya_dependency_reuse(
-        install_dir, SOURCE_ROOT, cfg, allow_cpu=cfg.get("laya", {}).get("runtime", {}).get("allow_cpu", True) is True,
-    ) if (previous_install_identity is not None and not args.full_reinstall
-          and cfg.get("laya", {}).get("enabled", True) is not False and setup_choices.get("laya_runtime", False)) else frozenset()
     if preserve_main_runtime:
         log("Verified unchanged installed main dependency groups; preserving managed environment in place.")
     if repair_groups:
         log(f"Matching installed manifests; repairing only deficient groups in a transactional candidate: {', '.join(repair_groups)}")
-    if laya_reused:
-        log("Verified unchanged isolated Laya dependency groups; preserving existing packages.")
     runtime_transaction = SetupRuntimeTransaction(
         install_dir,
         copy_reusable_runtime=state_backup_enabled or bool(repair_groups),
@@ -7693,95 +7687,10 @@ def install_managed_runtime(
         # OpenVINO install failed. Users can still disable both dependency installers.
         main_requirements(local_nlp_requirements)
 
-    laya_cfg = cfg.get("laya", {}) if isinstance(cfg.get("laya", {}), dict) else {}
-    laya_runtime_selected = laya_cfg.get("enabled", True) is not False and bool(setup_choices.get("laya_runtime", False))
-    if laya_runtime_selected:
-        install_phase(args, "Preparing Laya for this PC")
-    laya_runtime_cfg = laya_cfg.get("runtime", {}) if isinstance(laya_cfg.get("runtime", {}), dict) else {}
-    laya_checkpoint_path = str(laya_runtime_cfg.get("checkpoint_path", "") or "").strip()
-    laya_local_dir_present = bool(laya_checkpoint_path and Path(laya_checkpoint_path).is_dir())
-    laya_hf_repo = str(laya_runtime_cfg.get("hf_repo_id", "") or "").strip()
-    laya_hf_rev = str(laya_runtime_cfg.get("hf_revision", "") or "").strip()
-    laya_hf_sha256 = laya_runtime_cfg.get("hf_sha256")
-    laya_hf_configured = bool(laya_hf_repo)
-    laya_checkpoint_configured = bool(laya_checkpoint_path or laya_hf_configured)
-    laya_hf_cached = False
-    laya_integrity_verified = False
-    laya_integrity_status = "not_run"
-    if laya_local_dir_present:
-        laya_integrity_status = "failed"
-        expected_hashes = laya_runtime_cfg.get("expected_sha256") or (
-            laya_hf_sha256 if isinstance(laya_hf_sha256, dict) else None
-        )
-        if isinstance(expected_hashes, dict) and expected_hashes:
-            try:
-                from local_ai_hub.trained_models import (
-                    _valid_hash_manifest,
-                    laya_checkpoint_configuration,
-                )
-
-                checkpoint_source, missing_fields = laya_checkpoint_configuration(laya_runtime_cfg)
-                if checkpoint_source != "local" or missing_fields or not _valid_hash_manifest(expected_hashes):
-                    raise ValueError("Laya checkpoint SHA-256 manifest is invalid")
-                checkpoint_root = Path(laya_checkpoint_path).resolve(strict=True)
-                for relative, expected_digest in expected_hashes.items():
-                    relative_path = Path(relative)
-                    checkpoint_file = checkpoint_root.joinpath(*relative_path.parts)
-                    if (
-                        not checkpoint_file.is_file() or checkpoint_file.is_symlink()
-                        or not checkpoint_file.resolve(strict=True).is_relative_to(checkpoint_root)
-                    ):
-                        raise ValueError(f"Laya checkpoint file is unavailable or unsafe: {relative}")
-                    actual = hashlib.sha256()
-                    with checkpoint_file.open("rb") as source:
-                        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                            actual.update(chunk)
-                    actual_digest = actual.hexdigest()
-                    if actual_digest != expected_digest:
-                        raise ValueError(f"Laya checkpoint SHA-256 mismatch: {relative}")
-                laya_integrity_verified = True
-                laya_integrity_status = "verified"
-            except Exception:
-                laya_integrity_verified = False
-    elif laya_hf_configured:
-        laya_integrity_status = "failed"
-        try:
-            _add_runtime_site_packages(hub_python)
-            from local_ai_hub.trained_models import download_trained_model, laya_downloads_allowed
-            snapshot = download_trained_model(
-                laya_hf_repo, laya_hf_rev, laya_hf_sha256,
-                allow_download=laya_runtime_selected and laya_downloads_allowed(cfg.get("models", {})),
-            )
-            laya_hf_cached = bool(snapshot and snapshot.is_dir())
-            laya_integrity_verified = laya_hf_cached
-            laya_integrity_status = "verified" if laya_integrity_verified else "failed"
-            if laya_hf_cached and not laya_checkpoint_path:
-                laya_checkpoint_path = str(snapshot)
-        except FileNotFoundError:
-            laya_hf_cached = False
-            laya_integrity_verified = False
-            laya_integrity_status = "not_run"
-        except Exception:
-            laya_hf_cached = False
-            laya_integrity_verified = False
-            laya_integrity_status = "failed"
-
-    laya_checkpoint_exists = laya_integrity_verified
-    laya_runtime_ok: bool | None = None
-    laya_gpu_device_verified: bool | None = None
-    laya_cpu_verified: bool | None = None
-    if laya_runtime_selected:
-        laya_runtime_ok, laya_gpu_device_verified = prepare_isolated_laya_runtime(
-            install_dir, cfg, allow_cpu=laya_runtime_cfg.get("allow_cpu", True) is True, reused=laya_reused,
-        )
-        if laya_runtime_ok and not main_reused:
-            cleanup = run(
-                [str(hub_python), "-m", "pip", "uninstall", "-y", "laya", "vegaml"],
-                check=False, timeout=300, capture=True,
-            )
-            if cleanup is None or cleanup.returncode != 0:
-                laya_runtime_ok = False
-                log("WARNING: could not remove isolated Laya packages from the shared Hub environment.")
+    # The neural Decision checkpoint is retired. Legacy installer choices must
+    # never download weights or prepare its isolated runtime.
+    if setup_choices.get("laya_runtime", False):
+        log("Legacy Laya runtime selection ignored; Decision uses on-demand CPU artifacts.")
 
     optional_runtime_extras: dict[str, dict[str, Any]] = {}
     for choice, requirement in (
@@ -7896,16 +7805,6 @@ def install_managed_runtime(
         manual_actions.append("OpenVINO was not the active backend for every selected model (some may have used CPU fallback); check network access, drivers, and model cache. Enable the saved Hugging Face download choice in the installer to fetch missing models, then follow the recovery guide.")
     elif needs_openvino and openvino_model_report.get("status") == "skipped":
         manual_actions.append("OpenVINO model preload was skipped; see the recovery guide to download selected models later.")
-    if laya_runtime_selected and laya_runtime_ok is False and laya_gpu_device_verified is not False:
-        manual_actions.append("Laya runtime dependencies failed to install; see the Laya recovery steps in the installer guide.")
-    if laya_gpu_device_verified is False:
-        manual_actions.append("Laya did not pass its Torch GPU device check. Review the installer log and repair the Laya runtime or graphics driver.")
-    if laya_runtime_selected and laya_checkpoint_configured and not laya_checkpoint_exists:
-        manual_actions.append("The configured Laya checkpoint is missing or failed pinned SHA-256 verification; provide a matching local checkpoint or enable the opted-in download for its pinned revision.")
-    elif laya_cfg.get("enabled", True) is not False and laya_checkpoint_configured and not laya_runtime_selected:
-        manual_actions.append("A Laya checkpoint is configured but its optional runtime packages were not selected; enable Laya runtime in the installer wizard if this route is needed.")
-    elif laya_runtime_selected and not laya_checkpoint_configured:
-        manual_actions.append("Laya runtime packages were selected, but no local or pinned Hugging Face checkpoint is configured.")
     for name, result in optional_runtime_extras.items():
         if result["status"] == "failed":
             manual_actions.append(f"Optional {name.replace('_', '-')} packages failed to install; see the runtime-extra recovery steps in the installation guide.")
@@ -8073,7 +7972,7 @@ def install_managed_runtime(
         "local_nlp": bool(setup_choices.get("local_nlp")),
         "openvino": bool(setup_choices.get("openvino")),
         "download_hf_models": bool(setup_choices.get("download_hf_models", False)),
-        "laya_runtime": laya_runtime_selected,
+        "laya_runtime": False,
         "ast_index": bool(setup_choices.get("ast_index")),
         "performance": bool(setup_choices.get("performance")),
         "profiling": bool(setup_choices.get("profiling")),
@@ -8116,7 +8015,7 @@ def install_managed_runtime(
                              "incremental_core_repair": bool("requirements-core.txt" in repair_groups and runtime_transaction.reused_runtime),
                              "repaired_main_manifests": list(repair_groups) if runtime_transaction.reused_runtime else [],
                              "verified_main_manifests": sorted(main_reused),
-                             "verified_isolated_laya_manifests": sorted(laya_reused)},
+                             "verified_isolated_laya_manifests": []},
         "install_dir": str(install_dir),
         "state_dir": str(expand(str(cfg.get("server", {}).get("state_dir", install_dir / "state")))),
         "profile": hw.get("profile", "unknown"),
@@ -8141,24 +8040,10 @@ def install_managed_runtime(
             "openvino_model_preload": openvino_preload_ok,
             "hugging_face_downloads_enabled": bool(setup_choices.get("download_hf_models", False)),
             "openvino_models": openvino_model_report,
-            "laya_runtime_dependencies": laya_runtime_ok,
-            "laya_cpu_verified": laya_cpu_verified,
-            "laya_gpu_device_verified": laya_gpu_device_verified,
-            "laya_checkpoint": {
-                "configured": laya_checkpoint_configured,
-                "status": (
-                    "present" if laya_checkpoint_exists
-                    else "invalid" if laya_integrity_status == "failed"
-                    else "missing" if laya_checkpoint_configured
-                    else "not_configured"
-                ),
-                "directory_present": laya_local_dir_present,
-                "hf_declared": laya_hf_configured,
-                "hf_cached": laya_hf_cached,
-                "path": laya_checkpoint_path if laya_checkpoint_exists else None,
-                "revision": laya_runtime_cfg.get("revision") or (laya_hf_rev if laya_hf_configured else None),
-                "integrity_check": laya_integrity_status,
-            },
+            "laya_runtime_dependencies": "retired",
+            "laya_cpu_verified": None,
+            "laya_gpu_device_verified": None,
+            "laya_checkpoint": {"status": "retired", "configured": False, "integrity_check": "not_run"},
             "optional_runtime_extras": optional_runtime_extras,
         },
         "token_economy": token_economy_result,
@@ -8171,11 +8056,7 @@ def install_managed_runtime(
             ),
             "local_nlp": "installed" if local_nlp_ok else ("not_needed" if not needs_local_nlp else "not_installed"),
             "openvino": "installed" if openvino_ok else ("not_needed" if not needs_openvino else "not_installed"),
-            "laya_runtime": (
-                "installed" if laya_runtime_ok is True
-                else "failed" if laya_runtime_selected
-                else "not_selected"
-            ),
+            "laya_runtime": "retired",
             "ast_index": optional_runtime_extras["ast_index"]["status"],
             "performance": optional_runtime_extras["performance"]["status"],
             "profiling": optional_runtime_extras["profiling"]["status"],

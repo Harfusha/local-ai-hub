@@ -217,3 +217,15 @@ def test_new_laya_npu_dependency_enters_only_its_own_resolver(tmp_path, monkeypa
     monkeypatch.setattr(setup,'run',lambda cmd,**_kw:calls.append(cmd))
     assert setup.prepare_isolated_laya_runtime(tmp_path,{},allow_cpu=True,reused=frozenset(('requirements-laya-runtime.txt',)))==(True,None)
     assert calls==[[str(python),'-m','pip','install','--disable-pip-version-check','-r',str(tmp_path/'requirements-laya-openvino.txt')]]
+
+
+def test_installer_does_not_dispatch_retired_neural_decision_provisioning():
+    import ast
+    from pathlib import Path
+    from tools import setup
+
+    tree = ast.parse(Path(setup.__file__).read_text(encoding="utf-8"))
+    forbidden = {"prepare_isolated_laya_runtime", "verified_laya_dependency_reuse", "download_trained_model"}
+    calls = {node.func.id for node in ast.walk(tree)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    assert not calls & forbidden
