@@ -115,7 +115,13 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
         group = row.get("group_id")
         if group is not None and (type(group) is not str or not group.strip() or len(group) > 256):
             raise ValueError("invalid queue group identity")
-        group_key = ("group", group) if group is not None else ("queue", qid)
+        record_id = row.get("record_id")
+        if group is not None:
+            group_key = (task, "group", group)
+        elif type(record_id) is str and record_id:
+            group_key = (task, "record", record_id)
+        else:
+            group_key = (task, "queue", qid)
         candidates.append({"id": qid, "created": created, "score": score, "reasons": reasons,
                            "language": language, "hint": hint, "kind": content_kind, "task": task,
                            "group": group_key})

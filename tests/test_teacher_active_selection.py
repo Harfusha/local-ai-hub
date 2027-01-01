@@ -133,6 +133,28 @@ def test_mixed_batch_balances_roles_when_signals_are_equal():
     assert [item["queue_id"] for item in chosen] == ["a" * 32, "d" * 32]
 
 
+def test_same_group_can_supply_distinct_roles_without_cross_role_starvation():
+    first = row("a", 1)
+    second = row("b", 2)
+    first["group_id"] = second["group_id"] = "same-project"
+    second["task"] = "embedding"
+
+    selected = select_teacher_candidates([first, second], limit=2, now=10)
+
+    assert [item["queue_id"] for item in selected] == ["a" * 32, "b" * 32]
+
+
+def test_duplicate_record_in_same_role_gets_one_batch_slot():
+    first = row("a", 1)
+    duplicate = row("b", 2)
+    independent = row("c", 3)
+    duplicate["record_id"] = first["record_id"]
+
+    selected = select_teacher_candidates([first, duplicate, independent], limit=3, now=10)
+
+    assert [item["queue_id"] for item in selected] == ["a" * 32, "c" * 32]
+
+
 def test_service_passes_stored_group_identity_to_selection(monkeypatch):
     from local_ai_hub import training_teacher_service
 
