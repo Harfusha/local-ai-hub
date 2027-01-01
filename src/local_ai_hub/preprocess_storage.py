@@ -1701,8 +1701,56 @@ class PreprocessStorageMixin(PreprocessState):
             "files": found.get("files", []),
             "capsules": found.get("capsules", []),
         }
+        budget = max(256, int(max_chars))
         text = services_module.json_dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        return text[: max(256, int(max_chars))]
+        if len(text) <= budget:
+            # Preserve the exact existing serialization for a complete payload.
+            def reject_constant(value: str) -> None:
+                raise ValueError(f"Non-finite JSON constant: {value}")
+            try:
+                services_module.json.loads(text, parse_constant=reject_constant)
+            except ValueError:
+                pass
+            else:
+                return text
+
+        # A clipped JSON string is neither structured nor meaningful evidence.
+        # Keep each card whole (including provenance), in its existing rank
+        # order. Query-ranked file cards take priority over broad project data.
+        omitted = {
+            "project": int(bool(payload["project"])),
+            **{key: len(payload[key]) for key in ("modules", "files", "capsules")},
+        }
+        packed: dict[str, Any] = {
+            "project": {}, "modules": [], "files": [], "capsules": [],
+            "omitted_cards": omitted,
+        }
+
+        def render() -> str:
+            return services_module.json_dumps(
+                packed, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+            )
+
+        def fits() -> bool:
+            try:
+                return len(render()) <= budget
+            except (TypeError, ValueError):
+                return False
+
+        for key in ("files", "modules", "capsules"):
+            for card in payload[key]:
+                packed[key].append(card)
+                omitted[key] -= 1
+                if not fits():
+                    packed[key].pop()
+                    omitted[key] += 1
+        if payload["project"]:
+            packed["project"] = payload["project"]
+            omitted["project"] = 0
+            if not fits():
+                packed["project"] = {}
+                omitted["project"] = 1
+        return render()
 
     def live_counters(self) -> dict[str, Any]:
         """Sample process-local work without reading the registry or model state."""
