@@ -3,7 +3,33 @@ from contextlib import closing
 
 import pytest
 
-from tools.model_training.data_readiness import readiness
+from tools.model_training.data_readiness import _ReadOnlyPipeline, manifest_preflight, readiness
+from local_ai_hub.model_pipeline import ModelPipelineStore
+
+
+def test_manifest_preflight_uses_real_split_builder_without_writes(tmp_path):
+    database = tmp_path / "pipeline.sqlite3"
+    store = ModelPipelineStore(database)
+    for index, value in enumerate(("astronomy", "ceramic glazing", "railway signals", "bread baking", "piano tuning")):
+        record = store.record({"task_types": ["decision"], "role": "fixture",
+            "input": {"request": value}, "allowed_options": ["a", "b"], "contract_version": "v1",
+            "group_id": f"group-{index}", "provenance": {"source": "synthetic-fixture"}},
+            capture_authorized=True)
+        store.transition(record["record_id"], "normalized", {"normalizer": "fixture"})
+        store.transition(record["record_id"], "candidate", {"task": "decision", "teacher_verified": True})
+        store.transition(record["record_id"], "approved", {"reviewer": "fixture", "reason": "synthetic", "label": "a"})
+    expected = store.build_manifest(task_type="decision")
+    report = manifest_preflight(database, ("decision", "embedding"))
+    assert report["roles"]["decision"]["manifest_sha256"] == expected["sha256"]
+    assert report["roles"]["embedding"] == {"status": "not_buildable", "reason": "no_approved_examples"}
+    assert report["qualification"] == "not_assessed"
+    assert all(row["examples"] for row in report["roles"]["decision"]["splits"].values())
+    assert "astronomy" not in str(report)
+    with _ReadOnlyPipeline(database)._connect() as db, pytest.raises(sqlite3.OperationalError):
+        db.execute("DELETE FROM examples")
+    with pytest.raises(ValueError):
+        manifest_preflight(tmp_path / "missing.sqlite3", ("decision",))
+    assert not (tmp_path / "missing.sqlite3").exists()
 
 
 def test_readiness_counts_approved_groups_without_exposing_samples(tmp_path):

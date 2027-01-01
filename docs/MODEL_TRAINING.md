@@ -1,5 +1,20 @@
 # Local Model Fine-Tuning
 
+## Read-only dataset preflight
+
+Run `python -m tools.model_training.data_readiness --database ABS_DB --check-manifests`
+to attempt the actual grouped, duplicate-aware split builder without writing
+datasets. Optional `--targets ABS_JSON` specifies operator-selected group
+targets per role and limits preflight to those roles.
+
+The report includes split example counts and declared group counts when
+buildable. Leakage checks may merge declared groups. A buildable manifest
+does not establish label quality, teacher accuracy, or qualification.
+Three independent groups are the minimum for nonempty train/dev/test.
+Production quality targets require representative reviewed data and explicit
+acceptance criteria.
+
+
 ## Teacher queue selection
 
 `POST /api/model-training/teacher/run` accepts
