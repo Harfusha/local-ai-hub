@@ -191,6 +191,28 @@ def _training_model_lifecycle(decision_artifacts: dict[str, Any]) -> dict[str, d
     }
 
 
+def _training_capture_configuration(config: object) -> dict | None:
+    """Expose configuration only, without disclosing authorized paths."""
+    if not isinstance(config, dict):
+        return None
+    capture = config.get("training_capture")
+    if not isinstance(capture, dict):
+        return None
+    enabled, mode = capture.get("enabled"), capture.get("mode")
+    roots, code_roots = capture.get("personal_roots"), capture.get("personal_code_roots")
+    if (type(enabled) is not bool or mode not in ("metadata", "personal")
+            or not isinstance(roots, (list, tuple)) or not isinstance(code_roots, (list, tuple))
+            or not all(isinstance(item, str) and item.strip() for item in (*roots, *code_roots))):
+        return None
+    return {
+        "enabled": enabled,
+        "mode": mode,
+        "configured_root_count": len(roots),
+        "configured_code_root_count": len(code_roots),
+        "content_capture_configured": enabled and mode == "personal" and bool(roots),
+    }
+
+
 class HttpGetMixin:
     def _handle_get_model_training_status(self, query: dict[str, list[str]]) -> None:
         if query:
@@ -201,6 +223,7 @@ class HttpGetMixin:
             return
 
         app = services_module.APP
+        capture_configuration = _training_capture_configuration(getattr(app, "config", None))
         status_reader = getattr(app, "_model_training_pipeline_status", None)
         decision_reader = getattr(app, "_decision_artifact_status", None)
         try:
@@ -217,6 +240,7 @@ class HttpGetMixin:
             self._send(200, {
                 "success": True,
                 "storage_status": "unavailable",
+                "capture_configuration": capture_configuration,
                 "roles": None,
                 "examples": None,
                 "teacher_queue": None,
@@ -286,6 +310,7 @@ class HttpGetMixin:
         self._send(200, {
             "success": True,
             "storage_status": "available",
+            "capture_configuration": capture_configuration,
             "roles": dict(sorted(roles.items())) if role_data_available else None,
             "role_count": len(roles) if role_data_available else None,
             "approved_group_count": (

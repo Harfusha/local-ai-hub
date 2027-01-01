@@ -187,3 +187,35 @@ def test_training_status_unavailable_does_not_report_zero_counts(monkeypatch) ->
     assert body["artifact_status"] == "not_assessed"
     assert body["activation_status"] == "not_assessed"
     assert "path" not in json.dumps(body)
+
+
+def test_capture_configuration_is_sanitized_and_not_a_collection_claim(monkeypatch) -> None:
+    config = {"training_capture": {
+        "enabled": True, "mode": "personal",
+        "personal_roots": ["C:/private/project"],
+        "personal_code_roots": ["C:/private/project/src"],
+    }}
+    monkeypatch.setattr(
+        http_api_get.services_module, "APP", type("App", (), {"config": config})()
+    )
+    handler = _CaptureHandler()
+    HttpGetMixin._handle_get_model_training_status(handler, {})
+    assert handler.sent is not None
+    body = handler.sent[1]
+    assert body["capture_configuration"] == {
+        "enabled": True, "mode": "personal", "configured_root_count": 1,
+        "configured_code_root_count": 1, "content_capture_configured": True,
+    }
+    assert body["storage_status"] == "unavailable"
+    assert "private" not in json.dumps(body)
+
+
+def test_capture_configuration_fails_closed() -> None:
+    helper = http_api_get._training_capture_configuration
+    assert helper(None) is None
+    assert helper({"training_capture": {"enabled": "false"}}) is None
+    capture = {"enabled": False, "mode": "personal", "personal_roots": ["private"],
+               "personal_code_roots": []}
+    assert helper({"training_capture": capture})["content_capture_configured"] is False
+    capture.update(enabled=True, personal_roots=[])
+    assert helper({"training_capture": capture})["content_capture_configured"] is False
