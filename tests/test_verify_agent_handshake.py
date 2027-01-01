@@ -56,6 +56,10 @@ def test_hub_readiness_probe_requires_explicit_flag(tmp_path, monkeypatch, capsy
         thread.start()
         cases = [
             (200, b'{"ready":true}', 0),
+            (200, b'{"ready":true,"success":true}', 0),
+            (200, b'{"ready":true,"success":false}', 1),
+            (200, b'{"ready":true,"success":1}', 1),
+            (200, b'{"ready":true,"success":null}', 1),
             (200, b'{"ready":false}', 1),
             (200, b'{"ready":"false"}', 1),
             (200, b'{}', 1),

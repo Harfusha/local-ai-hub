@@ -799,6 +799,8 @@ def probe_hub_readiness() -> tuple[bool, str]:
         try:
             (root / INSTALL_MANIFEST_NAME).lstat()
         except FileNotFoundError:
+            if "success" in data and data["success"] is not True:
+                return False, f"{label} (success not confirmed)"
             return True, f"{label} (ready=True, listener only; installation not verified)"
         identity = read_install_identity(root)
         version = source_hub_version()

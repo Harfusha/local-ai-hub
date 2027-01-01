@@ -48,6 +48,14 @@ plugin cache freshness and legacy launcher processes independently. A passing
 configuration row does not prove that a running Codex session has activated the
 route or refreshed skills/hooks.
 
+Run `python tools/verify_agent_handshake.py --probe-hub --probe-mcp-http`
+from the Hub Python environment to check both listeners. Without an install
+manifest, `--probe-hub` checks listener readiness only. A legacy response
+may omit `success`, but an explicit value must be `true`. With a manifest,
+the probe also requires a matching installation, version and runtime source
+fingerprint. The HTTP probe opens its own MCP session, compares the tool
+catalog with the configured source and closes the session.
+
 ## Requirements
 
 - Windows, macOS or Linux; Python 3.11 or newer with `venv` and `ensurepip`.
