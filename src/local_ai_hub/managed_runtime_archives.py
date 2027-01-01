@@ -56,49 +56,64 @@ def import_runtime_members_from_archives(
             ) from exc
         archive_paths.append(archive.path)
 
-    matches: dict[str, list[tuple[Path, zipfile.ZipInfo]]] = {name: [] for name in wanted}
+    # Keep archives open while streaming members. Never extract archive paths.
+    from contextlib import ExitStack
+    import tarfile
+
+    matches = {name: [] for name in wanted}
     try:
-        for archive_path in archive_paths:
-            with zipfile.ZipFile(archive_path, "r") as archive:
-                for info in archive.infolist():
-                    normalized = PurePosixPath(info.filename)
-                    if (info.filename.startswith(("/", "\\")) or "\\" in info.filename
+        with ExitStack() as stack:
+            for archive_path in archive_paths:
+                if zipfile.is_zipfile(archive_path):
+                    archive = stack.enter_context(zipfile.ZipFile(archive_path, "r"))
+                    entries = archive.infolist()
+                    is_zip = True
+                else:
+                    archive = stack.enter_context(tarfile.open(archive_path, "r:*"))
+                    entries = archive
+                    is_zip = False
+                total_size = 0
+                for index, info in enumerate(entries):
+                    name = info.filename if is_zip else info.name
+                    size = info.file_size if is_zip else info.size
+                    total_size += size
+                    if index >= 100000 or size < 0 or total_size > 32 * 1024**3:
+                        raise ManagedRuntimeArchiveError("managed_runtime_archive_limits_exceeded")
+                    normalized = PurePosixPath(name)
+                    if (name.startswith(("/", "\\")) or "\\" in name
                             or any(part in {"", ".", ".."} for part in normalized.parts)):
                         raise ManagedRuntimeArchiveError("managed_runtime_archive_path_unsafe")
-                    if info.is_dir():
+                    if info.is_dir() if is_zip else info.isdir():
                         continue
                     basename = normalized.name
                     if basename not in wanted:
                         continue
-                    mode = (info.external_attr >> 16) & 0xFFFF
-                    if mode and (mode & 0o170000) not in {0, 0o100000}:
+                    if is_zip:
+                        mode = (info.external_attr >> 16) & 0xFFFF
+                        if mode and (mode & 0o170000) not in {0, 0o100000}:
+                            raise ManagedRuntimeArchiveError("managed_runtime_archive_member_not_regular")
+                        if info.flag_bits & 0x1:
+                            raise ManagedRuntimeArchiveError("managed_runtime_archive_member_encrypted")
+                    elif not info.isfile():
                         raise ManagedRuntimeArchiveError("managed_runtime_archive_member_not_regular")
-                    if info.flag_bits & 0x1:
-                        raise ManagedRuntimeArchiveError("managed_runtime_archive_member_encrypted")
-                    if info.file_size != wanted[basename].size_bytes:
+                    if size != wanted[basename].size_bytes:
                         raise ManagedRuntimeArchiveError("managed_runtime_archive_member_size_mismatch")
-                    matches[basename].append((archive_path, info))
-    except zipfile.BadZipFile as exc:
-        raise ManagedRuntimeArchiveError("managed_runtime_archive_invalid") from exc
+                    matches[basename].append((archive, info, is_zip))
+            if any(not entries for entries in matches.values()):
+                raise ManagedRuntimeArchiveError("managed_runtime_archive_member_missing")
+            if any(len(entries) > 1 for entries in matches.values()):
+                raise ManagedRuntimeArchiveError("managed_runtime_archive_member_ambiguous")
 
-    missing = sorted(name for name, entries in matches.items() if not entries)
-    ambiguous = sorted(name for name, entries in matches.items() if len(entries) > 1)
-    if missing:
-        raise ManagedRuntimeArchiveError("managed_runtime_archive_member_missing")
-    if ambiguous:
-        raise ManagedRuntimeArchiveError("managed_runtime_archive_member_ambiguous")
-
-    imported: dict[str, str] = {}
-    try:
-        with tempfile.TemporaryDirectory(prefix="runtime-unpack-", dir=store.root) as temp_dir:
-            temp_root = Path(temp_dir)
-            for name, ((archive_path, info), member) in (
-                (name, (matches[name][0], wanted[name])) for name in wanted
-            ):
-                temp_path = temp_root / name
-                with zipfile.ZipFile(archive_path, "r") as archive, archive.open(info, "r") as source:
-                    written = 0
-                    with temp_path.open("xb") as output:
+            imported: dict[str, str] = {}
+            with tempfile.TemporaryDirectory(prefix="runtime-unpack-", dir=store.root) as temp_dir:
+                for name, member in wanted.items():
+                    archive, info, is_zip = matches[name][0]
+                    source = archive.open(info, "r") if is_zip else archive.extractfile(info)
+                    if source is None:
+                        raise ManagedRuntimeArchiveError("managed_runtime_archive_member_not_regular")
+                    temp_path = Path(temp_dir) / name
+                    with source, temp_path.open("xb") as output:
+                        written = 0
                         while True:
                             block = source.read(min(1024 * 1024, member.size_bytes - written + 1))
                             if not block:
@@ -109,16 +124,15 @@ def import_runtime_members_from_archives(
                             output.write(block)
                         output.flush()
                         os.fsync(output.fileno())
-                stored = store.import_file(
-                    temp_path, name,
-                    expected_sha256=member.sha256,
-                    size_bytes=member.size_bytes,
-                )
-                imported[f"runtime:{name}"] = str(stored.path)
+                    stored = store.import_file(temp_path, name, expected_sha256=member.sha256,
+                                               size_bytes=member.size_bytes)
+                    imported[f"runtime:{name}"] = str(stored.path)
+            return imported
     except ManagedRuntimeArchiveError:
         raise
+    except (zipfile.BadZipFile, tarfile.TarError) as exc:
+        raise ManagedRuntimeArchiveError("managed_runtime_archive_invalid") from exc
     except Exception as exc:
         raise ManagedRuntimeArchiveError(
             f"managed_runtime_archive_member_import_failed:{type(exc).__name__}"
         ) from exc
-    return imported

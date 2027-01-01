@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 from typing import Any, Callable, Mapping
 from urllib.parse import quote
 
@@ -416,6 +417,31 @@ def parse_stage_receipt(raw: bytes, *, expected_sha256: str) -> PortableStageRec
     return receipt
 
 
+def _stage_posix_executable(source: Path, destination: Path, size: int, digest: str) -> None:
+    """Publish a verified executable copy without changing the shared CAS inode."""
+    fd, temporary = tempfile.mkstemp(prefix=".runtime-stage-", dir=destination.parent)
+    temporary_path = Path(temporary)
+    try:
+        with os.fdopen(fd, "wb") as output, source.open("rb") as input_file:
+            remaining = size
+            while remaining:
+                block = input_file.read(min(1024 * 1024, remaining))
+                if not block:
+                    raise PortablePackError("portable_post_stage_digest_mismatch")
+                output.write(block)
+                remaining -= len(block)
+            if input_file.read(1):
+                raise PortablePackError("portable_post_stage_digest_mismatch")
+            output.flush()
+            os.fsync(output.fileno())
+        if _observe_file(temporary_path) != (size, digest):
+            raise PortablePackError("portable_post_stage_digest_mismatch")
+        os.chmod(temporary_path, 0o755)
+        os.link(temporary_path, destination)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
 def stage_portable_stock_pack(
     raw: bytes, *, expected_sha256: str, profile_id: str,
     actual_capability: Mapping[str, Any], source_locations: Mapping[str, str],
@@ -441,6 +467,20 @@ def stage_portable_stock_pack(
             raise PortablePackError("portable_destination_invalid")
         roots[kind] = root.resolve()
 
+    capability = json.loads(raw)["capability"]
+    executable_digest = None
+    if capability.get("platform") in {"linux", "macos"}:
+        if os.name != "posix":
+            raise PortablePackError("portable_runtime_host_platform_unsupported")
+        target = portable_capability_for_profile(profile_id)
+        if any(capability.get(key) != target[key] for key in ("platform", "architecture", "runtime_revision")):
+            raise PortablePackError("portable_runtime_platform_mismatch")
+        runtime_id = stock.RECIPE_MANIFESTS[profile_id].runtime_id
+        runtime_manifest = stock.RUNTIME_MANIFESTS[runtime_id]
+        executable_digest = runtime_manifest.executable_sha256
+        if sum(member.kind == "runtime" and member.sha256 == executable_digest for member in pack.members) != 1:
+            raise PortablePackError("portable_runtime_executable_ambiguous")
+
     staged: list[StagedMember] = []
     created_paths: list[tuple[Path, int, str]] = []
     try:
@@ -459,6 +499,9 @@ def stage_portable_stock_pack(
             if destination.exists():
                 if _observe_file(destination) != (member.size_bytes, member.sha256):
                     raise PortablePackError("portable_destination_collision")
+                if (member.kind == "runtime" and member.sha256 == executable_digest
+                        and not os.access(destination, os.X_OK)):
+                    raise PortablePackError("portable_runtime_executable_permission_missing")
                 staged.append(StagedMember(member.kind, str(source), str(destination),
                                            member.size_bytes, member.sha256, False))
                 continue
@@ -466,10 +509,16 @@ def stage_portable_stock_pack(
             try:
                 if source.stat().st_dev != root.stat().st_dev:
                     raise PortablePackError("portable_cross_volume_stage_denied")
-                os.link(source, destination)
+                if member.kind == "runtime" and member.sha256 == executable_digest:
+                    _stage_posix_executable(source, destination, member.size_bytes, member.sha256)
+                else:
+                    os.link(source, destination)
             except FileExistsError:
                 if _observe_file(destination) != (member.size_bytes, member.sha256):
                     raise PortablePackError("portable_destination_collision")
+                if (member.kind == "runtime" and member.sha256 == executable_digest
+                        and not os.access(destination, os.X_OK)):
+                    raise PortablePackError("portable_runtime_executable_permission_missing")
                 staged.append(StagedMember(member.kind, str(source), str(destination),
                                            member.size_bytes, member.sha256, False))
                 continue
@@ -1063,7 +1112,11 @@ def install_managed_stock_pack_from_store(
         if runtime_manifest is None:
             raise PortablePackError("managed_runtime_source_unavailable")
         distribution = runtime_manifest.distribution_manifest()
-        if distribution.get("platform") != "windows-amd64":
+        target = portable_capability_for_profile(profile_id)
+        platform = target["platform"]
+        architecture = {"x86_64": "amd64", "aarch64": "arm64"}.get(target["architecture"])
+        if (platform not in {"windows", "linux", "macos"} or architecture is None
+                or distribution.get("platform") != f"{platform}-{architecture}"):
             raise PortablePackError("managed_runtime_source_platform_unsupported")
         from .managed_runtime_archives import import_runtime_members_from_archives
         sources = distribution.get("sources", ())

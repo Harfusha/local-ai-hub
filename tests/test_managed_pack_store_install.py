@@ -253,7 +253,13 @@ def test_managed_install_rejects_duplicate_provenance_member(tmp_path, monkeypat
     assert fetches == []
 
 
-def test_managed_install_extracts_verified_runtime_closure_from_cached_release_archive(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("platform", "architecture", "distribution_platform"), [
+    ("windows", "x86_64", "windows-amd64"),
+    ("linux", "x86_64", "linux-amd64"),
+    ("macos", "aarch64", "macos-arm64"),
+])
+def test_managed_install_extracts_verified_runtime_closure_from_cached_release_archive(
+        tmp_path, monkeypatch, platform, architecture, distribution_platform):
     model_bytes = b"verified model bytes"
     runtime_bytes = b"verified runtime bytes"
     model_digest = hashlib.sha256(model_bytes).hexdigest()
@@ -292,7 +298,7 @@ def test_managed_install_extracts_verified_runtime_closure_from_cached_release_a
         @staticmethod
         def distribution_manifest():
             return {
-                "platform": "windows-amd64",
+                "platform": distribution_platform,
                 "sources": [{
                     "filename": "release.zip", "size_bytes": len(archive_raw),
                     "sha256": archive_sha, "source_url": "https://example.invalid/release.zip",
@@ -302,6 +308,8 @@ def test_managed_install_extracts_verified_runtime_closure_from_cached_release_a
     monkeypatch.setitem(install.stock.RUNTIME_MANIFESTS, "cpu", _Runtime())
     monkeypatch.setitem(install.stock.RECIPE_MANIFESTS, "synthetic-profile",
                         install.stock.RECIPE_MANIFESTS["gemma-cpu-short-4k"])
+    monkeypatch.setattr(install, "portable_capability_for_profile",
+                        lambda _profile: {"platform": platform, "architecture": architecture})
     monkeypatch.setattr(install.stock, "_profile", lambda _id: {"runtime": {"accelerator": "cpu"}})
     model_path = tmp_path / "model.gguf"
     model_path.write_bytes(model_bytes)

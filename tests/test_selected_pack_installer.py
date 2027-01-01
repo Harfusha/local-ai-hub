@@ -466,3 +466,76 @@ def test_stage_failure_after_first_link_removes_only_new_links(monkeypatch, tmp_
     assert len(attempted_destinations) == 2
     assert all(not path.exists() for path in attempted_destinations)
     assert preexisting.read_bytes() == data["target.gguf"]
+
+
+def test_posix_executable_is_private_verified_and_never_overwrites(tmp_path):
+    source = tmp_path / "cas"
+    source.write_bytes(b"runtime")
+    destination = tmp_path / "llama-server"
+    digest = hashlib.sha256(b"runtime").hexdigest()
+    original_mode = source.stat().st_mode
+    install._stage_posix_executable(source, destination, 7, digest)
+    assert destination.read_bytes() == b"runtime"
+    assert not destination.samefile(source)
+    assert source.stat().st_mode == original_mode
+    if install.os.name == "posix":
+        assert destination.stat().st_mode & 0o111
+    with pytest.raises(FileExistsError):
+        install._stage_posix_executable(source, destination, 7, digest)
+    assert destination.read_bytes() == b"runtime"
+    assert not list(tmp_path.glob(".runtime-stage-*"))
+
+
+def test_posix_executable_rejects_changed_bytes_without_publishing(tmp_path):
+    source = tmp_path / "cas"
+    source.write_bytes(b"changed")
+    destination = tmp_path / "llama-server"
+    with pytest.raises(install.PortablePackError, match="digest_mismatch"):
+        install._stage_posix_executable(source, destination, 7, "0" * 64)
+    assert not destination.exists()
+    assert not list(tmp_path.glob(".runtime-stage-*"))
+
+
+def test_posix_stage_uses_pinned_executable_and_rolls_back(tmp_path, monkeypatch):
+    import json
+    import os
+    from types import SimpleNamespace
+
+    class PosixOps:
+        name = "posix"
+        executable = True
+
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+        def access(self, *_args):
+            return self.executable
+
+    ops = PosixOps()
+    monkeypatch.setattr(install, "os", ops)
+    source = tmp_path / "llama-server"
+    source.write_bytes(b"runtime")
+    digest = hashlib.sha256(b"runtime").hexdigest()
+    member = install.PackMember("runtime", source.name, 7, digest)
+    capability = {"platform": "linux", "architecture": "x86_64", "runtime_revision": "a" * 40}
+    raw = json.dumps({"capability": capability}).encode()
+    pack = install.PortableStockPack("b" * 64, "test-profile", "c" * 64, (member,), {}, raw)
+    monkeypatch.setattr(install, "_read_manifest", lambda *_args: pack)
+    monkeypatch.setattr(install, "_capability_matches", lambda *_args: True)
+    monkeypatch.setattr(install, "portable_capability_for_profile", lambda *_args: capability)
+    monkeypatch.setitem(install.stock.RECIPE_MANIFESTS, "test-profile", SimpleNamespace(runtime_id="test"))
+    monkeypatch.setitem(install.stock.RUNTIME_MANIFESTS, "test", SimpleNamespace(executable_sha256=digest))
+    kwargs = dict(expected_sha256="b" * 64, profile_id="test-profile", actual_capability=capability,
+                  source_locations={"runtime:llama-server": str(source)},
+                  model_root=str(tmp_path / "models"), runtime_root=str(tmp_path / "runtime"))
+    receipt = install.stage_portable_stock_pack(raw, **kwargs)
+    destination = tmp_path / "runtime" / source.name
+    assert destination.read_bytes() == source.read_bytes()
+    assert not destination.samefile(source)
+    ops.executable = False
+    with pytest.raises(install.PortablePackError, match="executable_permission_missing"):
+        install.stage_portable_stock_pack(raw, **kwargs)
+    install.rollback_portable_stage(receipt, model_root=kwargs["model_root"],
+                                    runtime_root=kwargs["runtime_root"], owner_idle=lambda: True)
+    assert not destination.exists()
+    assert source.read_bytes() == b"runtime"

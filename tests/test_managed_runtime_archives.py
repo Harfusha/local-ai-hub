@@ -88,3 +88,35 @@ def test_member_digest_mismatch_fails_cas_import(tmp_path):
 
     with pytest.raises(ManagedRuntimeArchiveError, match="member_import_failed:ArtifactIntegrityError"):
         import_runtime_members_from_archives(store, [bad], [_source(archive_path)])
+
+@pytest.mark.parametrize("kind", ["regular", "traversal", "symlink", "duplicate", "bad_hash"])
+def test_tar_runtime_closure_is_verified_without_path_extraction(tmp_path, kind):
+    import io
+    import tarfile
+
+    payload = b"native executable"
+    archive_path = tmp_path / "runtime.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        info = tarfile.TarInfo("../llama-server" if kind == "traversal" else "bin/llama-server")
+        if kind == "symlink":
+            info.type = tarfile.SYMTYPE
+            info.linkname = "/outside"
+            archive.addfile(info)
+        else:
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+            if kind == "duplicate":
+                archive.addfile(info, io.BytesIO(payload))
+    store = _cached_store(tmp_path, archive_path)
+    member = _member("llama-server", payload)
+    if kind == "bad_hash":
+        member = PackMember("runtime", member.name, member.size_bytes, "0" * 64)
+    if kind == "regular":
+        result = import_runtime_members_from_archives(store, [member], [_source(archive_path)])
+        assert Path(result["runtime:llama-server"]).read_bytes() == payload
+    else:
+        errors = {"traversal": "path_unsafe", "symlink": "member_not_regular",
+                  "duplicate": "member_ambiguous", "bad_hash": "ArtifactIntegrityError"}
+        with pytest.raises(ManagedRuntimeArchiveError, match=errors[kind]):
+            import_runtime_members_from_archives(store, [member], [_source(archive_path)])
+    assert not (tmp_path / "llama-server").exists()
