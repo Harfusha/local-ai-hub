@@ -33,6 +33,8 @@ def role_review_counts(database: Path, roles=TRAINING_ROLES) -> dict:
                json_extract(a.event_json, '$.approved_proposal.task'),
                json_type(a.event_json, '$.human_approved') = 'true',
                json_extract(e.sample_json, '$.role'),
+               json_type(a.event_json, '$.review_receipt') = 'object',
+               json_extract(a.event_json, '$.decision'),
                (json_type(a.event_json, '$.reviewer') = 'text'
                 AND length(trim(json_extract(a.event_json, '$.reviewer'))) > 0
                 AND json_type(a.event_json, '$.reason') = 'text'
@@ -47,9 +49,11 @@ def role_review_counts(database: Path, roles=TRAINING_ROLES) -> dict:
     """
     with closing(sqlite3.connect(uri, uri=True)) as db:
         decision_roles = {category.value for category in DecisionCategory}
-        for stage, tasks, group, task, verified, proposal_type, chosen_task, human, sample_role, reviewed in db.execute(query):
+        for stage, tasks, group, task, verified, proposal_type, chosen_task, human, sample_role, receipt, decision, reviewed in db.execute(query):
             bound_task = chosen_task if proposal_type not in (None, "null") else task
-            bound = verified and reviewed and (proposal_type in (None, "null") or human)
+            teacher_bound = bool(verified) and bool(human) and reviewed and proposal_type == "object" and bool(receipt)
+            direct_decision = reviewed and not verified and proposal_type in (None, "null") and decision in (None, "human_approved")
+            direct_embedding = reviewed and bool(human) and decision == "human_approved" and proposal_type in (None, "null")
             task_roles = set(json.loads(tasks))
             category = sample_role if sample_role in decision_roles and sample_role in task_roles else None
             if category:
@@ -63,6 +67,14 @@ def role_review_counts(database: Path, roles=TRAINING_ROLES) -> dict:
                     entry["groups_by_stage"].setdefault(stage, set()).add(group)
                 if stage == "approved":
                     expected_task = "decision" if role == category else role
+                    if role == "preprocessing":
+                        bound = teacher_bound
+                    elif role == "embedding":
+                        bound = direct_embedding or teacher_bound
+                    elif role == "decision" or role in decision_roles:
+                        bound = direct_decision or teacher_bound
+                    else:
+                        bound = direct_embedding or teacher_bound
                     if (bound and bound_task == expected_task
                             and isinstance(group, str) and group.strip()):
                         entry["approved_groups"].add(group)

@@ -23,7 +23,7 @@ def test_manifest_preflight_rejects_retrospective_labels(tmp_path):
         records.append(record["record_id"])
     for record_id in records:
         store.transition(record_id, "normalized", {"normalizer": "fixture"})
-        store.transition(record_id, "candidate", {"task": "decision", "teacher_verified": True})
+        store.transition(record_id, "candidate", {"task": "decision", "teacher_verified": False})
         store.transition(record_id, "approved", {"reviewer": "fixture", "reason": "synthetic", "label": "a"})
     assert store.build_manifest(task_type="decision")["examples"]
     report = manifest_preflight(database, ("decision",))
@@ -44,7 +44,7 @@ def test_manifest_preflight_uses_real_split_builder_without_writes(tmp_path):
             "group_id": f"group-{index}", "provenance": {"source": "synthetic-fixture"}},
             capture_authorized=True)
         store.transition(record["record_id"], "normalized", {"normalizer": "fixture"})
-        store.transition(record["record_id"], "candidate", {"task": "decision", "teacher_verified": True})
+        store.transition(record["record_id"], "candidate", {"task": "decision", "teacher_verified": False})
         store.transition(record["record_id"], "approved", {"reviewer": "fixture", "reason": "synthetic", "label": "a"})
     expected = store.build_manifest(task_type="decision", split_policy="forward_available_v1")
     report = manifest_preflight(database, ("decision", "embedding"))
@@ -76,15 +76,20 @@ def test_readiness_counts_approved_groups_without_exposing_samples(tmp_path):
             ("two", "approved", '["embedding"]', "a"),
             ("three", "raw", '["embedding", "decision"]', "b"),
         ])
-        for record in ("one", "two"):
+        for record, candidate, approval in (
+            ("one", '{"task":"embedding","teacher_verified":true}',
+             '{"reviewer":"fixture","reason":"checked","label":"{}"}'),
+            ("two", '{"task":"embedding","teacher_verified":false}',
+             '{"decision":"human_approved","human_approved":true,"reviewer":"fixture","reason":"checked","label":"{}"}'),
+        ):
             db.execute("INSERT INTO example_events(record_id, stage, event_json) VALUES (?, 'candidate', ?)",
-                       (record, '{"task":"embedding","teacher_verified":true}'))
+                       (record, candidate))
             db.execute("INSERT INTO example_events(record_id, stage, event_json) VALUES (?, 'approved', ?)",
-                       (record, '{"reviewer":"fixture","reason":"checked","label":"{}"}'))
+                       (record, approval))
     result = readiness(database, {"embedding": 3, "decision": 2})
     assert result["roles"]["embedding"] == {
         "stages": {"approved": 2, "raw": 1}, "groups_by_stage": {"approved": 1, "raw": 1},
-        "approved_groups": 1, "unbound_approved_examples": 0,
+        "approved_groups": 1, "unbound_approved_examples": 1,
         "target_groups": 3, "missing_groups": 2,
         "minimum_groups_for_split": 3, "missing_approved_groups_for_split": 2,
     }
@@ -172,7 +177,7 @@ def test_decision_review_counts_bind_specific_category(tmp_path):
         }, capture_authorized=True)
         for stage, event in (
             ("normalized", {"fixture": True}),
-            ("candidate", {"task": "decision", "teacher_verified": True}),
+            ("candidate", {"task": "decision", "teacher_verified": False}),
             ("approved", {"reviewer": "fixture", "reason": "checked", "label": "compact"}),
         ):
             store.transition(row["record_id"], stage, event)

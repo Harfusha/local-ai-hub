@@ -131,7 +131,8 @@ def test_pipeline_status_separates_role_approvals_and_unavailable_review(tmp_pat
     app = AppStatusMixin()
     app.model_pipeline = store
     review = app._model_training_pipeline_status()["role_review"]
-    assert review["roles"]["embedding"]["approved_groups"] == 1
+    assert review["roles"]["embedding"]["approved_groups"] == 0
+    assert review["roles"]["embedding"]["unbound_approved_examples"] == 1
     assert review["roles"]["decision"]["approved_groups"] == 0
     assert review["roles"]["decision"]["unbound_approved_examples"] == 1
 
