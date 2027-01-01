@@ -36,6 +36,27 @@ def test_catalog_variant_accepts_mixed_unchanged_fields():
             catalog_recipe_variant(base, recipe)
 
 
+def test_combined_catalog_variants_can_be_projected_without_allowing_new_values():
+    from local_ai_hub.recipe_stock_command import catalog_recipe_variant
+
+    candidate = next(c for c in selected_stock_recipe_candidates("preprocessing")
+                     if c["id"] == "gemma-cpu-short-4k")
+    changes = {"flash_attention": "on", "cache_type_k": "q8_0"}
+    recipe = {**candidate["recipe"], **changes}
+    assert catalog_recipe_variant(candidate, recipe) == changes
+    with pytest.raises(ValueError, match="config_unsupported"):
+        catalog_recipe_variant(candidate, {**recipe, "cache_type_k": "q4_0"})
+    with pytest.raises(ValueError, match="config_unsupported"):
+        catalog_recipe_variant(candidate, {**recipe, "threads": True})
+
+    projected = {**candidate, "recipe": recipe, "experiment_options": [], "qualification_status": "qualified"}
+    spec = {"role": "preprocessing", "workload": {"suite_id": "test", "data_sha256": "a" * 64},
+            "seed": 1, "methodology": {"id": "test-v1"}, "config": recipe}
+    identity = canonical_experiment_identity(projected, spec)
+    resolved = resolve_stock_recipe_profile(projected, spec, identity, authorized_experiment_id=identity)
+    assert all(resolved["route_settings"][key] == value for key, value in changes.items())
+
+
 def test_cpu_attention_variants_resolve_only_for_declared_profile():
     from local_ai_hub.recipe_stock_command import catalog_recipe_variant
 

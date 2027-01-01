@@ -25,19 +25,32 @@ def _stock_parameter_allowed(profile_id: Any, original: Mapping[str, Any], key: 
 
 
 def catalog_recipe_variant(base: Mapping[str, Any], recipe: Mapping[str, Any]) -> dict[str, Any]:
-    """Accept only the base recipe or an exact supported catalog change."""
+    """Accept only the base or combinations of exact, allowed catalog changes."""
     original = base["recipe"]
-    if recipe == original:
-        return {}
+    def same(left: Any, right: Any) -> bool:
+        return type(left) is type(right) and left == right
+
     if not isinstance(recipe, Mapping) or set(recipe) != set(original):
         raise ValueError("recipe_stock_config_unsupported")
+    changed = {key: value for key, value in recipe.items() if not same(value, original[key])}
+    if not changed:
+        return {}
+    batch, micro = recipe.get("batch_size"), recipe.get("ubatch_size")
+    if type(batch) is int and type(micro) is int and not 0 < micro <= batch:
+        raise ValueError("recipe_stock_config_unsupported")
+    covered = set()
     for option in base.get("experiment_options", ()):
         changes = option.get("parameters", {})
-        if changes and {**original, **changes} == recipe:
-            if (all(_stock_parameter_allowed(base.get("source_profile_id"), original, key, value)
-                    for key, value in changes.items())
-                    and any(value != original[key] for key, value in changes.items())):
-                return dict(changes)
+        if not isinstance(changes, Mapping) or not changes:
+            continue
+        if not all(key in original and _stock_parameter_allowed(base.get("source_profile_id"), original, key, value)
+                   and same(recipe[key], value) for key, value in changes.items()):
+            continue
+        if set(changed) <= set(changes):
+            return dict(changes)
+        covered.update(key for key in changes if key in changed)
+    if covered == set(changed):
+        return changed
     raise ValueError("recipe_stock_config_unsupported")
 
 
