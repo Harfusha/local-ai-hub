@@ -33,6 +33,19 @@ def _load_model(path: Path, expected: str, role: str, options: list[str]):
     return model
 
 
+def confusion_matrix(cases: dict, options: list[str]) -> dict:
+    """Count expected versus predicted labels, including explicit abstentions."""
+    labels = [*options, "ABSTAIN"]
+    matrix = {label: dict.fromkeys(labels, 0) for label in labels}
+    for case in cases.values():
+        expected = case["expected"]
+        predicted = "ABSTAIN" if case["abstained"] else case["prediction"]
+        if expected not in matrix or predicted not in matrix:
+            raise ValueError("shadow case has an invalid label")
+        matrix[expected][predicted] += 1
+    return matrix
+
+
 def benchmark_shadow(manifest: Path, manifest_sha256: str, role: str, *,
                      baseline: Path, baseline_sha256: str, candidate: Path,
                      candidate_sha256: str, repetitions: int = 1) -> dict:
@@ -73,11 +86,12 @@ def benchmark_shadow(manifest: Path, manifest_sha256: str, role: str, *,
         timings = measure_cpu_inference(predict, cases * repetitions, warmups=0)
         cpu_seconds = time.process_time() - cpu_start
         results[arm] = {"artifact_sha256": digest, "quality": _metrics(measured),
+                        "confusion_matrix": confusion_matrix(measured, options),
                         "cold_load_and_predict_ms": cold_ms, "warm": timings,
                         "cpu_seconds": cpu_seconds,
                         "process_memory": {"before": before, "after_cold": after_cold,
                                            "after_warm": _process_memory()}}
-    return {"schema": "decision-shadow-development-v1", "role": role, "contract_version": versions.pop(),
+    return {"schema": "decision-shadow-development-v2", "role": role, "contract_version": versions.pop(),
             "manifest_sha256": identity, "split": "dev", "repetitions": repetitions,
             "arms": results, "qualification": "not_assessed", "activation": "not_performed",
             "memory_scope": "whole_process_lifetime_peak_not_model_exclusive"}
