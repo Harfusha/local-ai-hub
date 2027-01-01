@@ -1,5 +1,21 @@
 # Shared training service
 
+## Input preflight
+
+Use `python -m tools.model_training.training_preflight --help` for options.
+The command checks existing inputs without opening the job database or starting
+a trainer. Supply the
+absolute manifest path and its independently recorded file SHA-256. Decision
+also requires `--role`. Nomic requires `--approved` and `--dataset`.
+Qwen and Gemma require `--approved` and check the local base snapshot.
+For example, use `training_preflight decision --manifest PATH --manifest-sha256
+SHA256 --role context_budget` after the Python module prefix above.
+
+The JSON result contains aggregate split counts and identities only. Exit code
+2 means the inputs were rejected. Snapshot hashing and dataset validation can
+read substantial local files. A successful preflight grants no resource
+admission, training, qualification or activation authority.
+
 Preprocessing Qwen training requires the sealed approved pipeline manifest.
 The shared service supplies it automatically. For the direct CLI, pass
 `train --manifest RUN_JSON --approved-manifest APPROVED_JSON`.
