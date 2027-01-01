@@ -292,6 +292,30 @@ def merge_overlapping_evidence(
                 except (OSError, PermissionError):
                     fallback_reason = "disk_read_failed"
 
+            if not snapshot_verified and any(
+                isinstance(item.get("evidence_id"), str) and item.get("evidence_id")
+                and "text" not in item and "content" not in item
+                for item in cluster
+            ):
+                # Progressive-disclosure rows carry individual retrieval IDs
+                # but no in-memory source text. Without a verified disk slice,
+                # a merged row would invent blank lines and replace those IDs.
+                # Preserve the original records and any literal sibling text.
+                for item in cluster:
+                    retained = dict(item)
+                    retained.update(
+                        snapshot_verified=False,
+                        revision_verified=False,
+                        freshness="stale" if freshness == "stale" or item.get("freshness") == "stale" else "unverified",
+                        merge_skipped_reason="metadata_only_source_unverified",
+                    )
+                    for field in ("read_at", "slice_recovery", "projection_recovery"):
+                        retained.pop(field, None)
+                    if fallback_reason:
+                        retained["fallback_reason"] = fallback_reason
+                    result.append(retained)
+                continue
+
             if not snapshot_verified:
                 line_map: dict[int, str] = {}
                 for item in cluster:
@@ -328,7 +352,7 @@ def merge_overlapping_evidence(
             # These fields describe the new merge and must never survive from
             # an input record when this merge cannot substantiate them.
             for field in ("read_at", "slice_recovery", "projection_recovery", "fallback_reason",
-                          "original_end_line", "truncation_reason"):
+                          "original_end_line", "truncation_reason", "merge_skipped_reason"):
                 merged_item.pop(field, None)
             merged_item["start_line"] = cluster_start
             merged_item["end_line"] = cluster_end
