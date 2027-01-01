@@ -13,6 +13,7 @@ from .vision_contracts import (
     VISION_MAX_BUNDLE_CHARS,
     VISION_MAX_IMAGE_BYTES,
     VISION_MAX_IMAGE_CHARS,
+    frontend_review_prompt,
     image_dimensions,
 )
 
@@ -443,24 +444,7 @@ def prepare_vision_inputs(
             accessibility_value = frontend_bundle.get("accessibility") or {}
             styles_value = frontend_bundle.get("computed_styles") or {}
             runtime_value = frontend_bundle.get("runtime") or {}
-            review_prompt = prompt
-            if isinstance(dom_value, dict) and (
-                dom_value.get("review_completeness") == "partial"
-                or dom_value.get("projection_truncated") is True
-                or dom_value.get("coverage_incomplete") is True
-            ):
-                review_prompt = (
-                    f"{prompt}\n\n"
-                    "Evidence scope: the captured DOM is a partial projection. Review only the included evidence, "
-                    "do not infer that omitted page content is absent, and state that conclusions are limited to "
-                    "the captured projection."
-                )
-            if isinstance(dom_value, dict) and dom_value.get("redaction") == "deterministic":
-                review_prompt = (
-                    f"{review_prompt}\n\n"
-                    "Privacy scope: deterministic redaction masked recognized values. Masked values are unknown; "
-                    "do not infer or reconstruct them. Conclusions cannot depend on redacted text."
-                )
+            review_prompt = frontend_review_prompt(prompt, dom_value)
             model_context = build_model_context(
                 prompt=review_prompt,
                 screenshot_data_url=images[0] if images else "",

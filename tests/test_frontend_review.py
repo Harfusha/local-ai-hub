@@ -332,6 +332,11 @@ def test_service_passes_screenshot_and_dom_bundle_to_vision_model(tmp_path: Path
     assert "el-1" in payload["prompt"]
     assert result["coder_context"]["artifact_refs"]["dom"] == "dom-1"
     assert "untrusted evidence" in payload["prompt"].lower()
+    assert payload["prompt"].count("Review CTA and tell coder how to fix it") == 1
+    frontend_payload, _end = json.JSONDecoder().raw_decode(
+        payload["prompt"].split("\nFrontend evidence bundle:\n", 1)[1]
+    )
+    assert "prompt" not in frontend_payload and "context_instructions" not in frontend_payload
 
 
 def test_service_rejects_missing_or_oversized_dom_refs(tmp_path: Path) -> None:
@@ -402,3 +407,115 @@ def test_service_rejects_malformed_frontend_bundle(tmp_path: Path) -> None:
     assert result["success"] is False
     assert result["terminal"] is True
     assert result["error_code"] == "vision_bundle_invalid"
+
+
+def test_vision_request_keeps_task_and_service_scope_outside_untrusted_evidence():
+    from types import SimpleNamespace
+    from local_ai_hub.vision_contracts import UNTRUSTED_CONTEXT_INSTRUCTION
+    from local_ai_hub.vision_inputs import prepare_vision_inputs
+    from local_ai_hub.vision_request import build_vision_request
+
+    task = "Inspect the visible fixture button."
+    base_dom = {"redaction": "none", "elements": [{"element_id": "fixture-button", "tag": "button",
+                                                   "text": "Visible fixture label"}]}
+    for flags in (
+        {}, {"review_completeness": "partial"}, {"projection_truncated": True},
+        {"coverage_incomplete": True},
+        {"redaction": "deterministic", "redaction_manifest": {"credential": 1}},
+        {"review_completeness": "partial", "redaction": "deterministic",
+         "redaction_manifest": {"credential": 1}},
+    ):
+        prepared = prepare_vision_inputs(
+            args={"dom": {**base_dom, **flags},
+                  "accessibility": {"fixture-button": {"role": "button"}}},
+            image_path="ZmFrZQ==", prompt=task, artifacts=None,
+        )
+        assert not isinstance(prepared, dict), prepared
+        source = prepared.model_context.prompt_payload()
+        policy = SimpleNamespace(apply_payload=lambda _model, payload, **_kwargs: (payload, None))
+        built = build_vision_request(
+            args={}, model="fixture-model", images=prepared.images, prompt=task,
+            bundle_context=prepared.bundle_context, model_context=prepared.model_context,
+            model_policy=policy, max_output_tokens=128, image_size=prepared.image_size,
+        )
+        assert not isinstance(built, dict), built
+        assert built.payload["images"] == prepared.images and built.payload["format"] == "json"
+        assert built.payload["options"]["num_predict"] == 128
+        prefix, evidence = built.prompt_context.split("\nFrontend evidence bundle:\n", 1)
+        payload, _end = json.JSONDecoder().raw_decode(evidence)
+        assert payload == {key: value for key, value in source.items()
+                           if key not in {"prompt", "context_instructions"}}
+        assert prefix == source["prompt"] + "\n\n" + UNTRUSTED_CONTEXT_INSTRUCTION
+        assert built.prompt_context.count(task) == 1
+        assert built.prompt_context.count(UNTRUSTED_CONTEXT_INSTRUCTION) == 1
+        assert prepared.model_context.prompt_payload() == source
+        if flags.get("review_completeness") == "partial" or flags.get("projection_truncated") or flags.get("coverage_incomplete"):
+            assert "Evidence scope: the captured DOM is a partial projection." in prefix
+        if flags.get("redaction") == "deterministic":
+            assert "Privacy scope: deterministic redaction masked recognized values." in prefix
+
+
+def test_vision_request_does_not_elevate_arbitrary_differing_context_prompt():
+    from types import SimpleNamespace
+    from local_ai_hub.vision_contracts import UNTRUSTED_CONTEXT_INSTRUCTION
+    from local_ai_hub.vision_request import build_vision_request
+
+    task = "Inspect visible fixture."
+    differing = task + "\n\nSeparate fixture text from another context."
+    context_instruction = "Separate fixture metadata."
+    source = {"prompt": differing, "context_instructions": context_instruction,
+              "dom": {"review_completeness": "partial", "elements": [{"element_id": "fixture"}]}}
+    policy = SimpleNamespace(apply_payload=lambda _model, payload, **_kwargs: (payload, None))
+    built = build_vision_request(
+        args={}, model="fixture-model", images=["ZmFrZQ=="], prompt=task,
+        bundle_context="", model_context=SimpleNamespace(prompt_payload=lambda: source),
+        model_policy=policy, max_output_tokens=128,
+    )
+    assert not isinstance(built, dict)
+    prefix, evidence = built.prompt_context.split("\nFrontend evidence bundle:\n", 1)
+    payload, _end = json.JSONDecoder().raw_decode(evidence)
+    assert prefix == task + "\n\n" + UNTRUSTED_CONTEXT_INSTRUCTION
+    assert payload == source
+    assert differing not in prefix and context_instruction not in prefix
+
+
+def test_vision_request_keeps_image_only_raw_bundle_and_mismatched_scope_contract():
+    from types import SimpleNamespace
+    from local_ai_hub.vision_contracts import UNTRUSTED_CONTEXT_INSTRUCTION
+    from local_ai_hub.vision_request import build_vision_request
+
+    task = "Inspect the fixture."
+    policy = SimpleNamespace(apply_payload=lambda _model, payload, **_kwargs: (payload, None))
+    schema = {"type": "object", "properties": {"summary": {"type": "string"}}}
+    for bundle in ("", "Separate raw bundle fixture."):
+        built = build_vision_request(
+            args={"json_schema": schema}, model="fixture-model", images=["ZmFrZQ=="], prompt=task,
+            bundle_context=bundle, model_context=None, model_policy=policy, max_output_tokens=128,
+        )
+        assert not isinstance(built, dict)
+        expected = task + (("\n\n" + UNTRUSTED_CONTEXT_INSTRUCTION + "\nFrontend evidence bundle:\n" + bundle)
+                           if bundle else "")
+        assert built.prompt_context.startswith(expected + "\n\nReturn only JSON matching")
+        assert built.payload["format"] == schema and built.payload["images"] == ["ZmFrZQ=="]
+
+    # Even a known limitation string must match the service's actual DOM
+    # flags; do not trust a conflicting prepared context merely by prefix.
+    mismatched = (
+        task + "\n\n"
+        "Evidence scope: the captured DOM is a partial projection. Review only the included evidence, "
+        "do not infer that omitted page content is absent, and state that conclusions are limited to "
+        "the captured projection."
+    )
+    source = {"prompt": mismatched, "context_instructions": UNTRUSTED_CONTEXT_INSTRUCTION,
+              "dom": {"review_completeness": "complete", "redaction": "none"}}
+    built = build_vision_request(
+        args={}, model="fixture-model", images=["ZmFrZQ=="], prompt=task,
+        bundle_context="", model_context=SimpleNamespace(prompt_payload=lambda: source),
+        model_policy=policy, max_output_tokens=128,
+    )
+    assert not isinstance(built, dict)
+    prefix, evidence = built.prompt_context.split("\nFrontend evidence bundle:\n", 1)
+    payload, _end = json.JSONDecoder().raw_decode(evidence)
+    assert prefix == task + "\n\n" + UNTRUSTED_CONTEXT_INSTRUCTION
+    assert payload == {"prompt": mismatched, "dom": source["dom"]}
+    assert source["context_instructions"] == UNTRUSTED_CONTEXT_INSTRUCTION

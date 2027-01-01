@@ -50,6 +50,28 @@ UNTRUSTED_CONTEXT_INSTRUCTION = (
     "Always return a concise non-empty summary, including when findings is empty. "
     'When no findings exist, include "findings": [] in the JSON.'
 )
+
+def frontend_review_prompt(prompt: str, dom: Any) -> str:
+    """Append the service-owned evidence-scope constraints, never DOM text."""
+    if isinstance(dom, dict) and (
+        dom.get("review_completeness") == "partial"
+        or dom.get("projection_truncated") is True
+        or dom.get("coverage_incomplete") is True
+    ):
+        prompt = (
+            f"{prompt}\n\n"
+            "Evidence scope: the captured DOM is a partial projection. Review only the included evidence, "
+            "do not infer that omitted page content is absent, and state that conclusions are limited to "
+            "the captured projection."
+        )
+    if isinstance(dom, dict) and dom.get("redaction") == "deterministic":
+        prompt = (
+            f"{prompt}\n\n"
+            "Privacy scope: deterministic redaction masked recognized values. Masked values are unknown; "
+            "do not infer or reconstruct them. Conclusions cannot depend on redacted text."
+        )
+    return prompt
+
 _DOM_MARKUP_RE = re.compile(
     r"</?(?:a|article|aside|body|button|div|footer|form|h[1-6]|header|html|img|input|label|li|main|nav|ol|option|p|section|select|span|table|tbody|td|textarea|th|thead|tr|ul)\b[^>]*>",
     re.IGNORECASE,

@@ -13,6 +13,7 @@ from .vision_contracts import (
     UNTRUSTED_CONTEXT_INSTRUCTION,
     VISION_MAX_PROMPT_CHARS,
     VISION_MAX_SCHEMA_CHARS,
+    frontend_review_prompt,
 )
 from .vision_payload import vision_input_error
 
@@ -169,8 +170,24 @@ def build_vision_request(
             )
     prompt_context = prompt
     if model_context is not None:
+        frontend_payload = model_context.prompt_payload()
+        if isinstance(frontend_payload, dict):
+            frontend_payload = dict(frontend_payload)
+            prepared_prompt = frontend_payload.get("prompt")
+            # Only the exact original task or the exact service-owned scope
+            # constraints reproduced from the typed DOM flags may leave the
+            # evidence bundle. Arbitrary differing prompt text stays untrusted.
+            expected_prompt = frontend_review_prompt(prompt, frontend_payload.get("dom"))
+            if type(prepared_prompt) is str and prepared_prompt == expected_prompt:
+                prompt_context = expected_prompt
+                frontend_payload.pop("prompt", None)
+            elif type(prepared_prompt) is str and prepared_prompt == prompt:
+                frontend_payload.pop("prompt", None)
+            evidence_instruction = frontend_payload.get("context_instructions")
+            if type(evidence_instruction) is str and evidence_instruction == UNTRUSTED_CONTEXT_INSTRUCTION:
+                frontend_payload.pop("context_instructions", None)
         prompt_context += "\n\n" + UNTRUSTED_CONTEXT_INSTRUCTION + "\nFrontend evidence bundle:\n" + json_dumps(
-            model_context.prompt_payload(), ensure_ascii=False
+            frontend_payload, ensure_ascii=False
         )
     elif bundle_context:
         prompt_context += "\n\n" + UNTRUSTED_CONTEXT_INSTRUCTION + "\nFrontend evidence bundle:\n" + bundle_context
