@@ -8,7 +8,12 @@ deduplicated groups by local record creation time and rejects overlapping or
 tied boundaries. The manifest binds each capture timestamp and the policy.
 This measures ingestion order, which may differ from source event time.
 It does not prove that labels were available at the historical cutoff.
-Check label availability and source provenance separately for forward tests.
+For strict forward evaluation select `--split-policy forward_available_v1`.
+This additionally requires final training approvals before the first dev
+capture and dev approvals before the first test capture. It rejects missing,
+invalid or late approval timestamps. It uses local event timestamps, so source
+event-time provenance still needs separate verification. Retrospective bulk
+labeling will usually fail this policy.
 
 ## Annotation group planning
 

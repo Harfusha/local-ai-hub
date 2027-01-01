@@ -90,3 +90,23 @@ def test_time_split_reaches_cpu_training_and_rejects_bad_times(tmp_path):
     manifest["examples"][0]["capture_time"] = float("nan")
     with pytest.raises(ValueError, match="invalid capture timestamp"):
         validate_capture_time_split(manifest)
+
+
+def test_forward_split_requires_labels_available_before_next_split(tmp_path):
+    from tools.model_training.train_decision_classical import train_manifest
+
+    store, ids = fixture_store(tmp_path)
+    with pytest.raises(ValueError, match="labels unavailable"):
+        store.build_manifest(task_type="decision", split_policy="forward_available_v1")
+    with closing(sqlite3.connect(store.path)) as db:
+        db.executemany("UPDATE example_events SET created_at=? WHERE record_id=? AND stage='approved'",
+                       [(100.5 + index, rid) for index, rid in enumerate(ids)])
+        db.commit()
+    manifest = store.build_manifest(task_type="decision", split_policy="forward_available_v1")
+    artifact, report = train_manifest(manifest, role="decision")
+    assert artifact and report
+    with closing(sqlite3.connect(store.path)) as db:
+        db.execute("UPDATE example_events SET created_at=109 WHERE record_id=? AND stage='approved'", (ids[8],))
+        db.commit()
+    with pytest.raises(ValueError, match="labels unavailable"):
+        store.build_manifest(task_type="decision", split_policy="forward_available_v1")

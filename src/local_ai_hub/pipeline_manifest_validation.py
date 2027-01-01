@@ -16,9 +16,10 @@ def validate_capture_time_split(manifest: Mapping) -> None:
     """Check declared chronological splits; legacy hash manifests have no policy."""
     if "split_policy" not in manifest:
         return
-    if manifest["split_policy"] != "capture_time_v1":
+    if manifest["split_policy"] not in ("capture_time_v1", "forward_available_v1"):
         raise ValueError("unsupported pipeline split policy")
     ranges = {split: [] for split in ("train", "dev", "test")}
+    approvals = {split: [] for split in ranges}
     examples = manifest.get("examples")
     if not isinstance(examples, list) or not examples:
         raise ValueError("capture-time split requires examples")
@@ -29,9 +30,22 @@ def validate_capture_time_split(manifest: Mapping) -> None:
         if type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp <= 0:
             raise ValueError("invalid capture timestamp")
         ranges[row["split"]].append(stamp)
+        if manifest["split_policy"] == "forward_available_v1":
+            events = row.get("events")
+            if (not isinstance(events, list) or not events or not isinstance(events[-1], Mapping)
+                    or events[-1].get("stage") != "approved"):
+                raise ValueError("forward split requires final approval timestamps")
+            approved = events[-1].get("created_at")
+            if (type(approved) not in (int, float) or not math.isfinite(approved) or approved < stamp):
+                raise ValueError("invalid approval timestamp")
+            approvals[row["split"]].append(approved)
     if (not all(ranges.values()) or max(ranges["train"]) >= min(ranges["dev"])
             or max(ranges["dev"]) >= min(ranges["test"])):
         raise ValueError("capture-time split has overlapping group boundaries")
+    if manifest["split_policy"] == "forward_available_v1" and (
+            max(approvals["train"]) >= min(ranges["dev"])
+            or max(approvals["dev"]) >= min(ranges["test"])):
+        raise ValueError("labels unavailable at forward split cutoff")
 
 
 def validate_pipeline_manifest(manifest: Mapping, *, task_type: str) -> None:

@@ -664,7 +664,7 @@ class ModelPipelineStore:
 
     def build_manifest(self, *, task_type: str, dev_fraction: float = 0.1,
                        test_fraction: float = 0.1, split_policy: str = "hash") -> dict[str, Any]:
-        if split_policy not in ("hash", "capture_time_v1"):
+        if split_policy not in ("hash", "capture_time_v1", "forward_available_v1"):
             raise ValueError("unsupported split policy")
         if not isinstance(task_type, str) or not _ID.fullmatch(task_type):
             raise ValueError("task_type must be a valid task identifier")
@@ -770,7 +770,7 @@ class ModelPipelineStore:
                     shingle_buckets.setdefault(shingle, []).append(index)
         independent_groups = sorted({find(group) for group in group_ids},
                                     key=lambda group: _sha256(group.encode("utf-8")))
-        if split_policy == "capture_time_v1":
+        if split_policy != "hash":
             # Use local ingestion time, not untrusted timestamps in sample payloads.
             intervals = {}
             for row in selected:
@@ -785,7 +785,7 @@ class ModelPipelineStore:
         dev_count = max(1, round(len(independent_groups) * dev_fraction))
         if test_count + dev_count >= len(independent_groups):
             raise ValueError("too few independent groups for non-empty train/dev/test")
-        if split_policy == "capture_time_v1":
+        if split_policy != "hash":
             train_end = len(independent_groups) - test_count - dev_count
             dev_end = len(independent_groups) - test_count
             for boundary in (train_end, dev_end):
@@ -809,12 +809,16 @@ class ModelPipelineStore:
             example = {"record_id": row["record_id"], "group_id": group, "split": split,
                        "task_types": json.loads(row["task_types"]), "sample": sample,
                        "events": events_by_record[row["record_id"]]}
-            if split_policy == "capture_time_v1":
+            if split_policy != "hash":
                 example["capture_time"] = row["created_at"]
             examples.append(example)
         body = {"schema_version": 1, "task_type": task_type, "examples": examples}
-        if split_policy == "capture_time_v1":
+        if split_policy != "hash":
             body["split_policy"] = split_policy
+        if split_policy == "forward_available_v1":
+            from .pipeline_manifest_validation import validate_capture_time_split
+
+            validate_capture_time_split(body)
         body["sha256"] = _sha256(_json(body).encode("utf-8"))
         return body
 
