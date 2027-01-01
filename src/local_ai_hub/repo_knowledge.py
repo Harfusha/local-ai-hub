@@ -12,6 +12,7 @@ import os
 import re
 import stat
 import subprocess
+import unicodedata
 from collections.abc import Callable, Mapping
 from itertools import islice
 from pathlib import Path
@@ -911,6 +912,9 @@ def query_declared_knowledge(
             lambda match: match.group().rsplit("/", 1)[-1].rsplit(".", 1)[0],
             query.casefold().replace("\\", "/"),
         )
+    # Normalize lexical text only. Portable paths/record selectors above retain
+    # their existing exact identity semantics, and evidence is never rewritten.
+    lexical = unicodedata.normalize("NFC", lexical)
     terms = set(re.findall(r"\w+", lexical.casefold())[:64])
     if overview_intent:
         expanded: set[str] = set()
@@ -934,9 +938,9 @@ def query_declared_knowledge(
     for item in catalog["records"]:
         record = item["record"]
         payload = record["payload"]
-        words = set(re.findall(r"\w+", " ".join((
+        words = set(re.findall(r"\w+", unicodedata.normalize("NFC", " ".join((
             record["id"], payload["title"], payload["statement"], payload.get("claim_key", "")
-        )).casefold()))
+        ))).casefold()))
         score = 2 * len(terms & words) + len(expanded & words) + path_scores.get((record["kind"], record["id"]), 0)
         if names and (_matches_source(record, names) or payload.get("claim_key", "").casefold() in names):
             score += 100
@@ -1035,7 +1039,7 @@ def is_business_logic_overview_query(query: str) -> bool:
     """Recognize explicit broad business-logic overview requests in EN/CZ."""
     if not isinstance(query, str):
         return False
-    terms = set(re.findall(r"\w+", query.casefold())[:64])
+    terms = set(re.findall(r"\w+", unicodedata.normalize("NFC", query).casefold())[:64])
     return (
         ("business" in terms and bool(terms & {"logic", "rule", "rules", "process", "processes"}))
         or (bool(terms & {"obchodni", "obchodní"})
