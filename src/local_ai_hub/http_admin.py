@@ -1046,14 +1046,31 @@ class HTTPAdminMixin:
                 return held("nomic_shadow_expiry_invalid", 400)
         except (OverflowError, TypeError, ValueError):
             return held("nomic_shadow_expiry_invalid", 400)
-        services = getattr(getattr(services_module.APP, "services", None), "prepare_nomic_shadow_index_candidate", None)
+        repository = getattr(services_module.APP, "services", None)
+        services = getattr(repository, "prepare_nomic_shadow_index_candidate", None)
         if not callable(services):
             return held("nomic_shadow_service_unavailable", 503)
-        wait_timeout = min(300.0, max(0.001, (expiry - datetime.now(timezone.utc)).total_seconds()))
-        budget = ExecutionBudget({"timeout_seconds": wait_timeout, "max_model_calls": 0,
-                                  "max_input_tokens_per_call": 0, "max_input_tokens": 0,
-                                  "max_output_tokens": 0, "max_retries": 0, "max_model_switches": 0,
-                                  "max_auxiliary_calls": 0, "max_auxiliary_input_tokens": 0})
+        try:
+            # Use the established index ceilings. Keep stricter operator
+            # overrides and the HTTP deadline, and fund no generation calls.
+            config = repository.config
+            limits = ExecutionBudget.from_request(config, action="rag_index").limits
+            overrides = config.get("execution_budget", {}).get("limits", {})
+            wait_timeout = min(300.0, (expiry - datetime.now(timezone.utc)).total_seconds(),
+                               limits["timeout_seconds"], overrides.get("timeout_seconds", 300.0),
+                               config.get("server", {}).get("request_timeout_seconds", 300.0))
+            if wait_timeout <= 0:
+                return held("nomic_shadow_request_expired")
+            auxiliary = {key: min(limits[key], overrides.get(key, limits[key]))
+                         for key in ("max_auxiliary_calls", "max_auxiliary_input_tokens")}
+            if auxiliary["max_auxiliary_calls"] < 1 or auxiliary["max_auxiliary_input_tokens"] < 512:
+                return held("nomic_shadow_budget_unavailable")
+            budget = ExecutionBudget({"timeout_seconds": wait_timeout, "max_model_calls": 0,
+                                      "max_input_tokens_per_call": 0, "max_input_tokens": 0,
+                                      "max_output_tokens": 0, "max_retries": 0, "max_model_switches": 0,
+                                      **auxiliary})
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            return held("nomic_shadow_budget_unavailable")
 
         def run(_payload: dict[str, Any], *, cancel_event: threading.Event) -> dict[str, Any]:
             if cancel_event.is_set():

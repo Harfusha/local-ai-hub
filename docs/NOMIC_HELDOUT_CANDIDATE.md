@@ -206,6 +206,14 @@ remaining timeout. The whole-index action accepts at most 300 seconds on
 CPU or CUDA. Earlier request, execution and parent deadlines still apply.
 Ordinary candidate requests retain their 30-second limit.
 
+The admin handler uses the existing RAG indexing limits for auxiliary calls
+and input tokens, subject to stricter operator overrides. Its own budget
+allows no generation. Each physical shadow embedding request reserves one
+call and a conservative 512 tokens per document input before dispatch. The
+reservation remains charged on failure. CPU batches contain at most 8 inputs
+and CUDA batches at most 64. Tokenizer checks run under the same owner,
+cancellation and deadline controls and do not count as embedding calls.
+
 A fresh replay creates its own first generation and timestamp. The finalizer
 checks the returned receipt, the number of embedded chunks, and the staged
 body, title and metadata against the original. It preserves the original

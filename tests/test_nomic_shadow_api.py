@@ -53,15 +53,16 @@ class _Handler(HTTPAdminMixin):
 
 
 class ShadowApiTests(unittest.TestCase):
-    def _call_admin(self, data, service_result, *, cancel=False, headers=None, actor="local"):
+    def _call_admin(self, data, service_result, *, cancel=False, headers=None, actor="local", config=None):
         calls = []
 
         class Services:
             def prepare_nomic_shadow_index_candidate(self, *args, **kwargs):
                 calls.append((args, kwargs))
-                return service_result
+                return service_result() if callable(service_result) else service_result
 
         app = SimpleNamespace(services=Services())
+        app.services.config = {} if config is None else config
         handler = _Handler(overrides={"_authorization_actor": actor})
         if headers:
             handler.headers.update(headers)
@@ -77,6 +78,32 @@ class ShadowApiTests(unittest.TestCase):
              patch.object(http_server, "_invoke_cancellable_request", invoke):
             result = HTTPAdminMixin._handle_nomic_shadow_index_action(handler, data)
         return result, calls
+
+    def test_only_bounded_index_auxiliary_calls_are_funded(self):
+        from local_ai_hub.request_budget import current_execution_budget
+
+        config = {"server": {"request_timeout_seconds": 18},
+                  "async_jobs": {"rag_index_max_auxiliary_calls": 3,
+                                 "rag_index_max_auxiliary_input_tokens": 4096},
+                  "execution_budget": {"limits": {"max_auxiliary_calls": 2}}}
+        seen = []
+
+        def observe():
+            seen.append(current_execution_budget().limits)
+            return {"success": False}
+
+        self._call_admin(payload(), observe, config=config)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["max_auxiliary_calls"], 2)
+        self.assertEqual(seen[0]["max_auxiliary_input_tokens"], 4096)
+        self.assertEqual(seen[0]["max_model_calls"], 0)
+        self.assertEqual(seen[0]["timeout_seconds"], 18)
+        for override in ({"max_auxiliary_calls": 0}, {"max_auxiliary_input_tokens": 511},
+                         {"max_auxiliary_input_tokens": True}):
+            config["execution_budget"]["limits"] = override
+            result, calls = self._call_admin(payload(), observe, config=config)
+            self.assertEqual(calls, [])
+            self.assertEqual(result["error_code"], "nomic_shadow_budget_unavailable")
 
     def test_exact_payload_dispatches_and_returns_metadata_only(self):
         request = payload()

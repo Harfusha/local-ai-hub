@@ -34,7 +34,7 @@ from .llama_cpp_runtime import CUDA_WINDOWS_X64, LlamaCppManagedRuntime
 from .model_file_identity import model_file_stat_identity
 from .nomic_contract import NOMIC_V2_MOE_BASE_DIMENSION, NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM, nomic_input_protocol_id, truncate_and_normalize_vector
 from .nomic_managed_preset import (
-    NOMIC_Q5_FILENAME, NOMIC_Q5_SHA256, NOMIC_HTTP_BATCH_SIZE,
+    NOMIC_Q5_FILENAME, NOMIC_Q5_SHA256, NOMIC_HTTP_BATCH_SIZE, NOMIC_CPU_HTTP_BATCH_SIZE,
     managed_nomic_preset, nomic_embedding_payload, nomic_token_count,
     nomic_tokenize_payload, validate_managed_nomic_space,
 )
@@ -1123,8 +1123,12 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
             vectors = []
             wire = measurement.wire_encoding if measurement is not None else None
             raw_digest = hashlib.sha256() if wire is not None else None
-            for start in range(0, len(texts), NOMIC_HTTP_BATCH_SIZE):
-                batch = texts[start:start + NOMIC_HTTP_BATCH_SIZE]
+            shadow = "candidate_shadow_session_id" in self._receipt
+            if shadow and (budget is None or query or measurement is not None):
+                raise NomicOwnerError("Nomic shadow requires a budgeted document session")
+            batch_size = NOMIC_CPU_HTTP_BATCH_SIZE if shadow and self.cpu_selected else NOMIC_HTTP_BATCH_SIZE
+            for start in range(0, len(texts), batch_size):
+                batch = texts[start:start + batch_size]
                 tokenized = []
                 try:
                     for text in batch:
@@ -1138,7 +1142,25 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                         payload["encoding_format"] = wire
                 except (ValueError, OverflowError) as exc:
                     raise NomicOwnerError("Invalid Nomic tokenizer receipt") from exc
-                data = self._request("/v1/embeddings", payload, deadline, should_stop)
+                if shadow:
+                    # Other routes admit their own batches in the runner. Shadow
+                    # callbacks only know the fitted document rows here.
+                    from .auxiliary_execution import admit_auxiliary, auxiliary_call, auxiliary_identity
+
+                    upper_bound = 512 * len(batch)
+                    execution = auxiliary_identity(
+                        model_digest=self._receipt["model_digest"], provider="llama_cpp",
+                        device="cpu" if self.cpu_selected else "cuda:0", payload=payload,
+                        contract=NOMIC_OWNED_EXECUTION_PROTOCOL,
+                        runtime_version=self._receipt["build_info"], quantization="Q5_K_M")
+                    admit_auxiliary(self.config, kind="embedding", model=self.preset.alias,
+                                    purpose="document", payload=payload, execution=execution,
+                                    input_tokens=upper_bound, resource_counts={"items": len(batch)},
+                                    language="und")
+                    with auxiliary_call(model=self.preset.logical, kind="embedding", input_tokens=upper_bound):
+                        data = self._request("/v1/embeddings", payload, deadline, should_stop)
+                else:
+                    data = self._request("/v1/embeddings", payload, deadline, should_stop)
                 rows = data.get("data")
                 if (data.get("model") != self.preset.alias or data.get("object") != "list"
                         or not isinstance(rows, list) or len(rows) != len(batch)):
