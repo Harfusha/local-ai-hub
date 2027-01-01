@@ -160,6 +160,16 @@ def test_context_preload_join_preserves_order_content_and_evidence_caps():
     expected_parts = ["base context", *(text for text in fragment_texts if text)]
     assert enriched["context"] == "\n\n".join(expected_parts)
     assert base["context"] == "  base context  "
+
+    expected_without_base = "\n\n".join(text for text in fragment_texts if text)
+    for empty_base in ("", "   "):
+        without_base, _ = services._apply_context_preloads(
+            _request(preload_profile="review"),
+            {"context": empty_base, "evidence": []},
+            coordination_id="coord-1",
+        )
+        assert without_base["context"] == expected_without_base
+        assert not without_base["context"].startswith("\n\n")
     assert len(enriched["evidence"]) == 64
     assert [item["evidence_id"] for item in enriched["evidence"][-2:]] == ["preload-0", "preload-1"]
     assert enriched["evidence"][-1]["text"] == ""

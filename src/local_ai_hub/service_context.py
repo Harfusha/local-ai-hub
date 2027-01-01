@@ -246,7 +246,8 @@ class ServiceContextMixin:
 
         enriched = dict(base)
         evidence = [dict(item) for item in (base.get("evidence") or ()) if isinstance(item, dict)]
-        context_parts = [str(base.get("context", "") or "").strip()]
+        base_context = str(base.get("context", "") or "").strip()
+        context_parts = [base_context] if base_context else []
         for element in elements:
             content = str(element.content or "")
             if content:
