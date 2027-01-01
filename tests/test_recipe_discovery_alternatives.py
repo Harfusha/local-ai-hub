@@ -79,6 +79,26 @@ def test_unmatched_custom_catalog_guidance_reaches_cli_and_api(tmp_path):
     assert [step["action"] for step in cli["next_steps"]][-2:] == [
         "measure_repeated_baseline", "benchmark_supported_optimization_options",
     ]
+    baseline = cli["next_steps"][-2]
+    assert {"quality_score", "duration_ms"} <= set(baseline["metrics"])
+    assert {"ttft_ms", "throughput_per_second", "peak_vram_mib", "energy_j",
+            "cold_start_ms", "warm_start_ms"} <= set(baseline["optional_metrics"])
+    assert baseline["measurement_method"]["reject_truncated_and_fallback_runs"] is True
+
+
+def test_alternative_baseline_uses_benchmark_metric_contract():
+    candidate = {"id": "cpu", "model_id": "model", "backend_id": "llama_cpp:cpu",
+                 "qualification_status": "candidate", "recipe": {"threads": 4}}
+    benchmark = {"required_metrics": ["quality_score", "duration_ms"],
+                 "optional_metrics": ["ttft_ms", "cold_start_ms", "warm_start_ms"],
+                 "measurement_method": {"reject_truncated_and_fallback_runs": True}}
+    plan = {"rejected_candidates": [{"candidate_id": "cpu", "reasons": ["candidate_not_qualified", "missing_capability:avx2"]}],
+            "benchmark": benchmark}
+    gap = plan_discovery_alternatives(plan, [candidate])["capability_evidence_gaps"][0]
+    step = next(s for s in gap["optimization_plan"]["steps"] if s["action"] == "measure_repeated_baseline")
+    assert step["metrics"] == benchmark["required_metrics"]
+    assert step["optional_metrics"] == benchmark["optional_metrics"]
+    assert step["measurement_method"] == benchmark["measurement_method"]
 
 
 def test_cli_tuning_policy_matches_api_and_requires_state(tmp_path, monkeypatch):
