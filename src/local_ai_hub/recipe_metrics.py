@@ -62,7 +62,7 @@ def aggregate_optional(rows: Sequence[Mapping[str, Any]]) -> dict[str, float | N
 
 def evaluate_retrieval_rankings(dataset: Mapping[str, Any], rankings: Mapping[str, Any], *,
                                 metric: str, k: int) -> dict[str, Any]:
-    """Score complete rankings against a pinned, explicitly judged retrieval dataset."""
+    """Score rankings against pinned judgments; count false hits and misses within top-k."""
     if (type(metric) is not str or metric not in {"recall_at_k", "ndcg_at_k", "mean_reciprocal_rank"}
             or type(k) is not int or not 1 <= k <= 128
             or not isinstance(dataset, Mapping) or not isinstance(rankings, Mapping)):
@@ -73,6 +73,8 @@ def evaluate_retrieval_rankings(dataset: Mapping[str, Any], rankings: Mapping[st
             or not isinstance(queries, list) or not queries or len(queries) > 10000):
         raise ValueError("recipe_retrieval_dataset_invalid")
     scores = {}
+    true_positives_at_k = false_inclusions_at_k = false_omissions_at_k = 0
+    retrieved_at_k = relevant_total = 0
     for query in queries:
         if not isinstance(query, Mapping):
             raise ValueError("recipe_retrieval_dataset_invalid")
@@ -89,6 +91,11 @@ def evaluate_retrieval_rankings(dataset: Mapping[str, Any], rankings: Mapping[st
                 or len(set(ranked)) != len(ranked)):
             raise ValueError("recipe_retrieval_ranking_incomplete")
         hits = [index for index, key in enumerate(ranked, 1) if key in relevant]
+        true_positives_at_k += len(hits)
+        false_inclusions_at_k += sum(not judgments[key] for key in ranked)
+        false_omissions_at_k += len(relevant) - len(hits)
+        retrieved_at_k += len(ranked)
+        relevant_total += len(relevant)
         if metric == "recall_at_k":
             score = len(hits) / len(relevant)
         elif metric == "mean_reciprocal_rank":
@@ -102,4 +109,9 @@ def evaluate_retrieval_rankings(dataset: Mapping[str, Any], rankings: Mapping[st
     raw = json.dumps(dataset, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
     return {"dataset_sha256": hashlib.sha256(raw).hexdigest(), "metric": metric, "k": k,
             "query_count": len(scores), "complete": True, "score": sum(scores.values()) / len(scores),
+            "true_positives_at_k": true_positives_at_k,
+            "false_inclusions_at_k": false_inclusions_at_k,
+            "false_omissions_at_k": false_omissions_at_k,
+            "precision_at_k": true_positives_at_k / retrieved_at_k if retrieved_at_k else 0.0,
+            "recall_at_k": true_positives_at_k / relevant_total if relevant_total else 0.0,
             "native_qualification_proven": False}

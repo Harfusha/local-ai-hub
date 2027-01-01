@@ -16,6 +16,25 @@ def test_retrieval_evaluation_rejects_incomplete_or_unjudged_rankings():
     assert 0 < evaluate_retrieval_rankings(dataset, {"q": ["b", "a"]}, metric="ndcg_at_k", k=2)["score"] < 1
 
 
+def test_retrieval_evaluation_reports_false_inclusions_and_omissions():
+    from local_ai_hub.recipe_metrics import evaluate_retrieval_rankings
+
+    dataset = {
+        "corpus_sha256": "d" * 64,
+        "queries": [{"id": "q", "query": "synthetic query",
+                     "judgments": {"relevant-1": True, "negative": False, "relevant-2": True}}],
+    }
+    result = evaluate_retrieval_rankings(
+        dataset, {"q": ["negative", "relevant-1"]}, metric="recall_at_k", k=2
+    )
+
+    assert result["true_positives_at_k"] == 1
+    assert result["false_inclusions_at_k"] == 1
+    assert result["false_omissions_at_k"] == 1
+    assert result["precision_at_k"] == 0.5
+    assert result["recall_at_k"] == 0.5
+
+
 def test_embedding_tuning_requires_declared_runtime_and_retrieval_quality(tmp_path):
     candidate, spec = inputs("embedding")
     candidate["recipe"].update(dimensions=768, pooling="mean", transfer_compression="none")
