@@ -107,6 +107,9 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         attempted_experiment_ids=attempted_experiment_ids,
         schedule_candidate_id=value.get("schedule_candidate_id"),
     )
+    if "embedding_comparison_plan" in value:
+        from local_ai_hub.recipe_embedding_benchmark import attach_scheduled_embedding_comparison
+        attach_scheduled_embedding_comparison(result, value["embedding_comparison_plan"])
     if "preprocessing_campaign_plan" in value:
         from local_ai_hub.recipe_preprocessing_campaign import attach_scheduled_preprocessing_campaign
         attach_scheduled_preprocessing_campaign(result, value["preprocessing_campaign_plan"])

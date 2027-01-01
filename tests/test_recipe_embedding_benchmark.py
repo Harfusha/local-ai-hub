@@ -9,6 +9,45 @@ from local_ai_hub.recipe_embedding_benchmark import (
 )
 
 
+def test_discovery_binds_exact_nomic_schedule_to_cli_and_api(tmp_path):
+    from local_ai_hub.http_routes_post import build_recipe_discovery_response
+    from local_ai_hub.recipe_embedding_benchmark import plan_recipe_embedding_comparison
+    from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
+    from tools.recipe_discovery import _read_input
+
+    _, raw = fixture()
+    candidate = next(c for c in selected_stock_recipe_candidates("embedding")
+                     if c["id"] == "nomic-notebook-cpu-batch8-t4")
+    payload = {"role": "embedding", "hardware": {"capabilities": {"cpu": True},
+               "static_capabilities": {"os": "windows", "architecture": "amd64"}},
+               "candidates": [candidate], "benchmark_data": {"kind": "nomic_cpu_embedding", "seed": 0,
+               "quality_floor": 0.9, "dataset_json": raw.decode()}}
+    discovery = build_recipe_discovery_response(payload, config={})
+    rows = discovery["benchmark"]["candidate_schedules"][0]["schedule"]
+    choice = next(row for row in rows if row["kind"] != "baseline")
+    request = {"candidate_id": candidate["id"], "experiment_id": choice["experiment_id"],
+               "dataset_json": raw.decode(), "hardware_sha256": "c" * 64, "quality_floor": 0.9}
+    payload["embedding_comparison_plan"] = request
+    api = build_recipe_discovery_response(payload, config={})["embedding_comparison_plan"]
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert _read_input(str(path))["embedding_comparison_plan"] == api
+    assert api["execution_authorized"] is False and "--embedding" in api["execution_cli_template"]
+    arms = {name: {"candidate": candidate, "spec": arm["spec"]} for name, arm in api["request"]["arms"].items()}
+    assert embedding_comparison_identity(arms, raw, "c" * 64, 0.9) == api["request"]["comparison_id"]
+    assert plan_recipe_embedding_comparison({"arms": arms, "dataset_json": raw.decode(),
+           "hardware_sha256": "c" * 64, "quality_floor": 0.9})["comparison_id"] == api["request"]["comparison_id"]
+    mixed = {name: {"candidate": arm["candidate"], "spec": dict(arm["spec"])} for name, arm in arms.items()}
+    mixed["candidate"]["spec"]["methodology"] = {"id": "embedding-heldout-retrieval-v1", "metric": "ndcg_at_10"}
+    with pytest.raises(ValueError, match="workload_mismatch"):
+        embedding_comparison_identity(mixed, raw, "c" * 64, 0.9)
+    with pytest.raises(ValueError, match="experiment_missing"):
+        build_recipe_discovery_response({**payload, "embedding_comparison_plan": {**request, "experiment_id": "bad"}}, config={})
+    with pytest.raises(ValueError, match="workload_mismatch"):
+        build_recipe_discovery_response({**payload, "embedding_comparison_plan": {
+            **request, "dataset_json": raw.decode().replace("query 0", "changed 0")}}, config={})
+
+
 def fixture():
     docs = [{"document_id": f"d{i}", "text": f"document {i}", "language": "cs" if i < 20 else "en"}
             for i in range(40)]

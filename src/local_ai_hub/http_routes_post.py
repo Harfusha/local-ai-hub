@@ -218,6 +218,9 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
         attempted_experiment_ids=attempted_experiment_ids,
         schedule_candidate_id=payload.get("schedule_candidate_id"),
     )
+    if "embedding_comparison_plan" in payload:
+        from .recipe_embedding_benchmark import attach_scheduled_embedding_comparison
+        attach_scheduled_embedding_comparison(result, payload["embedding_comparison_plan"])
     if "preprocessing_campaign_plan" in payload:
         from .recipe_preprocessing_campaign import attach_scheduled_preprocessing_campaign
         attach_scheduled_preprocessing_campaign(result, payload["preprocessing_campaign_plan"])
