@@ -80,3 +80,17 @@ thresholds or production approval are supplied. A passing result only makes
 the report eligible for native review. New measurements and runtime bindings
 use v2. Retain historical v1 receipts separately. They cannot establish the
 hardware-bound v2 result.
+
+## Runtime resource review
+
+`python -m tools.model_training.review_nomic_runtime` accepts
+`--dataset`, `--quality`, `--quality-policy`, `--runtime` and
+`--resource-policy`. The resource policy uses schema
+`nomic_runtime_review_policy.v1` and binds the exact SHA-256 bytes of each
+input using `dataset_sha256`, `quality_sha256`, `quality_policy_sha256`
+and `runtime_sha256`. Supply `candidate_max` and `max_regression` maps
+for both query and document roles. Each role requires `load_ms`, `cold_ms`,
+`warm_p95_ms`, `peak_rss_bytes` and `peak_vram_bytes`. Limits are
+operator-selected. The review checks paired quality, runtime identity and
+resource limits. Synthetic and unverified evidence cannot become eligible for
+independent review. No result authorizes activation.
