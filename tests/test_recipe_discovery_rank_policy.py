@@ -1,6 +1,30 @@
 from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 
 
+def test_workload_identity_requires_valid_seed_and_methodology_id():
+    from local_ai_hub.recipe_discovery import _scheduled_experiment_identity
+
+    c = {**candidate("preferred"),
+         "model_identity": {"id": "model", "revision": "r", "sha256": "a" * 64},
+         "runtime_identity": {"id": "runtime", "version": "v", "closure_sha256": "b" * 64},
+         "capability_predicates": {"requires": ["cpu"]}}
+    suite = {"suite_id": "suite", "data_sha256": "c" * 64, "seed": 0, "methodology": {"id": "fixed"}}
+    args = {"hardware": {"capabilities": {"cpu": True}}, "candidates": [c], "role": "embedding"}
+    option = {"id": "threads", "parameters": {"threads": 2}}
+    for field, value in (("seed", True), ("seed", ""), ("methodology", {}),
+                         ("methodology", {"id": ""}), ("data_sha256", "invalid"), ("suite_id", "")):
+        invalid = {**suite, field: value}
+        result = build_recipe_discovery_plan(**args, benchmark_suite=invalid)
+        assert result["benchmark"]["workload_identity_status"] == "incomplete"
+        assert field in result["benchmark"]["workload_identity_fields_missing"]
+        _, _, payload = _scheduled_experiment_identity(c, option, role="embedding", benchmark_suite=invalid)
+        assert payload is None
+    result = build_recipe_discovery_plan(**args, benchmark_suite=suite)
+    assert result["benchmark"]["workload_identity_status"] == "complete"
+    _, _, payload = _scheduled_experiment_identity(c, option, role="embedding", benchmark_suite=suite)
+    assert payload is not None
+
+
 def test_optimization_requires_stable_comparable_baseline_at_quality_floor():
     c = candidate("preferred")
     c["experiment_options"] = [{"id": "threads", "parameters": {"threads": 2}}]

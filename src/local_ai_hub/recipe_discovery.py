@@ -169,6 +169,22 @@ def _experiment_id(candidate: Mapping[str, Any], option: Mapping[str, Any]) -> s
     return hashlib.sha256(payload).hexdigest()
 
 
+def _missing_workload_identity(suite: Mapping[str, Any]) -> list[str]:
+    missing = []
+    if not _text(suite.get("suite_id")):
+        missing.append("suite_id")
+    digest = suite.get("data_sha256")
+    if type(digest) is not str or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        missing.append("data_sha256")
+    seed = suite.get("seed")
+    if not (type(seed) is int or (type(seed) is str and seed.strip())):
+        missing.append("seed")
+    method = suite.get("methodology")
+    if not isinstance(method, Mapping) or not _text(method.get("id")):
+        missing.append("methodology")
+    return missing
+
+
 def _scheduled_experiment_identity(
     candidate: Mapping[str, Any], option: Mapping[str, Any], *, role: str,
     benchmark_suite: Mapping[str, Any] | None,
@@ -181,10 +197,7 @@ def _scheduled_experiment_identity(
         isinstance(model, Mapping) and isinstance(runtime, Mapping)
         and isinstance(candidate.get("capability_predicates"), Mapping)
     )
-    exact_workload = (
-        isinstance(suite.get("suite_id"), str) and isinstance(suite.get("data_sha256"), str)
-        and suite.get("seed") is not None and isinstance(suite.get("methodology"), Mapping)
-    )
+    exact_workload = not _missing_workload_identity(suite)
     if exact_candidate and exact_workload:
         scheduler_candidate = {
             "id": candidate.get("id"),
@@ -860,17 +873,7 @@ def build_recipe_discovery_plan(
         schedule = candidate_schedules[0]["schedule"]
 
     workload_suite = benchmark_suite if isinstance(benchmark_suite, Mapping) else {}
-    workload_identity_fields_missing = []
-    if not _text(workload_suite.get("suite_id")):
-        workload_identity_fields_missing.append("suite_id")
-    data_sha256 = workload_suite.get("data_sha256")
-    if (not _text(data_sha256) or len(data_sha256) != 64
-            or any(character not in "0123456789abcdef" for character in data_sha256)):
-        workload_identity_fields_missing.append("data_sha256")
-    if workload_suite.get("seed") is None:
-        workload_identity_fields_missing.append("seed")
-    if not isinstance(workload_suite.get("methodology"), Mapping):
-        workload_identity_fields_missing.append("methodology")
+    workload_identity_fields_missing = _missing_workload_identity(workload_suite)
 
     result = {
         "schema": "hub-recipe-discovery-plan/1",
