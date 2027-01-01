@@ -94,6 +94,7 @@ def test_registration_checks_queued_manifest(tmp_path):
 def test_training_rejects_unadmitted_work(inputs, monkeypatch, tmp_path):
     approved = tmp_path / "approved.json"
     approved.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("tools.model_training.train_gemma_qat.validate_preprocessing_data_class", lambda *_: None)
     monkeypatch.setattr("tools.model_training.train_gemma_qat.export_preprocessing_sft_rows", lambda _: {
         split: [{"group_id": split, "source_sha256": split}] for split in ("train", "dev", "test")})
     with pytest.raises(RuntimeError, match="admission"):

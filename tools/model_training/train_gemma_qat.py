@@ -11,7 +11,7 @@ from typing import Callable
 from .epoch_checkpoint import base_snapshot_digest, restore_epoch_checkpoint, save_epoch_checkpoint
 from .export_nomic_q5 import MODEL_STORE, _pinned, _within
 from .artifact_identity import sha256_file
-from .pipeline_export import export_preprocessing_sft_rows
+from .pipeline_export import export_preprocessing_sft_rows, validate_preprocessing_data_class
 
 
 def train_gemma_qat(*, base: Path, base_sha256: str, base_revision: str, approved: Path,
@@ -35,7 +35,9 @@ def train_gemma_qat(*, base: Path, base_sha256: str, base_revision: str, approve
     if output.is_relative_to(base):
         raise ValueError("output must be separate from base")
     _pinned(approved, approved_sha256)
-    rows = export_preprocessing_sft_rows(json.loads(approved.read_text(encoding="utf-8")))
+    approved_manifest = json.loads(approved.read_text(encoding="utf-8"))
+    validate_preprocessing_data_class(approved_manifest, data_class)
+    rows = export_preprocessing_sft_rows(approved_manifest)
     groups, sources = {}, {}
     for split, examples in rows.items():
         for example in examples:

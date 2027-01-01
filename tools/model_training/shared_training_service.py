@@ -15,7 +15,7 @@ from .epoch_checkpoint import base_snapshot_digest
 from .export_nomic_q5 import MODEL_STORE, _pinned, _within
 from .manifest import load_run_manifest, validate_dataset_pair
 from .orchestrator_adapters import register_classical_decision_trainer, register_nomic_contrastive_trainer
-from .pipeline_export import export_preprocessing_sft_rows
+from .pipeline_export import export_preprocessing_sft_rows, validate_preprocessing_data_class
 from .train_gemma_qat import register_gemma_qat_trainer
 
 QWEN_TRAINER = "preprocessing_qwen_shared"
@@ -33,10 +33,11 @@ def _preprocessing_inputs(manifest_path: Path, approved_path: Path, target: str)
     if not isinstance(meta, dict) or (meta.get("model_family"), meta.get("deployment_quantization")) != expected:
         raise ValueError("preprocessing target mismatch")
     _pinned(approved_path, manifest.get("approved_manifest_sha256", ""))
-    from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
-
     approved = json.loads(approved_path.read_text(encoding="utf-8"))
-    validate_pipeline_manifest(approved, task_type="preprocessing")
+    training = manifest.get("training")
+    if not isinstance(training, dict):
+        raise ValueError("preprocessing training settings required")
+    validate_preprocessing_data_class(approved, training.get("data_class"))
     rows = export_preprocessing_sft_rows(approved)
     seen = {key: {} for key in ("id", "group_id", "source_sha256")}
     for split, examples in rows.items():

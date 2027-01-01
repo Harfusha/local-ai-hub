@@ -11,6 +11,29 @@ from pathlib import Path
 from typing import Any, Mapping
 
 
+def validate_preprocessing_data_class(manifest: Mapping[str, Any], data_class: str) -> None:
+    """Bind the declared data class to every sealed example's provenance."""
+    from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
+
+    if data_class not in ("synthetic-fixture", "operator-reviewed-local"):
+        raise ValueError("explicit preprocessing data class required")
+    validate_pipeline_manifest(manifest, task_type="preprocessing")
+    for row in manifest["examples"]:
+        provenance = row["sample"].get("provenance")
+        if not isinstance(provenance, Mapping):
+            raise ValueError("preprocessing source provenance required")
+        source = provenance.get("source")
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("preprocessing source identity required")
+        synthetic = (provenance.get("synthetic") is True
+                     or provenance.get("evidence_class") == "synthetic-fixture"
+                     or source.strip().casefold().startswith("synthetic"))
+        if data_class == "operator-reviewed-local" and synthetic:
+            raise ValueError("synthetic data cannot be reclassified as operator-reviewed")
+        if data_class == "synthetic-fixture" and not synthetic:
+            raise ValueError("synthetic-fixture requires explicit synthetic provenance")
+
+
 def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
     """Export only approved, grounded preprocessing labels; preserve split groups."""
     if not isinstance(manifest, Mapping) or manifest.get("task_type") != "preprocessing":

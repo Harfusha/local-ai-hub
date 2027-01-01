@@ -8,11 +8,10 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
 from .artifact_identity import artifact_sha256_map
 from .epoch_checkpoint import base_snapshot_digest
 from .manifest import load_run_manifest, validate_dataset_pair
-from .pipeline_export import export_preprocessing_sft_rows
+from .pipeline_export import export_preprocessing_sft_rows, validate_preprocessing_data_class
 from .preprocessing_shared_adapter import TARGETS
 
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -45,17 +44,8 @@ def preprocessing_research_contract(run_manifest_path, approved_manifest_path, *
     run_sha, approved_sha = _sha(run_path), _sha(approved_path)
     config = load_run_manifest(run_path)
     approved = json.loads(approved_path.read_text(encoding="utf-8"))
-    validate_pipeline_manifest(approved, task_type="preprocessing")
     data_class = config.get("data_class")
-    if data_class not in ("synthetic-fixture", "operator-reviewed-local"):
-        raise ValueError("explicit preprocessing data class required")
-    if data_class == "operator-reviewed-local":
-        for row in approved["examples"]:
-            provenance = row["sample"].get("provenance", {})
-            source = provenance.get("source", "")
-            if (provenance.get("synthetic") is True or provenance.get("evidence_class") == "synthetic-fixture"
-                    or isinstance(source, str) and source.casefold().startswith("synthetic")):
-                raise ValueError("synthetic data cannot be operator-reviewed")
+    validate_preprocessing_data_class(approved, data_class)
     meta = config.get("preprocessing_target", {})
     training = config.get("training", {})
     spec = TARGETS[target]

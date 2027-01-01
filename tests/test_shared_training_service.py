@@ -60,6 +60,28 @@ def job(tmp_path):
     return store, manifest, approved, splits
 
 
+def test_shared_preprocessing_rejects_reclassified_synthetic_data(job, tmp_path):
+    store, manifest, approved, _ = job
+    config = json.loads(manifest.read_text())
+    config["training"]["data_class"] = "operator-reviewed-local"
+    manifest.write_text(json.dumps(config), encoding="utf-8")
+    service = SharedTrainingService(tmp_path / "jobs.sqlite", admit=lambda _: True, model_store=store)
+    with pytest.raises(ValueError, match="synthetic data"):
+        enqueue_shared_preprocessing(service.orchestrator, "invalid", target="qwen", manifest=manifest,
+                                     approved=approved, model_store=store)
+    assert service.orchestrator.store.get_job("invalid") is None
+
+
+def test_synthetic_class_requires_explicit_synthetic_provenance(job):
+    from tools.model_training.pipeline_export import validate_preprocessing_data_class
+
+    _, _, approved, _ = job
+    data = json.loads(approved.read_text())
+    data["examples"][0]["sample"]["provenance"]["source"] = "local-repository"
+    with pytest.raises(ValueError, match="explicit synthetic provenance"):
+        validate_preprocessing_data_class(_seal(data), "synthetic-fixture")
+
+
 def test_shared_dispatch_pins_approved_data_and_gpu_admission(job, tmp_path, monkeypatch):
     store, manifest, approved, _ = job
     phases = []
