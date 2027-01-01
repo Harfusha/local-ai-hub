@@ -25,6 +25,7 @@ _CODE_INDEX_ALLOWED_CACHE_ROOTS = 16
 def _inventory_matches_files(root: str, rows: list[Any]) -> bool | None:
     """Check the bounded pending batch against its recorded inventory identity."""
     base = Path(root).resolve()
+    inaccessible = False
     for row in rows:
         try:
             path = (base / str(row["path"])).resolve(strict=True)
@@ -35,9 +36,9 @@ def _inventory_matches_files(root: str, rows: list[Any]) -> bool | None:
         except (FileNotFoundError, NotADirectoryError, ValueError):
             return False
         except (OSError, RuntimeError):
-            # A temporary access failure does not establish a stale inventory.
-            return None
-    return True
+            # A later row may prove drift even when this file cannot be read.
+            inaccessible = True
+    return None if inaccessible else True
 
 
 class PreprocessCodeIndexMixin(PreprocessState):
