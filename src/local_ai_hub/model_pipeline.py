@@ -722,8 +722,12 @@ class ModelPipelineStore:
         for row in selected:
             sample = json.loads(row["sample_json"])
             inputs = sample.get("input")
-            components = (_embedding_split_components(inputs) if task_type == "embedding"
-                          else [_near_duplicate_text(inputs)])
+            if task_type == "embedding":
+                from .embedding_capture import embedding_capture_input
+
+                components = _embedding_split_components(embedding_capture_input(sample))
+            else:
+                components = [_near_duplicate_text(inputs)]
             group = row["group_id"]
             for component in components:
                 if task_type == "embedding":

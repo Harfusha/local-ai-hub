@@ -1,5 +1,13 @@
 # Teacher holdout evaluation
 
+Retained `legacy-retrieval-triplet-v2` records can be prepared for teacher
+review using content-hash candidate IDs in deterministic order. The original
+positive/negative assignment is not supplied as gold. The source file digest
+and schema version are required. This conversion does not enqueue records or
+approve labels. Legacy records lack the repository-bound provenance required
+by the Nomic production exporter and remain ineligible for that export.
+
+
 The local evaluator reads stored proposals without invoking a model:
 
 ```text

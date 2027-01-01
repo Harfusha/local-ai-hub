@@ -114,12 +114,9 @@ class TeacherQueueWorker:
             return {"request": request, "options": options,
                     "contract_version": contract}
         if task == "embedding":
-            candidate_ids, candidate_texts = captured.get("candidate_ids"), captured.get("candidate_texts")
-            if (not isinstance(candidate_ids, list) or not candidate_ids
-                    or not isinstance(candidate_texts, list) or len(candidate_ids) != len(candidate_texts)):
-                raise ValueError("embedding capture needs aligned candidate IDs and texts")
-            return {"query": captured.get("query"), "candidate_ids": candidate_ids,
-                    "candidate_texts": candidate_texts, "contract_version": contract}
+            from .embedding_capture import embedding_capture_input
+
+            return embedding_capture_input(sample)
         if task == "preprocessing":
             return {"source": captured.get("source"), "contract_version": contract}
         raise ValueError("unsupported teacher task")
