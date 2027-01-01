@@ -290,6 +290,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     reject = sub.add_parser("reject")
     reject.add_argument("record_id")
     reject.add_argument("--reason", required=True)
+    impact = sub.add_parser("record-impact", help="Inspect managed export references without deleting")
+    impact.add_argument("record_id")
     delete = sub.add_parser("delete")
     delete.add_argument("record_id")
     delete.add_argument("--confirm-record-id", required=True)
@@ -391,6 +393,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 result["teacher"] = store.enqueue_teacher(result["record_id"], args.task, capture_authorized=True)
         elif args.command == "reject":
             result = _reject(store, args.record_id, args.reason)
+        elif args.command == "record-impact":
+            from .record_retention import record_export_impact
+
+            result = record_export_impact(store, args.record_id)
         elif args.command == "delete":
             if args.confirm_record_id != args.record_id:
                 raise ValueError("--confirm-record-id must exactly match record_id")
