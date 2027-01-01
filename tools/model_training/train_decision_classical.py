@@ -306,41 +306,45 @@ def _dev_thresholds(rows: list[dict[str, Any]], bias: Mapping[str, float],
             best_loss, best_temperature = loss, temperature
     probabilities = [_predict(row["features"], bias, weights, _legal_options(row, options), best_temperature) for row in rows]
     probability_floors = _threshold_grid([value for item in probabilities for value in item.values()])
-    margin_floors = _threshold_grid([
-        sorted(item.values(), reverse=True)[0] - sorted(item.values(), reverse=True)[1]
-        for item in probabilities
-    ])
+    # Scores and winning labels are immutable across the threshold sweep.
+    ranked_rows = []
+    for row, probs in zip(rows, probabilities):
+        ranked = sorted(probs.values(), reverse=True)
+        ranked_rows.append((
+            ranked[0], ranked[0] - ranked[1],
+            max(probs, key=lambda option: (probs[option], option)) == row["label"],
+            row["label"] is None,
+        ))
+    margin_floors = _threshold_grid([margin for _, margin, _, _ in ranked_rows])
+    abstention_count = sum(row["label"] is None for row in rows)
     best = (-1.0, -1.0, 0.0, 0.0)
     for minimum in probability_floors:
         for margin_floor in margin_floors:
-            accepted = []
-            for row, probs in zip(rows, probabilities):
-                ranked = sorted(probs.values(), reverse=True)
-                if ranked[0] >= minimum and ranked[0] - ranked[1] >= margin_floor:
-                    accepted.append((row, probs))
-            coverage = len(accepted) / len(rows)
-            has_abstentions = any(row["label"] is None for row in rows)
-            if has_abstentions:
-                correct = sum(max(probs, key=lambda option: (probs[option], option)) == row["label"] for row, probs in accepted)
-                rejected_abstentions = sum(row["label"] is None for row in rows) - sum(
-                    row["label"] is None for row, _ in accepted)
+            accepted = correct = accepted_abstentions = 0
+            for top, margin, hit, abstention in ranked_rows:
+                if top >= minimum and margin >= margin_floor:
+                    accepted += 1
+                    correct += hit
+                    accepted_abstentions += abstention
+            coverage = accepted / len(rows)
+            if abstention_count:
+                rejected_abstentions = abstention_count - accepted_abstentions
                 score = (correct + rejected_abstentions) / len(rows)
             else:
                 if coverage < 0.5 or not accepted:
                     continue
-                accuracy = sum(max(probs, key=lambda option: (probs[option], option)) == row["label"] for row, probs in accepted) / len(accepted)
+                accuracy = correct / accepted
                 score = 0.75 * accuracy + 0.25 * coverage
             candidate = (score, coverage, minimum, margin_floor)
             if candidate > best:
                 best = candidate
-    accepted = []
-    for row, probs in zip(rows, probabilities):
-        ranked = sorted(probs.values(), reverse=True)
-        if ranked[0] >= best[2] and ranked[0] - ranked[1] >= best[3]:
-            accepted.append((row, probs))
-    correct = sum(max(probs, key=lambda option: (probs[option], option)) == row["label"] for row, probs in accepted)
+    accepted = correct = 0
+    for top, margin, hit, _ in ranked_rows:
+        if top >= best[2] and margin >= best[3]:
+            accepted += 1
+            correct += hit
     return best_temperature, best[2], {"min_margin": best[3], "dev_coverage": best[1],
-                                       "dev_selective_accuracy": correct / len(accepted) if accepted else 0.0}
+                                       "dev_selective_accuracy": correct / accepted if accepted else 0.0}
 
 
 def _metrics(rows: list[dict[str, Any]], bias: Mapping[str, float], weights: Mapping[str, Mapping[str, float]],
