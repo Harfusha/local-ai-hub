@@ -221,6 +221,14 @@ implied by a settings receipt.
 
 ## Stage a qualified stock pack
 
+The local desktop HTTP route `POST /api/models/manage` also accepts
+`stage_qualified_stock_recipe`. Supply the exact plan digest, role, absolute
+store/model/runtime roots, a fresh journaled run ID and UTC expiry, and explicit
+confirmation. `authorize_downloads` is a separate boolean. The operator must
+choose canonical model storage. Browser-origin requests and unjournaled requests
+are rejected. Once staging starts, a disconnected client must inspect the request
+journal before retrying. This route returns pending-smoke evidence only.
+
 After inspecting `--plan-qualified-install ROLE --state-dir <absolute-state-dir>`,
 an operator can stage the exact signed plan with
 `python tools/recipe_discovery.py --stage-qualified-install request.json --state-dir <absolute-state-dir> --authorize-staging`.
