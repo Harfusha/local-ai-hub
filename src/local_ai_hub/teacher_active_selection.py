@@ -41,7 +41,17 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
         content_kind = sample.get("content_type")
         if type(content_kind) is not str or content_kind not in ("code", "text"):
             content_kind = "code" if any("```" in value for value in texts) else "unknown"
+        correction = feedback.get("correction")
+        source_id = feedback.get("source_record_id")
+        reviewed_hint = (
+            feedback.get("task") == task and isinstance(correction, dict) and bool(correction)
+            and type(source_id) is str and len(source_id) == 32
+            and all(c in "0123456789abcdef" for c in source_id)
+            and all(type(feedback.get(key)) is str and feedback[key].strip() for key in ("reviewer", "reason"))
+        )
         expected = feedback.get("expected_option")
+        if reviewed_hint and task == "decision":
+            expected = correction.get("selected", expected)
         actual = result.get("suggestion")
         mismatch = (type(expected) is str and bool(expected) and type(actual) is str
                     and bool(actual) and expected != actual)
@@ -51,7 +61,8 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
             (quality.get("error") is True or result.get("status") == "error"
              or "INVALID_OUTPUT" in codes, "error", 5),
             ("LOW_SIGNAL" in codes, "low_signal", 3),
-            (feedback.get("corrected") is True or quality.get("corrected") is True, "correction", 5),
+            (reviewed_hint or feedback.get("corrected") is True or quality.get("corrected") is True,
+             "correction", 5),
             (quality.get("disagreement") is True, "disagreement", 4),
             (result.get("status") == "abstain", "abstention", 3),
             (quality.get("difficulty") in ("hard", "edge"), "difficult", 2),

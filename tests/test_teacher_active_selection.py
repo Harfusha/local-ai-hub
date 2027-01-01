@@ -50,6 +50,19 @@ def test_selection_uses_long_context_and_explicit_mismatch_as_signals():
     assert set(selected[0]["signals"]) == {"expected_mismatch", "long_context"}
 
 
+def test_local_feedback_prioritizes_review_without_becoming_a_label():
+    feedback = {"source_record_id": "d" * 32, "task": "decision", "reviewer": "fixture",
+                "reason": "Synthetic correction", "correction": {"selected": "quality"}}
+    rows = [row("a", 1, result={"suggestion": "fast"}),
+            row("b", 2, result={"suggestion": "fast"}, feedback=feedback)]
+    selected = select_teacher_candidates(rows, limit=1, now=10)
+    assert selected[0]["queue_id"] == "b" * 32
+    assert set(selected[0]["signals"]) == {"correction", "expected_mismatch"}
+    assert "quality" not in repr(selected)
+    rows[1]["sample"]["feedback"] = {**feedback, "task": "embedding"}
+    assert select_teacher_candidates(rows, limit=1, now=10)[0]["signals"] == []
+
+
 def test_selection_rejects_duplicate_and_future_rows():
     with pytest.raises(ValueError):
         select_teacher_candidates([row("a", 1), row("a", 2)], limit=1, now=10)
