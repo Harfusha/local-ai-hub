@@ -124,6 +124,8 @@ def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list
         from local_ai_hub.training_teacher import validate_teacher_proposal
 
         chosen = approval.get("approved_proposal")
+        if not isinstance(chosen, Mapping):
+            raise ValueError(f"{prefix} approved proposal lacks human review receipt")
         if chosen is not None:
             from local_ai_hub.teacher_independent_review import _digest
 

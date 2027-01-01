@@ -92,6 +92,8 @@ def export_nomic_triplets(manifest: Mapping, *, synthetic_fixture: bool = False)
             bound = inputs
         else:
             chosen = approval.get("approved_proposal")
+            if not isinstance(chosen, Mapping):
+                raise ValueError("approved embedding proposal lacks review receipt")
             if chosen is not None:
                 receipt = approval.get("review_receipt")
                 if not isinstance(receipt, Mapping):

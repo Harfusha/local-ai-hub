@@ -14,6 +14,14 @@ def _seal(manifest):
     manifest["sha256"] = hashlib.sha256(raw).hexdigest()
     return manifest
 
+
+def _refresh_review_hash(example):
+    from local_ai_hub.teacher_independent_review import _digest
+
+    approval = example["events"][1]
+    digest = _digest(approval["approved_proposal"])
+    approval["review_receipt"]["proposal_sha256"] = [digest, digest]
+
 from tools.model_training.pipeline_export import (
     export_preprocessing_sft_rows,
     write_preprocessing_sft_dataset,
@@ -23,6 +31,22 @@ from tools.model_training.manifest import validate_dataset_pair
 
 def _example(record_id: str, split: str, source: str) -> dict[str, object]:
     response = file_card_response(source)
+    proposal = {
+        "schema_version": 1,
+        "example_id": record_id,
+        "task": "preprocessing",
+        "input": {"source": source, "contract_version": CONTRACT},
+        "raw_output": "synthetic raw output",
+        "ideal_output": response["ideal_output"],
+        "label": response["label"],
+        "reason": "Synthetic source checked.",
+        "confidence": 0.94,
+        "teacher": {"model": "local-teacher", "revision": "teacher-r1"},
+        "evidence": response.get("evidence", []),
+    }
+    from local_ai_hub.teacher_independent_review import _digest
+
+    proposal_digest = _digest(proposal)
     return {
         "record_id": record_id,
         "group_id": f"group-{record_id}",
@@ -54,36 +78,49 @@ def _example(record_id: str, split: str, source: str) -> dict[str, object]:
                 **response,
             },
             {"stage": "approved", "reviewer": "fixture-reviewer", "reason": "Source checked.",
-             "label": response["ideal_output"]},
+             "label": response["ideal_output"], "decision": "primary", "human_approved": True,
+             "approved_proposal": proposal,
+             "review_receipt": {"status": "agreement", "proposal_sha256": [proposal_digest, proposal_digest]}},
         ],
     }
+
+
+def test_preprocessing_export_rejects_legacy_approval_without_bound_teacher_review():
+    example = _example("rec", "train", "Source contains the approved card fields.")
+    approval = example["events"][1]
+    for key in ("decision", "human_approved", "approved_proposal", "review_receipt"):
+        approval.pop(key, None)
+    with pytest.raises(ValueError, match="approved proposal lacks human review receipt"):
+        export_preprocessing_sft_rows({"task_type": "preprocessing", "examples": [example]})
 
 
 @pytest.mark.parametrize("change", ["contract", "source", "schema", "output"])
 def test_preprocessing_export_revalidates_teacher_proposal(change):
     example = _example("rec", "train", "Source contains the approved card fields.")
-    candidate = example["events"][0]
+    proposal = example["events"][1]["approved_proposal"]
     if change == "contract":
-        candidate["input"]["contract_version"] = "different"
+        proposal["input"]["contract_version"] = "different"
     elif change == "source":
-        candidate["input"]["source"] = "Different source."
+        proposal["input"]["source"] = "Different source."
     elif change == "schema":
-        candidate["proposal_schema_version"] = 2
+        proposal["schema_version"] = 2
     else:
-        candidate["ideal_output"] = '{"name":"different"}'
-    with pytest.raises(ValueError):
+        proposal["ideal_output"] = '{"name":"different"}'
+    _refresh_review_hash(example)
+    with pytest.raises(ValueError, match="approved proposal is not bound to verified review"):
         export_preprocessing_sft_rows({"task_type": "preprocessing", "examples": [example]})
 
 
 @pytest.mark.parametrize("task", ["embedding", "decision", None])
 def test_preprocessing_export_rejects_other_or_missing_teacher_task(task):
     example = _example("rec", "train", "Source contains the approved card fields.")
-    candidate = example["events"][0]
+    proposal = example["events"][1]["approved_proposal"]
     if task is None:
-        del candidate["task"]
+        del proposal["task"]
     else:
-        candidate["task"] = task
-    with pytest.raises(ValueError, match="another task or lacks task identity"):
+        proposal["task"] = task
+    _refresh_review_hash(example)
+    with pytest.raises(ValueError, match="approved proposal is not bound to verified review"):
         export_preprocessing_sft_rows({"task_type": "preprocessing", "examples": [example]})
 
 
@@ -164,9 +201,10 @@ def test_export_rejects_unapproved_candidate() -> None:
 
 def test_export_does_not_accept_fabricated_evidence() -> None:
     example = _example("rec-a", "train", "class Alpha has grounded fields.")
-    example["events"][0]["evidence"][0]["quote"] = "different text"
+    example["events"][1]["approved_proposal"]["evidence"][0]["quote"] = "different text"
+    _refresh_review_hash(example)
     manifest = {"task_type": "preprocessing", "examples": [example]}
-    with pytest.raises(ValueError, match="source-bound teacher validation"):
+    with pytest.raises(ValueError, match="approved proposal is not bound to verified review"):
         export_preprocessing_sft_rows(manifest)
 
 

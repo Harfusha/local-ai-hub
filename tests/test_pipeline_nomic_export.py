@@ -61,6 +61,20 @@ def test_real_export_rejects_missing_or_invalid_index_provenance(tmp_path, index
         export_nomic_triplets(manifest)
 
 
+def test_nomic_export_rejects_legacy_teacher_approval_without_bound_review(tmp_path):
+    manifest = fixture_manifest(tmp_path)
+    for example in manifest["examples"]:
+        approval = next(event for event in example["events"] if event.get("stage") == "approved")
+        for key in ("decision", "human_approved", "approved_proposal", "review_receipt"):
+            approval.pop(key, None)
+    body = {key: value for key, value in manifest.items() if key != "sha256"}
+    manifest["sha256"] = hashlib.sha256(json.dumps(
+        body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode()).hexdigest()
+    with pytest.raises(ValueError, match="approved embedding proposal lacks review receipt"):
+        export_nomic_triplets(manifest, synthetic_fixture=True)
+
+
 def test_reviewed_negative_above_positive_is_marked_by_observed_rank(tmp_path):
     rows = export_nomic_triplets(fixture_manifest(tmp_path, negative_first=True), synthetic_fixture=True)
     assert len(rows) == 3
