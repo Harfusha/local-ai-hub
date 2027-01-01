@@ -643,9 +643,13 @@ def generate_tests(
             "path": path,
         }
 
+    # Source may itself contain Markdown examples. Delimit it with a fence
+    # longer than any literal backtick run, preserving the original bytes.
+    source_fence = "`" * (1 + max(
+        (match.end() - match.start() for match in re.finditer(r"`{3,}", code_context)), default=2))
     source_context = (
-        f"Git diff:\n```diff\n{code_context}\n```\n\n" if diff_context else
-        f"File: {path}\nSymbol: {symbol}\n\n```\n{code_context}\n```\n\n"
+        f"Git diff:\n{source_fence}diff\n{code_context}\n{source_fence}\n\n" if diff_context else
+        f"File: {path}\nSymbol: {symbol}\n\n{source_fence}\n{code_context}\n{source_fence}\n\n"
     )
     business_logic_context = None
     preprocessor = getattr(services, "preprocessor", None)
