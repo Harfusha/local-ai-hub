@@ -202,6 +202,10 @@ class ModelPipelineStore:
         """Merge identical captures; retain changed outcomes as unreviewed variants."""
         if capture_authorized is not True:
             raise PermissionError("explicit authorized local capture is required")
+        from .training_capture import capture_payload_is_safe
+
+        if not capture_payload_is_safe(sample):
+            raise ValueError("training capture payload fails local safety checks")
         _, group_id, tasks = self._validate_example(sample)
         encoded = _json(dict(sample))
         identity = {

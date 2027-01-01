@@ -23,6 +23,18 @@ def _sample(index: int, *, task: str = "routing") -> dict:
     }
 
 
+def test_store_rejects_sensitive_capture_payload_before_persisting(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    sample = _sample(0)
+    sample["input"]["request"] = "fixture api_key=synthetic-do-not-store"
+
+    with pytest.raises(ValueError, match="training capture payload fails local safety checks"):
+        store.record(sample, capture_authorized=True)
+
+    with closing(sqlite3.connect(store.path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM examples").fetchone()[0] == 0
+
+
 @pytest.mark.parametrize("operation", ["manifest", "record"])
 def test_reads_keep_evidence_in_one_snapshot(tmp_path, monkeypatch, operation):
     path = tmp_path / "pipeline.sqlite"
