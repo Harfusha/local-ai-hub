@@ -6414,8 +6414,10 @@ class AffinityScheduler:
                     return {"success": False, "operation_not_started": True,
                             "error": "Ollama runner state is active or unavailable"}
                 try:
+                    # The exact job and runner probes above establish that a
+                    # lease created during this Hub run is orphaned too.
                     released = store.release_orphaned_scheduler_capacity_lease(
-                        lease_id, owner, generation, created_before=self._started_at,
+                        lease_id, owner, generation, created_before=time.time(),
                         consent=consent, audit_reason=audit_reason,
                     )
                 except OSError:
@@ -6426,7 +6428,7 @@ class AffinityScheduler:
             }
             if not released:
                 result.update(
-                    error="lease is missing, changed, created during this Hub run, or reservation-bound",
+                    error="lease is missing, changed, or reservation-bound",
                     error_code="gpu_lease_conflict", status_code=409,
                     terminal=True, retryable=False,
                 )

@@ -375,7 +375,7 @@ def test_scheduler_releases_expired_reservation_bound_lease_only_without_job_or_
     assert store.capacity_snapshot()["leases"] == []
 
 
-def test_scheduler_releases_old_job_lease_only_without_live_job_or_ollama_runner(tmp_path):
+def test_scheduler_releases_current_run_orphaned_job_lease_only_without_live_job_or_ollama_runner(tmp_path):
     import threading
     from types import SimpleNamespace
 
@@ -394,7 +394,7 @@ def test_scheduler_releases_old_job_lease_only_without_live_job_or_ollama_runner
     scheduler._cond = threading.Condition()
     scheduler._pending = [SimpleNamespace(id=7)]
     scheduler._inflight_jobs = {}
-    scheduler._started_at = created_at + 1
+    scheduler._started_at = created_at - 1
 
     def release(probe):
         return scheduler.gpu_reservation_operation(
@@ -414,7 +414,7 @@ def test_scheduler_releases_old_job_lease_only_without_live_job_or_ollama_runner
     assert store.capacity_snapshot()["leases"] == []
 
 
-def test_scheduler_stale_capacity_release_failure_has_conflict_status(tmp_path):
+def test_scheduler_capacity_release_wrong_generation_has_conflict_status(tmp_path):
     import threading
 
     from local_ai_hub.scheduler import AffinityScheduler
@@ -436,7 +436,7 @@ def test_scheduler_stale_capacity_release_failure_has_conflict_status(tmp_path):
 
     result = scheduler.gpu_reservation_operation(
         action="release_scheduler_capacity_lease", lease_id=lease["lease_id"],
-        owner=lease["owner"], generation=lease["generation"], consent=True,
+        owner=lease["owner"], generation="wrong-generation", consent=True,
         audit_reason="operator approved exact stale scheduler lease",
         ollama_runner_probe=lambda: False,
     )
