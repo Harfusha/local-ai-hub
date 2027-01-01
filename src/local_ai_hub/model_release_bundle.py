@@ -460,3 +460,37 @@ def rollback_revision(
            and terminal_receipt.get("generation_dispatched") is False,
            "bundle_rollback_outcome_unproven")
     return fence.before_revision
+
+
+def stage_model_release_bundle_members(
+    raw: bytes, *, expected_sha256: str, source_locations: Mapping[str, str], artifact_store: Any,
+) -> dict[str, Any]:
+    """Verify a pinned release bundle and import its exact model/draft members into the shared CAS.
+
+    This is content staging only. Local preset qualification and any runtime
+    admission or activation remain separate owner-controlled steps.
+    """
+    bundle = load_model_release_bundle(raw, expected_sha256=expected_sha256)
+    expected_names = {member.filename for member in bundle.members}
+    _check(isinstance(source_locations, Mapping) and set(source_locations) == expected_names,
+           "bundle_source_roster_invalid")
+    import_file = getattr(artifact_store, "import_file", None)
+    _check(callable(import_file), "bundle_artifact_store_invalid")
+    staged = []
+    try:
+        for member in bundle.members:
+            artifact = import_file(
+                source_locations[member.filename], member.filename,
+                expected_sha256=member.sha256, size_bytes=member.size_bytes,
+            )
+            _check(artifact.sha256 == member.sha256 and artifact.size_bytes == member.size_bytes,
+                   "bundle_stage_identity_mismatch")
+            staged.append({"filename": member.filename, "sha256": member.sha256,
+                           "size_bytes": member.size_bytes})
+    except BundleError:
+        raise
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        raise BundleError("bundle_member_stage_failed") from None
+    return {"manifest_sha256": bundle.manifest_sha256, "release": bundle.release,
+            "artifacts": staged, "status": "content_verified_pending_local_qualification",
+            "qualification_verified": False, "activation_allowed": False}

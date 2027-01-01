@@ -172,6 +172,30 @@ class BundleTests(unittest.TestCase):
                 "expected_runtime_revision": REVISION, "observed_execution": self.observed,
                 "observed_owner_identity": OWNER} | changes))
 
+    def test_pinned_release_members_stage_into_shared_cas_without_activation(self):
+        import tempfile
+
+        from local_ai_hub.managed_artifact_store import ManagedArtifactStore
+
+        data, digest = raw(self.doc)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / FILENAME
+            source.write_bytes(RAW_MODEL)
+            store = ManagedArtifactStore(root / "cas")
+            receipt = bundle.stage_model_release_bundle_members(
+                data, expected_sha256=digest, source_locations={FILENAME: str(source)},
+                artifact_store=store,
+            )
+            cached = store.find_verified_artifact(
+                FILENAME, expected_sha256=DIGEST, size_bytes=len(RAW_MODEL),
+            )
+            self.assertEqual(cached.path.read_bytes(), RAW_MODEL)
+            self.assertEqual(receipt["manifest_sha256"], digest)
+            self.assertEqual(receipt["status"], "content_verified_pending_local_qualification")
+            self.assertFalse(receipt["qualification_verified"])
+            self.assertFalse(receipt["activation_allowed"])
+
     def test_owner_pinned_manifest_and_hardware_selection(self):
         result = self.load()
         preset, wanted = bundle.select_bundle_members(result, preset_id="cpu-reference",
