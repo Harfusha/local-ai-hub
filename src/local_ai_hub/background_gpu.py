@@ -57,6 +57,28 @@ def _background_outcome_uncertain(result: dict[str, Any]) -> bool:
             or result.get("state") in ("queued", "running"))
 
 
+def _preprocessing_completion_failure(response: dict[str, Any], model: str) -> dict[str, Any] | None:
+    """Do not publish parseable JSON when the transport reports unfinished work."""
+    from .cache import _completed_cache_result
+
+    uncertain = _background_outcome_uncertain(response)
+    if not uncertain and _completed_cache_result(response):
+        return None
+    if (not uncertain and response.get("operation_not_started") is True
+            and response.get("request_not_sent") is True and not response.get("response")
+            and response.get("done") is not True and response.get("_lah_backend_completed") is not True):
+        # A confirmed unstarted request retains its existing retry policy.
+        return {**response, "success": False, "_cacheable": False}
+    terminal = (not uncertain and response.get("terminal") is not False
+                and (response.get("terminal") is True or response.get("done") is True
+                     or response.get("_lah_backend_completed") is True))
+    return {"success": False, "model": model, "incomplete": True,
+            "error_code": "backend_output_incomplete" if terminal else "background_outcome_unknown",
+            "error": "Preprocessing transport did not return a confirmed complete output.",
+            "terminal": terminal, "retryable": False, "_cacheable": False,
+            **({"outcome_unknown": True} if not terminal else {})}
+
+
 def _host_memory_admission(minimum_bytes: int = 256 * 1024**2) -> str | None:
     """Return a defer reason when current shared RAM is low or unknown."""
     from .hardware import _cached_memory_bytes, _windows_commit_available_bytes, linux_cgroup_headroom_bytes
@@ -2372,6 +2394,10 @@ class IdleGPUWorker:
                 "stop_reason": "length", "terminal": True, "retryable": False,
                 **({"_lah_backend_completed": True} if response.get("done") is True else {}),
             }
+        if preprocessing:
+            completion_failure = _preprocessing_completion_failure(response, model)
+            if completion_failure is not None:
+                return completion_failure
         invalid_preprocess_output = (
             {"error_code": "invalid_preprocess_json", "_lah_backend_completed": True}
             if preprocessing and response.get("done") is True else {}

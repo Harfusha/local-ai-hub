@@ -116,3 +116,69 @@ def test_admission_hold_drains_existing_batch_and_defers_new_work(worker):
         assert worker._active == 0
         assert hold.release(token)["success"]
         assert worker.generate_many([{"kind": "after"}]) == [{"success": True}]
+
+
+@pytest.mark.parametrize(("transport", "expected"), [
+    ({}, "success"),
+    ({"done": True}, "success"),
+    ({"done": False}, "unknown"),
+    ({"done": True, "terminal": False}, "unknown"),
+    ({"done": True, "complete": False}, "incomplete"),
+    ({"done": True, "incomplete": True}, "incomplete"),
+    ({"done": True, "cancelled": True}, "incomplete"),
+    ({"done": True, "timed_out": True}, "incomplete"),
+    ({"done": True, "final_response_produced": False}, "incomplete"),
+    ({"done": True, "final_response_status": "empty"}, "incomplete"),
+    ({"done": True, "success": False}, "incomplete"),
+    ({"state": "running"}, "unknown"),
+    ({"waiting": True, "done": True}, "unknown"),
+    ({"done": True, "done_reason": "length"}, "truncated"),
+    ({"response": "", "operation_not_started": True, "request_not_sent": True,
+      "retryable": True}, "deferred"),
+])
+def test_preprocessing_transport_completion_survives_json_projection(worker, monkeypatch, transport, expected):
+    from contextlib import nullcontext
+    from local_ai_hub import background_gpu, execution_admission
+    from local_ai_hub.cache import _completed_cache_result
+    from local_ai_hub.preprocess_card_store import PreprocessCardStoreMixin, file_card_outcome_uncertain
+
+    calls = []
+
+    def request(endpoint, payload, *args, **kwargs):
+        calls.append(endpoint)
+        return {"response": '{}', **transport}
+
+    profile = SimpleNamespace(prompt_budget_tokens=4096, cache_scope=lambda: {})
+    worker.model = "synthetic"
+    worker._bg_config = {}
+    worker.runtime = SimpleNamespace(request_interruptible=request)
+    worker.policy = SimpleNamespace(profile=lambda *a, **k: profile,
+                                    apply_payload=lambda _model, payload, **kw: (payload, profile))
+    worker.supports_preprocessing_model = lambda _: True
+    worker.request_timeout = 5
+    monkeypatch.setattr(background_gpu, "resource_device_for_model", lambda *a: "cpu")
+    monkeypatch.setattr(execution_admission, "generation_boundary", lambda *a: nullcontext())
+    result = worker._generate_one_admitted({
+        "prompt": "synthetic", "system": "Return JSON", "schema": {"type": "object"},
+        "source": "preprocess:file-card", "max_tokens": 64,
+    }, preprocessing=True)
+    assert calls == ["/api/generate"]
+    if expected == "success":
+        assert result["success"] is True and _completed_cache_result(result)
+        return
+
+    assert result["success"] is False and not _completed_cache_result(result)
+    if expected == "deferred":
+        assert result["operation_not_started"] is True and result["request_not_sent"] is True
+        assert PreprocessCardStoreMixin._file_card_deferral_delay(result) is not None
+        return
+
+    assert result["retryable"] is False
+    assert PreprocessCardStoreMixin._file_card_deferral_delay(result) is None
+    if expected == "unknown":
+        assert file_card_outcome_uncertain(result)
+        assert result["terminal"] is False
+    else:
+        assert result["terminal"] is True and not file_card_outcome_uncertain(result)
+        assert result["error_code"] == ("model_output_truncated" if expected == "truncated"
+                                        else "backend_output_incomplete")
