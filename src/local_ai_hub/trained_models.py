@@ -11,11 +11,6 @@ from typing import BinaryIO, Mapping, cast
 
 
 TRAINED_MODEL_FILES: dict[str, list[str]] = {
-    "Harfusha/local-ai-hub-laya-run-expanded": [
-        "model.safetensors", "rl_agent_config.json", "encoder/config.json",
-        "tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json",
-        "README.md", "LICENSE",
-    ],
     "Harfusha/local-ai-hub-bge-small-en-v1-5-code": [
         "*.json", "*.safetensors", "1_Pooling/*.json", "README.md",
     ],

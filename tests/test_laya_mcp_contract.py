@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub.agent_surface import diagnostic_http_operation, diagnostic_mcp_operation
-from local_ai_hub import http_api_post, http_server, mcp_server
+from local_ai_hub import http_server, mcp_server
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.laya_candidates import LayaCandidateStore
 from local_ai_hub.laya_decisions import DecisionInput, DecisionMode, DecisionRequest
@@ -457,42 +457,6 @@ def test_app_laya_close_callback_uses_capacity_aware_adapter_close():
     assert app._close_laya_runtime_session(session) is False
 
 
-@pytest.mark.parametrize("profile, override", [("cpu", False), ("integrated", True)])
-def test_laya_runtime_adapter_uses_shared_scheduler_for_capacity(monkeypatch, profile, override):
-    from local_ai_hub import laya_runtime
-
-    scheduler = object()
-    captured = {}
-
-    class Adapter:
-        pass
-
-    def create_adapter(install_dir, **kwargs):
-        captured.update(kwargs)
-        captured["install_dir"] = install_dir
-        return Adapter()
-
-    monkeypatch.setattr(laya_runtime, "managed_laya_adapter", create_adapter)
-
-    app = LocalAIApp.__new__(LocalAIApp)
-    app._laya_runtime_adapter_lock = threading.Lock()
-    app._laya_runtime_adapter = None
-    app.scheduler = scheduler
-    app.config = {"hardware": {"profile": profile}}
-
-    result = app._get_laya_runtime_adapter(
-        {"cpu_only": override},
-        checkpoint_path="checkpoint",
-        revision="revision",
-        expected_sha256={},
-    )
-
-    assert isinstance(result, Adapter)
-    assert captured["capacity_manager"] is scheduler
-    assert captured["allow_cpu"] is True
-    assert captured["cpu_only"] is True
-
-
 def test_mcp_laya_decision_forwards_runtime_status(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
@@ -592,3 +556,11 @@ def test_laya_runtime_status_does_not_require_detailed_diagnostics():
     assert diagnostic_http_operation(
         "POST", "/api/laya/decision", {"action": "laya_decision", "laya_operation": operation}
     ) is False
+
+
+def test_app_laya_mixin_has_no_neural_checkpoint_runtime_helpers():
+    from local_ai_hub.app_laya_runtime import AppLayaRuntimeMixin
+
+    assert not hasattr(AppLayaRuntimeMixin, "_resolve_laya_request_checkpoint")
+    assert not hasattr(AppLayaRuntimeMixin, "_start_laya_npu_cache_warmup")
+    assert not hasattr(AppLayaRuntimeMixin, "_get_laya_runtime_adapter")

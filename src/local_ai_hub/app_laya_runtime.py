@@ -2,9 +2,6 @@ from __future__ import annotations
 
 import os
 import json
-import subprocess
-import threading
-import time
 import uuid
 from pathlib import Path
 from typing import Any, Mapping
@@ -31,17 +28,6 @@ def _current_laya_provider_label() -> str:
         return detect_client_from_header(identity) or "generic_mcp"
     except Exception:
         return "generic_mcp"
-
-
-def _configured_laya_checkpoint_revision(runtime_cfg: Mapping[str, Any]) -> str:
-    from .trained_models import laya_checkpoint_configuration
-
-    source, missing = laya_checkpoint_configuration(runtime_cfg)
-    if source is None or missing:
-        raise RuntimeError("pinned Laya checkpoint is unavailable locally or could not be verified")
-    if source == "local":
-        return str(runtime_cfg.get("revision") or Path(runtime_cfg["checkpoint_path"]).name)
-    return str(runtime_cfg.get("hf_revision") or "")
 
 
 def _classical_decision_result(
@@ -247,158 +233,6 @@ class AppLayaRuntimeMixin:
         if not callable(close):
             return False
         return close(session) is True
-
-    def _resolve_laya_request_checkpoint(self, runtime_cfg: Mapping[str, Any]) -> tuple[str, str, dict[str, str]]:
-        from .trained_models import laya_downloads_allowed, resolve_laya_checkpoint
-
-        models_cfg = self.config.get("models", {})
-        allow_download = laya_downloads_allowed(models_cfg) if isinstance(models_cfg, Mapping) else False
-        try:
-            # Resolve and verify a snapshot once per configuration. The runtime
-            # verifies its files again when loading, including after an unload.
-            key = json.dumps({
-                name: runtime_cfg.get(name) for name in (
-                    "checkpoint_path", "revision", "expected_sha256",
-                    "hf_repo_id", "hf_revision", "hf_sha256",
-                )
-            }, sort_keys=True, separators=(",", ":")), allow_download
-            with self._laya_runtime_adapter_lock:
-                cached = getattr(self, "_laya_checkpoint_identity", None)
-                if cached is not None and cached[0] == key and Path(cached[1][0]).is_dir():
-                    path, revision, hashes = cached[1]
-                    return path, revision, dict(hashes)
-                resolved = resolve_laya_checkpoint(runtime_cfg, {"allow_laya_downloads": allow_download})
-                self._laya_checkpoint_identity = (key, resolved)
-                return resolved[0], resolved[1], dict(resolved[2])
-        except Exception as exc:
-            raise RuntimeError("pinned Laya checkpoint is unavailable locally or could not be verified") from exc
-
-    def _start_laya_npu_cache_warmup(self, settings: Mapping[str, Any] | None) -> None:
-        """Prepare selected qualified shapes in the existing idle startup lane, not a request."""
-        self._laya_npu_warmup_thread = None
-        self._laya_npu_cache_preference_pending = False
-        laya = self.config.get("laya", {})
-        if laya.get("enabled", True) is False:
-            return
-        runtime_cfg = laya.get("runtime", {})
-        excluded = runtime_cfg.get("disabled_devices", [])
-        if not settings or runtime_cfg.get("cpu_only") is True or isinstance(excluded, list) and "NPU" in excluded:
-            raw_npu = runtime_cfg.get("openvino_npu", {})
-            if not settings and isinstance(raw_npu, Mapping) and raw_npu.get("graph_path"):
-                self.laya_lifecycle.record_npu_cache_state("not_ready")
-            return
-        hardware = self.config.get("_hardware", self.config.get("hardware", {}))
-        if isinstance(hardware, Mapping) and isinstance(hardware.get("npus"), list) and not any(
-                isinstance(item, dict) and str(item.get("vendor", "")).casefold() == "intel" for item in hardware["npus"]):
-            self.laya_lifecycle.record_npu_cache_state("not_ready")
-            return
-        install = Path(self.config.get("setup", {}).get("install_dir", Path(__file__).resolve().parents[2])).resolve()
-        env = install / "tool-envs" / "laya"
-        self.laya_lifecycle.record_npu_cache_state("waiting_for_runtime")
-
-        def warm() -> None:
-            from .laya_openvino import prepare_npu_caches
-            from .trained_models import resolve_laya_checkpoint
-            from .gpu_monitor import get_system_power_status
-            from .background_gpu import _host_memory_admission
-            from .operational_mode import load_operational_mode
-            from .process_utils import ProcessCancelledError
-
-            def idle(*, preparing: bool = False) -> bool:
-                try:
-                    mode = load_operational_mode(self.config["server"]["state_dir"])
-                    hold = getattr(self, "background_admission_hold", None)
-                    return (mode.mode == "active" and not mode.degraded and not (hold and hold.active())
-                            and not self.laya_lifecycle.status["inflight"]
-                            and self.scheduler.background_allowed(require_switch_idle=True)
-                            and get_system_power_status().get("on_battery") is False
-                            and _host_memory_admission(1024**3 if preparing else 4 * 1024**3 + 256 * 1024**2) is None)
-                except (OSError, RuntimeError, TypeError, ValueError, AttributeError):
-                    return False
-
-            class IdleCancellation:
-                checked_at = 0.0
-                cancelled = False
-                def is_set(cancel_self) -> bool:
-                    if self._shutdown.is_set():
-                        return True
-                    now = time.monotonic()
-                    if now - cancel_self.checked_at >= 2.0:
-                        cancel_self.checked_at = now
-                        cancel_self.cancelled = not idle(preparing=True)
-                    return cancel_self.cancelled
-
-            while not self._shutdown.is_set():
-                # Optional provider setup can finish after the backend starts.
-                candidates = [env / "Lib" / "site-packages" / "openvino"] if os.name == "nt" else list(env.glob("lib/python*/site-packages/openvino"))
-                if not any(path.is_dir() for path in candidates):
-                    self.laya_lifecycle.record_npu_cache_state("waiting_for_runtime")
-                    if self._shutdown.wait(5.0):
-                        return
-                    continue
-                if not idle():
-                    self.laya_lifecycle.record_npu_cache_state("waiting_for_idle")
-                    if self._shutdown.wait(5.0):
-                        return
-                    continue
-                self.laya_lifecycle.record_npu_cache_state("preparing")
-                try:
-                    path, _revision, hashes = resolve_laya_checkpoint(runtime_cfg, {"allow_laya_downloads": False})
-                    completed = prepare_npu_caches(install, Path(path), settings, hashes, IdleCancellation())
-                except ProcessCancelledError:
-                    if self._shutdown.wait(5.0):
-                        return
-                    continue
-                except (OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError):
-                    completed = None
-                if completed is not None:
-                    from .laya_runtime import DeviceCandidate
-                    try:
-                        candidate = DeviceCandidate(**completed)
-                        with self._laya_runtime_adapter_lock:
-                            adapter = self._laya_runtime_adapter
-                        if adapter is not None:
-                            adapter.publish_npu_cache_candidate(candidate)
-                    except (TypeError, ValueError, AttributeError):
-                        completed = None
-                self.laya_lifecycle.record_npu_cache_state("cache_ready" if completed else "not_ready")
-                self._laya_npu_cache_preference_pending = completed is not None
-                return
-
-        self._laya_npu_warmup_thread = threading.Thread(target=warm, name="local-ai-laya-npu-cache", daemon=True)
-        self._laya_npu_warmup_thread.start()
-
-    def _get_laya_runtime_adapter(
-        self,
-        runtime_cfg: Mapping[str, Any],
-        *,
-        checkpoint_path: str,
-        revision: str,
-        expected_sha256: Mapping[str, str],
-    ) -> Any:
-        """Create and publish one adapter for the shared Laya session lifecycle."""
-        with self._laya_runtime_adapter_lock:
-            adapter = self._laya_runtime_adapter
-            if adapter is None:
-                from .laya_runtime import managed_laya_adapter
-                from .laya_openvino import configured_npu_graph
-
-                config = getattr(self, "config", {})
-                install_dir = Path(config.get("setup", {}).get("install_dir", Path(__file__).resolve().parents[2]))
-                adapter = managed_laya_adapter(
-                    install_dir,
-                    checkpoint_path=checkpoint_path,
-                    revision=revision,
-                    expected_sha256=expected_sha256,
-                    allow_cpu=runtime_cfg.get("allow_cpu", True) is True,
-                    cpu_only=(runtime_cfg.get("cpu_only", False) is True
-                              or (config.get("_hardware", config.get("hardware", {})).get("profile") == "cpu"
-                                  and configured_npu_graph(config) is None)),
-                    capacity_manager=self.scheduler,
-                    config=config,
-                )
-                self._laya_runtime_adapter = adapter
-            return adapter
 
     def _review_laya_candidate_locally(self, review_request: Mapping[str, Any]) -> Any:
         """Review one typed decision candidate with the installed local reasoning route."""

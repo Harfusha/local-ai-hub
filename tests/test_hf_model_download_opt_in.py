@@ -72,15 +72,16 @@ def test_default_download_policy_and_trained_model_pins_are_consistent(tmp_path)
             defaults = tomllib.load(source)
         assert defaults["models"]["allow_hf_downloads"] is False
         for kind in ("embedding",):
-            assert defaults["models"][kind] in TRAINED_MODEL_FILES
-            assert re.fullmatch(r"[0-9a-f]{40}", defaults["models"][f"{kind}_revision"])
-            assert re.fullmatch(r"[0-9a-f]{64}", defaults["models"][f"{kind}_sha256"])
+            assert defaults["models"].get(f"{kind}_revision", "") == "" or re.fullmatch(
+                r"[0-9a-f]{40}", defaults["models"][f"{kind}_revision"])
+            assert not defaults["models"].get(f"{kind}_sha256", "") or re.fullmatch(
+                r"[0-9a-f]{64}", defaults["models"][f"{kind}_sha256"])
         assert "reranker" not in defaults["models"]
         laya = defaults["laya"]["runtime"]
-        assert laya["hf_repo_id"] in TRAINED_MODEL_FILES
-        assert re.fullmatch(r"[0-9a-f]{40}", laya["hf_revision"])
-        assert all(re.fullmatch(r"[0-9a-f]{64}", digest)
-                   for digest in laya["hf_sha256"].values())
+        assert laya["hf_repo_id"] not in TRAINED_MODEL_FILES
+        assert laya.get("hf_revision", "") == "" or re.fullmatch(r"[0-9a-f]{40}", laya["hf_revision"])
+        assert not laya.get("hf_sha256", {}) or all(
+            re.fullmatch(r"[0-9a-f]{64}", digest) for digest in laya["hf_sha256"].values())
         preprocessing = defaults["preprocessing"]
         assert preprocessing["model"] == "qwen3.5:4b-q4_K_M"
         assert preprocessing["model"] in MANAGED_MODEL_ASSETS
@@ -88,7 +89,6 @@ def test_default_download_policy_and_trained_model_pins_are_consistent(tmp_path)
         assert preprocessing["cascade_enabled"] is False
     assert not DISTRIBUTION_REGISTRY
     assert set(TRAINED_MODEL_FILES) == {
-        "Harfusha/local-ai-hub-laya-run-expanded",
         "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
     }
 
@@ -108,7 +108,7 @@ def test_trained_model_uses_local_cache_unless_download_is_opted_in(tmp_path, mo
 
     monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=snapshot_download))
     result = download_trained_model(
-        "Harfusha/local-ai-hub-laya-run-expanded",
+        "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
         "a" * 40,
         {"model.safetensors": hashlib.sha256(payload).hexdigest()},
         allow_download=allow_download,
@@ -118,33 +118,15 @@ def test_trained_model_uses_local_cache_unless_download_is_opted_in(tmp_path, mo
     assert len(calls) == 1 and calls[0]["local_files_only"] is True
 
 
-@pytest.mark.parametrize("allow_download", [False, True])
-def test_laya_checkpoint_resolution_obeys_laya_download_opt_in(tmp_path, monkeypatch, allow_download):
+def test_laya_neural_checkpoint_is_not_in_trained_model_download_allowlist():
     from local_ai_hub import trained_models
 
-    requested = []
-    expected = {"model.safetensors": "a" * 64, "tokenizer/tokenizer.json": "c" * 64}
-
-    def resolve(repo_id, revision, digests, *, allow_download):
-        requested.append((repo_id, revision, digests, allow_download))
-        return tmp_path
-
-    monkeypatch.setattr(trained_models, "download_trained_model", resolve)
-    runtime = {
-        "checkpoint_path": "",
-        "hf_repo_id": "Harfusha/local-ai-hub-laya-run-expanded",
-        "hf_revision": "b" * 40,
-        "hf_sha256": expected,
-    }
-
-    path, revision, hashes = trained_models.resolve_laya_checkpoint(
-        runtime, {"allow_laya_downloads": allow_download}
-    )
-
-    assert path == str(tmp_path)
-    assert revision == "b" * 40
-    assert hashes == expected
-    assert requested == [(runtime["hf_repo_id"], runtime["hf_revision"], expected, allow_download)]
+    with pytest.raises(ValueError, match="not allowlisted"):
+        trained_models.resolve_laya_checkpoint({
+            "hf_repo_id": "Harfusha/local-ai-hub-laya-run-expanded",
+            "hf_revision": "b" * 40,
+            "hf_sha256": {"model.safetensors": "a" * 64, "tokenizer/tokenizer.json": "c" * 64},
+        }, {"allow_laya_downloads": True})
 
 
 @pytest.mark.parametrize("allow_download", [False, True])

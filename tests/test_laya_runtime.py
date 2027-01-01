@@ -664,47 +664,6 @@ def test_npu_worker_shape_fallback_requires_confirmed_predispatch_protocol(monke
         session.predict('synthetic', {})
 
 
-def test_npu_startup_prepares_once_only_when_idle_with_real_runtime_available(tmp_path, monkeypatch):
-    import os
-    from types import SimpleNamespace
-    from local_ai_hub.app_laya_runtime import AppLayaRuntimeMixin
-    env = tmp_path / 'tool-envs' / 'laya'
-    provider = env / ('Lib/site-packages/openvino' if os.name == 'nt' else 'lib/python3.13/site-packages/openvino')
-    provider.mkdir(parents=True)
-    app = AppLayaRuntimeMixin.__new__(AppLayaRuntimeMixin)
-    app.config = {'setup': {'install_dir': str(tmp_path)}, 'server': {'state_dir': str(tmp_path)},
-                  'laya': {'runtime': {}}}
-    app._shutdown = threading.Event()
-    app._laya_runtime_adapter_lock = threading.Lock()
-    published = []
-    app._laya_runtime_adapter = SimpleNamespace(publish_npu_cache_candidate=published.append)
-    app.laya_lifecycle = LayaSessionLifecycle(0)
-    app.scheduler = SimpleNamespace(background_allowed=lambda **_: True)
-    monkeypatch.setattr('local_ai_hub.gpu_monitor.get_system_power_status', lambda: {'on_battery': False})
-    monkeypatch.setattr('local_ai_hub.background_gpu._host_memory_admission', lambda *_: None)
-    monkeypatch.setattr('local_ai_hub.trained_models.resolve_laya_checkpoint', lambda _cfg, policy:
-        (str(tmp_path / REVISION), REVISION, HASHES) if policy == {'allow_laya_downloads': False} else pytest.fail('must stay local'))
-    preparations = []
-    def prepare(*args):
-        preparations.append(args)
-        assert not args[-1].is_set()
-        return {'provider': 'openvino', 'device': 'NPU', 'device_class': 'npu', 'device_name': 'fixture NPU',
-                'runtime_version': '2026.3.1', 'available': True, 'supports_laya': True}
-    monkeypatch.setattr('local_ai_hub.laya_openvino.prepare_npu_caches', prepare)
-    settings = {'qualified_shapes': [[64, 2], [128, 4]]}
-    app._start_laya_npu_cache_warmup(settings)
-    app._laya_npu_warmup_thread.join(2)
-    assert not app._laya_npu_warmup_thread.is_alive()
-    assert len(preparations) == 1 and published[0].device == 'NPU'
-    assert app.laya_lifecycle.status['npu_cache_state'] == 'cache_ready'
-    assert app._laya_npu_cache_preference_pending is True
-
-    app.laya_lifecycle = LayaSessionLifecycle(0)
-    app.scheduler.background_allowed = lambda **_: False
-    app._start_laya_npu_cache_warmup(settings)
-    app._shutdown.set()
-    app._laya_npu_warmup_thread.join(2)
-    assert not app._laya_npu_warmup_thread.is_alive() and len(preparations) == 1
 
 
 def test_laya_runs_on_available_device_without_quality_receipt(tmp_path):
@@ -1729,29 +1688,6 @@ def test_disabled_laya_npu_graph_does_not_inspect_retained_graph(tmp_path, monke
     (True, {"disabled_devices": ["NPU"]}, False),
     (True, {}, True),
 ])
-def test_disabled_laya_npu_cache_never_starts_idle_warmup(tmp_path, monkeypatch, enabled, runtime, expected):
-    from types import SimpleNamespace
-    from local_ai_hub import app_laya_runtime
-
-    started, states = [], []
-
-    class FakeThread:
-        def __init__(self, *, target, name, daemon):
-            self.name = name
-
-        def start(self):
-            started.append(self.name)  # Do not execute target or create a real thread.
-
-    monkeypatch.setattr(app_laya_runtime.threading, "Thread", FakeThread)
-    app = app_laya_runtime.AppLayaRuntimeMixin.__new__(app_laya_runtime.AppLayaRuntimeMixin)
-    app.config = {"setup": {"install_dir": str(tmp_path)}, "_hardware": {"npus": [{"vendor": "intel"}]},
-                  "laya": {"enabled": enabled, "runtime": {**runtime, "openvino_npu": {"graph_path": "fixture.onnx"}}}}
-    app.laya_lifecycle = SimpleNamespace(record_npu_cache_state=states.append)
-    app._start_laya_npu_cache_warmup({"qualified_shapes": [[64, 2]]})
-    assert (app._laya_npu_warmup_thread is not None) is expected
-    assert started == (["local-ai-laya-npu-cache"] if expected else [])
-    assert states == (["waiting_for_runtime"] if expected else [])
-    assert app._laya_npu_cache_preference_pending is False
 
 
 def _npu_optional_runtime_response(monkeypatch, import_error):

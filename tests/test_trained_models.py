@@ -11,6 +11,7 @@ from local_ai_hub import trained_models
 
 
 _LAYA_MODEL = "Harfusha/local-ai-hub-laya-run-expanded"
+_TRAINED_MODEL = "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
 _REVISION = "e39264852ac9ba7c243ce33a0faa08eb647e54d4"
 
 
@@ -39,7 +40,7 @@ def test_download_rejects_unpinned_or_malformed_revision_before_fetch(
 
     with pytest.raises(ValueError, match="pinned"):
         trained_models.download_trained_model(
-            _LAYA_MODEL, revision, {"model.safetensors": "0" * 64}
+            _TRAINED_MODEL, revision, {"model.safetensors": "0" * 64}
         )
 
     assert calls == []
@@ -64,7 +65,7 @@ def test_download_rejects_absent_or_unsafe_hash_manifest_before_fetch(
 
     expected_error = "artifact hashes are required" if not manifest else "hash manifest"
     with pytest.raises(ValueError, match=expected_error):
-        trained_models.download_trained_model(_LAYA_MODEL, _REVISION, manifest)
+        trained_models.download_trained_model(_TRAINED_MODEL, _REVISION, manifest)
 
     assert calls == []
 
@@ -84,7 +85,7 @@ def test_download_uses_exact_pin_and_verifies_file_hash(
     _snapshot_downloader(monkeypatch, checkpoint, calls)
 
     result = trained_models.download_trained_model(
-        _LAYA_MODEL,
+        _TRAINED_MODEL,
         _REVISION,
         {"model.safetensors": _digest(content)},
         allow_download=allow_download,
@@ -93,9 +94,9 @@ def test_download_uses_exact_pin_and_verifies_file_hash(
     assert result == checkpoint
     assert calls == [
         {
-            "repo_id": _LAYA_MODEL,
+            "repo_id": _TRAINED_MODEL,
             "revision": _REVISION,
-            "allow_patterns": trained_models.TRAINED_MODEL_FILES[_LAYA_MODEL],
+            "allow_patterns": trained_models.TRAINED_MODEL_FILES[_TRAINED_MODEL],
             "local_files_only": local_only,
         }
     ]
@@ -115,7 +116,7 @@ def test_download_rejects_missing_or_mismatched_checkpoint_file(
     expected_error = FileNotFoundError if file_state == "missing" else ValueError
     with pytest.raises(expected_error):
         trained_models.download_trained_model(
-            _LAYA_MODEL,
+            _TRAINED_MODEL,
             _REVISION,
             {"model.safetensors": _digest(b"expected bytes")},
         )
@@ -176,116 +177,12 @@ def test_local_laya_checkpoint_rejects_incomplete_or_invalid_explicit_identity(t
     assert set(missing) == {"revision", "expected_sha256"}
 
 
-def test_local_laya_identity_is_observed_once_per_host(tmp_path, monkeypatch):
-    import threading
-    from types import SimpleNamespace
-
-    from local_ai_hub.app_laya_runtime import AppLayaRuntimeMixin
-
-    checkpoint = tmp_path / "snapshot"
-    (checkpoint / "tokenizer").mkdir(parents=True)
-    for name in ("rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json"):
-        (checkpoint / name).write_bytes(name.encode())
-    calls = []
-    original = trained_models.resolve_laya_checkpoint
-
-    def resolve(*args):
-        calls.append(True)
-        return original(*args)
-
-    monkeypatch.setattr(trained_models, "resolve_laya_checkpoint", resolve)
-    host = SimpleNamespace(config={}, _laya_runtime_adapter_lock=threading.Lock())
-    config = {"checkpoint_path": str(checkpoint)}
-    first = AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
-    first[2].clear()
-    second = AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
-    assert len(calls) == 1
-    assert "model.safetensors" in second[2]
-    (checkpoint / "model.safetensors").write_bytes(b"changed after observation")
-    _, _, cached_hashes = AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
-    with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        trained_models.verify_hash_manifest(checkpoint, cached_hashes)
-    assert len(calls) == 1
 
 
-def test_hf_laya_resolution_is_reused_until_configuration_changes(tmp_path, monkeypatch):
-    import threading
-    from types import SimpleNamespace
-
-    from local_ai_hub.app_laya_runtime import AppLayaRuntimeMixin
-
-    calls = []
-
-    def resolve(config, models):
-        calls.append((config["hf_revision"], models["allow_laya_downloads"]))
-        return str(tmp_path), config["hf_revision"], {"model.safetensors": "a" * 64}
-
-    monkeypatch.setattr(trained_models, "resolve_laya_checkpoint", resolve)
-    host = SimpleNamespace(config={"models": {}}, _laya_runtime_adapter_lock=threading.Lock())
-    config = {"hf_repo_id": _LAYA_MODEL, "hf_revision": _REVISION, "hf_sha256": {}}
-    for _ in range(2):
-        AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
-    AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, {**config, "hf_revision": "b" * 40})
-    host.config["models"]["allow_laya_downloads"] = True
-    AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
-    assert calls == [(_REVISION, False), ("b" * 40, False), (_REVISION, True)]
 
 
-def test_laya_resolution_requires_independent_download_opt_in(tmp_path, monkeypatch):
-    import threading
-    from types import SimpleNamespace
-
-    from local_ai_hub.app_laya_runtime import AppLayaRuntimeMixin
-
-    calls = []
-
-    def resolve(config, models):
-        calls.append(models["allow_laya_downloads"])
-        return str(tmp_path), config["hf_revision"], {"model.safetensors": "a" * 64}
-
-    monkeypatch.setattr(trained_models, "resolve_laya_checkpoint", resolve)
-    host = SimpleNamespace(
-        config={"models": {"allow_hf_downloads": True}},
-        _laya_runtime_adapter_lock=threading.Lock(),
-    )
-    config = {"hf_repo_id": _LAYA_MODEL, "hf_revision": _REVISION, "hf_sha256": {}}
-
-    AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
-    host.config["models"]["allow_laya_downloads"] = False
-    AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
-    host.config["models"] = {}
-    default_config = {**config, "hf_revision": "b" * 40}
-    AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, default_config)
-    host.config["models"]["allow_laya_downloads"] = True
-    AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
-
-    # Shared HF consent does not authorize Laya; the unchanged false policy is cached.
-    assert calls == [False, False, True]
 
 
-def test_resolve_laya_checkpoint_passes_configured_pin_hashes_and_download_opt_in(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    hashes = {
-        "model.safetensors": "0" * 64,
-        "tokenizer/tokenizer.json": "1" * 64,
-    }
-    calls: list[tuple[str, str, dict[str, str], bool]] = []
-    checkpoint = Path("C:/model-cache/laya")
-
-    def resolve(repo_id: str, revision: str, expected_sha256: dict[str, str], *, allow_download: bool):
-        calls.append((repo_id, revision, expected_sha256, allow_download))
-        return checkpoint
-
-    monkeypatch.setattr(trained_models, "download_trained_model", resolve)
-
-    result = trained_models.resolve_laya_checkpoint(
-        {"hf_repo_id": _LAYA_MODEL, "hf_revision": _REVISION, "hf_sha256": hashes},
-        {"allow_laya_downloads": True},
-    )
-
-    assert result == (str(checkpoint), _REVISION, hashes)
-    assert calls == [(_LAYA_MODEL, _REVISION, hashes, True)]
 
 
 
@@ -372,7 +269,7 @@ def test_stock_reranker_requires_complete_native_cache_without_download(tmp_path
 
 @pytest.mark.parametrize("allow_download",[False,True])
 def test_local_missing_can_acquire_once_only_with_opt_in(tmp_path,monkeypatch,allow_download):
-    model=_LAYA_MODEL; expected={"model.safetensors":_digest(b"external fixture")}
+    model=_TRAINED_MODEL; expected={"model.safetensors":_digest(b"external fixture")}
     calls=[]
     def snapshot_download(**kwargs):
         calls.append(kwargs)
@@ -403,7 +300,7 @@ def test_local_first_does_not_mask_nonmissing_errors(tmp_path,monkeypatch,kind):
         return str(tmp_path)
     monkeypatch.setitem(sys.modules,"huggingface_hub",SimpleNamespace(snapshot_download=snapshot_download))
     with pytest.raises(PermissionError if kind=="permission" else ValueError):
-        trained_models.download_trained_model(_LAYA_MODEL,_REVISION,expected,allow_download=True)
+        trained_models.download_trained_model(_TRAINED_MODEL,_REVISION,expected,allow_download=True)
     assert [x["local_files_only"] for x in calls]==[True]
 
 

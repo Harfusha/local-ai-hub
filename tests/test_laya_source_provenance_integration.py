@@ -1,7 +1,5 @@
 import hashlib
 import threading
-import time
-from concurrent.futures import Future, ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -11,44 +9,10 @@ from local_ai_hub.agent_tasks import CompletionGateError
 from local_ai_hub.evidence import EvidenceStore
 from local_ai_hub.laya_decisions import DecisionCategory
 from local_ai_hub.tool_agent import ToolAwareLocalAgent
-from local_ai_hub.services import LocalAIServices
 
 
 
 
-def test_laya_runtime_adapter_is_cached_once_across_concurrent_requests(monkeypatch):
-    from local_ai_hub import laya_runtime
-
-    app = LocalAIApp.__new__(LocalAIApp)
-    app._laya_runtime_adapter = None
-    app._laya_runtime_adapter_lock = threading.Lock()
-    app.scheduler = object()
-    constructed = []
-
-    def fake_adapter(install_dir, **kwargs):
-        assert kwargs["allow_cpu"] is False
-        time.sleep(0.02)
-        result = object()
-        constructed.append(result)
-        return result
-
-    monkeypatch.setattr(laya_runtime, "managed_laya_adapter", fake_adapter)
-
-    def get_adapter():
-        return app._get_laya_runtime_adapter(
-            {"allow_cpu": False},
-            checkpoint_path="C:/models/revision-1",
-            revision="revision-1",
-            expected_sha256={"model.safetensors": "a" * 64},
-        )
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        first = executor.submit(get_adapter)
-        second = executor.submit(get_adapter)
-        adapters = (first.result(), second.result())
-
-    assert adapters[0] is adapters[1]
-    assert len(constructed) == 1
 
 
 def test_typed_decision_entrypoint_respects_explicit_disable_without_checkpoint_lookup():
