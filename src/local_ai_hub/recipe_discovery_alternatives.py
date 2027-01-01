@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 import os
+import re
 import sys
 import time
 from typing import Any
@@ -97,6 +98,15 @@ def _comparison_evidence(candidate: Mapping[str, Any]) -> dict:
 
     model = pinned_rows(candidate.get("artifact_provenance"),
                         ("kind", "filename", "size_bytes", "sha256", "repository", "revision"))
+    cards = []
+    for item in model:
+        repository, revision = item.get("repository"), item.get("revision")
+        if (type(repository) is str and re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository)
+                and repository.split("/")[1] not in {".", ".."}
+                and type(revision) is str and re.fullmatch(r"[0-9a-f]{40}", revision)):
+            cards.append({"kind": item.get("kind"), "repository": repository, "revision": revision,
+                          "url": f"https://huggingface.co/{repository}/blob/{revision}/README.md",
+                          "publisher_identity_verified": False, "reviewed": False})
     distribution = candidate.get("runtime_distribution_manifest")
     runtime = pinned_rows(distribution.get("sources") if isinstance(distribution, Mapping) else None,
                           ("filename", "size_bytes", "sha256", "source_url", "source_revision", "attestation_url"))
@@ -106,6 +116,8 @@ def _comparison_evidence(candidate: Mapping[str, Any]) -> dict:
     scope = candidate.get("historical_evidence_scope")
     return {
         "model_artifact_references": model,
+        "publisher_model_cards": cards,
+        "runtime_documentation": list(_LLAMA_DOCS) if str(candidate.get("backend_id", "")).startswith("llama_cpp:") else [],
         "runtime_distribution_references": runtime,
         "historical_receipt_sha256": receipt,
         "historical_scope": scope if type(scope) is str else None,

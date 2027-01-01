@@ -77,6 +77,25 @@ def test_local_estimation_uses_configured_central_root(monkeypatch, tmp_path):
 
 
 
+def test_comparison_links_only_pinned_publisher_cards():
+    from local_ai_hub.recipe_discovery_alternatives import _comparison_evidence
+
+    evidence = _comparison_evidence({
+        "backend_id": "llama_cpp:rev:cpu",
+        "artifact_provenance": [
+            {"kind": "model", "sha256": "a" * 64, "repository": "org/model", "revision": "b" * 40},
+            {"kind": "draft", "sha256": "c" * 64, "repository": "../bad", "revision": "d" * 40},
+            {"kind": "model", "sha256": "e" * 64, "repository": "org/model", "revision": "main"},
+        ],
+    })
+    cards = evidence["publisher_model_cards"]
+    assert len(cards) == 1
+    assert cards[0]["url"] == "https://huggingface.co/org/model/blob/" + "b" * 40 + "/README.md"
+    assert cards[0]["reviewed"] is False and cards[0]["publisher_identity_verified"] is False
+    assert evidence["runtime_documentation"]
+    assert not _comparison_evidence({"backend_id": "other"})["runtime_documentation"]
+
+
 def test_alternatives_expose_pinned_sources_without_claiming_comparable_benchmarks():
     candidate = {
         "id": "candidate", "model_id": "selected", "backend_id": "llama_cpp:rev:cpu",
