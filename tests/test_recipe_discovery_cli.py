@@ -254,6 +254,24 @@ def test_prepare_bundle_cli_rejects_trust_override(tmp_path):
     assert error.value.code == 2
 
 
+def test_stage_model_release_cli_rejects_unused_trust_override(tmp_path, capsys):
+    import importlib.util
+    import pytest
+
+    spec = importlib.util.spec_from_file_location("recipe_discovery_cli_stage_trust_test", _CLI)
+    assert spec and spec.loader
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+
+    with pytest.raises(SystemExit) as error:
+        cli.main([
+            "--stage-model-release-bundle", str(tmp_path / "request.json"),
+            "--trusted-public-key", "YQ==",
+        ])
+    assert error.value.code == 2
+    assert "--trusted-public-key is not valid with --stage-model-release-bundle" in capsys.readouterr().err
+
+
 def test_cli_keeps_json_stdin_discovery_behavior():
     request = {
         "hardware": {"capabilities": {}, "available_resources": {"ram_gib": 4}},

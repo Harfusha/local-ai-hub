@@ -669,6 +669,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.stage_model_release_bundle is not None:
             if args.authorize_artifact_downloads:
                 parser.error("--authorize-artifact-downloads is not valid with --stage-model-release-bundle")
+            if args.trusted_public_key:
+                parser.error("--trusted-public-key is not valid with --stage-model-release-bundle")
             if __package__:
                 from tools.stage_model_release_bundle import stage_request
             else:
