@@ -69,6 +69,12 @@ def export_nomic_triplets(manifest: Mapping, *, synthetic_fixture: bool = False)
             candidate_texts = inputs.get("candidate_texts")
             source_hashes = provenance.get("source_sha256")
             if (approval.get("label_source") != "human_reviewed"
+                    or approval.get("human_approved") is not True
+                    or approval.get("decision") != "human_approved"
+                    or not isinstance(candidate.get("judgment_id"), str)
+                    or not candidate["judgment_id"].strip()
+                    or approval.get("judgment_id") != candidate.get("judgment_id")
+                    or provenance.get("judgment_id") != candidate.get("judgment_id")
                     or not isinstance(quality, Mapping) or quality.get("label_source") != "human_reviewed"
                     or not isinstance(label, Mapping) or set(label) != {"positive_ids", "negative_ids"}
                     or not isinstance(inputs.get("query"), str) or not inputs["query"].strip()

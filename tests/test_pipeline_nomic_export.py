@@ -147,6 +147,7 @@ def test_direct_human_retrieval_labels_export_without_teacher_claim(tmp_path):
         positive_id = hashlib.sha256(positive.encode()).hexdigest()
         negative_id = hashlib.sha256(negative.encode()).hexdigest()
         labels = {"positive_ids": [positive_id], "negative_ids": [negative_id]}
+        judgment_id = hashlib.sha256(f"reviewed-judgment-{index}".encode()).hexdigest()
         sample = {
             "task_types": ["embedding"],
             "contract_version": "nomic-retrieval-observation-v1",
@@ -156,6 +157,7 @@ def test_direct_human_retrieval_labels_export_without_teacher_claim(tmp_path):
                 "repository_sha256": group,
                 "group_id_scheme": "project-id-sha256-v1",
                 "candidate_order": "retrieval_observed_not_judged",
+                "judgment_id": judgment_id,
                 "source_sha256": {
                     positive_id: hashlib.sha256(positive.encode()).hexdigest(),
                     negative_id: hashlib.sha256(negative.encode()).hexdigest(),
@@ -174,15 +176,33 @@ def test_direct_human_retrieval_labels_export_without_teacher_claim(tmp_path):
         store.transition(record["record_id"], "normalized", {"source_current": True})
         store.transition(record["record_id"], "candidate", {
             "source": "human_reviewed_retrieval", "label_source": "human_reviewed",
+            "judgment_id": judgment_id,
         })
         store.transition(record["record_id"], "approved", {
             "reviewer": "local_operator",
             "reason": "Explicit source-current retrieval relevance review.",
             "label": json.dumps(labels, sort_keys=True),
             "label_source": "human_reviewed",
+            "human_approved": True,
+            "decision": "human_approved",
+            "judgment_id": judgment_id,
         })
 
     manifest = store.build_manifest(task_type="embedding")
+    for field, value in (("human_approved", None), ("judgment_id", "0" * 64)):
+        unbound = json.loads(json.dumps(manifest))
+        unbound_approval = next(event for event in unbound["examples"][0]["events"]
+                                if event.get("stage") == "approved")
+        if field == "human_approved":
+            unbound_approval.pop(field)
+        else:
+            unbound_approval[field] = value
+        unbound.pop("sha256")
+        unbound["sha256"] = hashlib.sha256(json.dumps(
+            unbound, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode()).hexdigest()
+        with pytest.raises(ValueError, match="invalid direct human-reviewed embedding labels"):
+            export_nomic_triplets(unbound)
     with pytest.raises(ValueError, match="forward-available splits"):
         write_nomic_run(manifest, tmp_path / "reviewed-export", base_model_revision="a" * 40)
     assert not (tmp_path / "reviewed-export").exists()

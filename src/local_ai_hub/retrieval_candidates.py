@@ -258,6 +258,9 @@ class RetrievalCandidateStore:
                     "reason": "Human reviewed source-current retrieval relevance labels.",
                     "label": canonical_json(label),
                     "label_source": "human_reviewed",
+                    "human_approved": True,
+                    "decision": "human_approved",
+                    "judgment_id": receipt["judgment_id"],
                 })
                 stage = "approved"
             if stage not in {"approved", "train", "verification"}:
