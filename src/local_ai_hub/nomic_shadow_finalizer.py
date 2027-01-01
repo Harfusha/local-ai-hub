@@ -22,7 +22,7 @@ from .nomic_retrieval_config import nomic_shadow_candidate_space_id, nomic_shado
 from .nomic_shadow_producer import (
     _IDENTITY_META_KEY, _ShadowStopped, _assert_db_identity, _check_shadow_active,
     _closed_stage_stamp, _native_process_pair, _reserve_shadow_stage, _scan_shadow_workspace,
-    _shadow_source_lock, _shadow_sql,
+    _shadow_source_lock, _shadow_sql, _StageReservation,
 )
 from .rag_workspaces import _original_document_source_id
 
@@ -580,7 +580,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                                           owner_identity: dict[str, Any], services: Any,
                                           store_factory: Any, should_stop: Any = None) -> dict[str, Any]:
     """Build one candidate DB for a complete registered workspace set."""
-    stage: Path | None = None
+    reservation: _StageReservation | None = None
     try:
         if (type(config) is not dict or type(workspace_entries) is not list or not workspace_entries
                 or not callable(store_factory) or services is None):
@@ -611,7 +611,8 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
         state_dir = Path(config["server"]["state_dir"]).absolute()
         parent = state_dir / "rag-nomic-shadow" / ("cpu" if identity["device"] == "cpu" else "cuda0") / ".staging"
         parent.mkdir(parents=True, exist_ok=True)
-        stage = _reserve_shadow_stage(parent, f"final-{secrets.token_hex(16)}.sqlite3")
+        reservation = _reserve_shadow_stage(parent, f"final-{secrets.token_hex(16)}.sqlite3")
+        stage = reservation.path
         projected = json.loads(json.dumps(_candidate_model_projection(config, identity),
                                           sort_keys=True, separators=(",", ":"), ensure_ascii=False))
         projected["nomic_candidate_shadow"] = {"identity": identity, "staging_db_path": str(stage),
@@ -619,7 +620,9 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
         candidate_services = services(identity) if callable(services) else services
         if candidate_services is None:
             raise ValueError("Nomic final index embedding service unavailable")
+        reservation.check()
         store = store_factory(projected, services=candidate_services)
+        reservation.check()
         if (Path(store.db_path) != stage or store.index_fingerprint != identity["identity_sha256"]
                 or getattr(store, "_nomic_candidate_shadow_identity", None) != identity):
             raise ValueError("Nomic final index store did not bind staging identity")
@@ -641,7 +644,9 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
         replays = {}
         for entry in entries:
             workspace, canonical, rows = entry["workspace"], entry["root"], entry["rows"]
+            reservation.check()
             result = _scan_shadow_workspace(store, canonical, workspace, should_stop)
+            reservation.check()
             results.append(result)
             store.require_workspace_root_metadata(workspace=workspace, root=str(canonical))
             for row in rows:
@@ -668,7 +673,8 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                         "receipt", "raw_content", "title", "metadata_json", "indexed_input")}
                     if type(current) is not dict or current != expected:
                         raise ValueError("Nomic original source changed during final index staging")
-            with closing(sqlite3.connect(stage)) as con:
+            reservation.check()
+            with closing(sqlite3.connect(stage.as_uri() + "?mode=rw", uri=True, timeout=0)) as con:
                 if not all_rows:
                     _initialize_empty_stage_sources(con)
                 con.execute("""CREATE TABLE nomic_shadow_final_source_map(
@@ -719,6 +725,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                             ("nomic_shadow_final_build_fingerprint", build_fingerprint))
                 _check_shadow_active(should_stop)
                 con.commit()
+        reservation.check()
         if candidate_build_fingerprint(config, identity) != build_fingerprint:
             raise ValueError("Nomic staging profile or chunk policy changed during build")
         return {"success": True, "candidate_only": True, "production_authorized": False,
@@ -728,19 +735,13 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                 "index_result": results[0] if len(results) == 1 else results,
                 "source_roster_sha256": source_roster_sha256, **inventory}
     except Exception as exc:
-        if stage is not None:
-            for suffix in ("", "-wal", "-shm", "-journal"):
-                try:
-                    stage.with_name(stage.name + suffix).unlink(missing_ok=True)
-                except OSError:
-                    pass
         return {"success": False, "candidate_only": True, "production_authorized": False,
                 "activation_allowed": False,
                 "error_code": ("nomic_shadow_cancelled" if isinstance(exc, _ShadowStopped)
                                else "nomic_final_candidate_rejected"),
                 **({"cancelled": True} if isinstance(exc, _ShadowStopped) else {}),
                 "error": str(exc), "terminal": True, "retryable": False,
-                "staging_retained": bool(stage is not None and stage.exists())}
+                "staging_retained": reservation.discard() if reservation is not None else False}
 
 
 def build_final_nomic_candidate_index(*, config: dict[str, Any], root: str,

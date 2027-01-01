@@ -6,7 +6,7 @@ activate a production retrieval route.
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 import hashlib
 import json
 import math
@@ -14,7 +14,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import sqlite3
 from typing import Any, Iterator, TypeGuard
 
@@ -153,9 +152,7 @@ def _closed_stage_stamp(path: Path) -> tuple[int, int, int, int]:
             continue
         raise ValueError("Nomic final stage has a SQLite sidecar")
     info = path.stat()
-    if not info.st_ino:
-        raise ValueError("Nomic final stage file identity unavailable")
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    return (*_file_id(info), info.st_size, info.st_mtime_ns)
 
 
 def _discard_unbound_stage(built: dict[str, Any] | None,
@@ -175,12 +172,44 @@ def _discard_unbound_stage(built: dict[str, Any] | None,
     return False
 
 
-def _reserve_shadow_stage(directory: Path, filename: str) -> Path:
-    """Acquire a new private SQLite name before any cleanup can target it."""
+def _file_id(info: os.stat_result) -> tuple[int, int]:
+    if not info.st_ino:
+        raise ValueError("Nomic staging file identity unavailable")
+    return info.st_dev, info.st_ino
+
+
+@dataclass(frozen=True)
+class _StageReservation:
+    path: Path
+    file_id: tuple[int, int]
+
+    def check(self) -> tuple[int, int, int, int]:
+        stamp = _closed_stage_stamp(self.path)
+        if stamp[:2] != self.file_id:
+            raise ValueError("Nomic staging file replaced during build")
+        return stamp
+
+    def discard(self) -> bool:
+        """Leave replacements and unresolved journals together for review."""
+        try:
+            self.check()
+            self.path.unlink()
+        except FileNotFoundError:
+            try:
+                _require_vacant_shadow_path(self.path)
+            except (OSError, RuntimeError):
+                return True
+        except (OSError, RuntimeError, ValueError):
+            return True
+        return False
+
+
+def _reserve_shadow_stage(directory: Path, filename: str) -> _StageReservation:
+    """Capture identity from the handle that exclusively created the DB."""
     path = directory / filename
     _require_vacant_shadow_path(path)
-    path.touch(exist_ok=False)
-    return path
+    with path.open("xb") as stream:
+        return _StageReservation(path, _file_id(os.fstat(stream.fileno())))
 
 
 class _CandidateRAGStore(RAGStore):
@@ -646,6 +675,41 @@ def produce_nomic_shadow_final_index_set(
         return {"staging_retained": retained, **rejected, "error_code": "nomic_final_candidate_owner_rejected", "error": str(exc)}
 
 
+class _ShadowSourceCleanupError(RuntimeError):
+    """The direct producer could not confirm cleanup of its private sources."""
+
+
+@contextmanager
+def _materialized_shadow_sources(directory: Path, rows: list[dict[str, Any]],
+                                 should_stop: Any) -> Iterator[Path]:
+    root = directory / f"source-{secrets.token_hex(16)}"
+    root.mkdir()
+    root_id = _file_id(root.lstat())
+    created: dict[Path, tuple[int, int]] = {}
+    try:
+        for index, row in enumerate(rows):
+            _check_shadow_active(should_stop)
+            path = root / f"source-{index:05d}.txt"
+            with path.open("xb") as stream:
+                created[path] = _file_id(os.fstat(stream.fileno()))
+                stream.write(row["indexed_input"].encode("utf-8"))
+        yield root
+    finally:
+        # Never recursively remove a tree that may now contain foreign files.
+        try:
+            if root.resolve(strict=True) != root or _file_id(root.lstat()) != root_id:
+                raise ValueError("Nomic temporary source directory replaced")
+            for path, expected in created.items():
+                try:
+                    if _file_id(path.lstat()) == expected:
+                        path.unlink()
+                except FileNotFoundError:
+                    continue
+            root.rmdir()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise _ShadowSourceCleanupError("Nomic temporary source cleanup unconfirmed") from exc
+
+
 def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
                                source_receipts: list[dict[str, Any]], *, owner: Any,
                                deadline: float, should_stop: Any = None,
@@ -667,8 +731,7 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
         return {"success": False, "error_code": "nomic_shadow_owner_session_unavailable",
                 "candidate_only": True, "production_authorized": False}
     session_result = None
-    stage: Path | None = None
-    materialized_root: Path | None = None
+    reservation: _StageReservation | None = None
     startup_receipt: dict[str, Any] | None = None
     try:
         with session(deadline, should_stop):
@@ -715,28 +778,27 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
             staging_dir.mkdir(parents=True, exist_ok=True)
             final = device_dir / f"{candidate_identity_sha256}.sqlite3"
             _require_vacant_shadow_path(final)
-            stage = _reserve_shadow_stage(staging_dir, f"{secrets.token_hex(16)}.sqlite3")
-            source_dir = staging_dir / f"source-{secrets.token_hex(16)}"
-            source_dir.mkdir()
-            materialized_root = source_dir
-            for index, row in enumerate(source_rows):
-                _check_shadow_active(should_stop)
-                source_path = materialized_root / f"source-{index:05d}.txt"
-                source_path.write_text(row["indexed_input"], encoding="utf-8", newline="")
+            reservation = _reserve_shadow_stage(staging_dir, f"{secrets.token_hex(16)}.sqlite3")
+            stage = reservation.path
             shadow_config["nomic_candidate_shadow"] = {
                 "identity": identity_stub,
                 "staging_db_path": str(stage), "candidate_only": True,
                 "production_authorized": False}
             shadow_identity = shadow_config["nomic_candidate_shadow"]["identity"]
             service = _CandidateServices(owner, shadow_identity, source_store, startup_receipt)
+            reservation.check()
             store = store_factory(shadow_config, services=service)
-            candidate_workspace = store.workspace_id(str(materialized_root))
-            session_result = _scan_shadow_workspace(store, materialized_root, candidate_workspace, should_stop)
+            reservation.check()
+            with _materialized_shadow_sources(staging_dir, source_rows, should_stop) as materialized_root:
+                candidate_workspace = store.workspace_id(str(materialized_root))
+                session_result = _scan_shadow_workspace(store, materialized_root, candidate_workspace, should_stop)
+            reservation.check()
             _write_source_map(stage, candidate_workspace, source_rows)
+            built_stamp = reservation.check()
             _check_shadow_active(should_stop)
         terminal_method = getattr(owner, "candidate_shadow_terminal_receipt", None)
         terminal = terminal_method() if callable(terminal_method) else None
-        if terminal is None or stage is None or not stage.is_file():
+        if terminal is None or reservation is None or reservation.check() != built_stamp:
             raise RuntimeError("Nomic candidate shadow cleanup receipt unavailable")
         terminal_data = asdict(terminal) if hasattr(terminal, "__dataclass_fields__") else terminal
         if (startup_receipt is None
@@ -755,7 +817,9 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
             current_rows = _read_original_sources(source_store, source_receipts, should_stop=should_stop)
             if current_rows is None or current_rows != source_rows:
                 raise RuntimeError("Nomic original source changed during candidate staging")
-            with closing(sqlite3.connect(stage)) as con:
+            if reservation.check() != built_stamp:
+                raise RuntimeError("Nomic shadow index changed during owner cleanup")
+            with closing(sqlite3.connect(stage.as_uri() + "?mode=rw", uri=True, timeout=0)) as con:
                 con.execute("CREATE TABLE IF NOT EXISTS rag_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
                 con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
                             (_IDENTITY_META_KEY, json.dumps(identity, sort_keys=True, separators=(",", ":"))))
@@ -765,6 +829,7 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
             # source lock and keep the no-replace operation for the DB itself.
             _check_shadow_active(should_stop)
             _require_vacant_shadow_path(final)
+            reservation.check()
             if os.name == "nt":
                 os.rename(stage, final)
             else:
@@ -777,19 +842,11 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
                 "index_path": str(final), "owner_terminal_receipt": terminal_data,
                 "index_result": session_result}
     except Exception as exc:
-        if stage is not None:
-            for suffix in ("", "-wal", "-shm", "-journal"):
-                try:
-                    stage.with_name(stage.name + suffix).unlink(missing_ok=True)
-                except OSError:
-                    pass
         return {"success": False, "candidate_only": True, "production_authorized": False,
                 "activation_allowed": False, "error": str(exc),
                 "error_code": ("nomic_shadow_cancelled" if isinstance(exc, _ShadowStopped)
                                else "nomic_shadow_production_failed"),
                 **({"cancelled": True} if isinstance(exc, _ShadowStopped) else {}),
-                "staging_retained": bool(stage is not None and stage.exists()),
+                "staging_retained": reservation.discard() if reservation is not None else False,
+                **({"source_cleanup_unconfirmed": True} if isinstance(exc, _ShadowSourceCleanupError) else {}),
                 "terminal": True, "retryable": False}
-    finally:
-        if materialized_root is not None and materialized_root.exists():
-            shutil.rmtree(materialized_root)

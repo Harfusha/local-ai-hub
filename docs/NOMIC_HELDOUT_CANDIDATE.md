@@ -268,6 +268,11 @@ file changed, a SQLite sidecar remains or the stored session, vector space,
 source roster or build fingerprint differs. The first binding is transactional.
 Only an identical replay succeeds. Partial or conflicting evidence requires
 review. Keep the staging directory exclusive to the Hub throughout this step.
+On build failure, cleanup only removes a closed database matching the file
+reserved at creation. Replaced files and databases with outstanding journals
+remain for review. The direct producer removes its temporary inputs by file
+identity. Unexpected files prevent directory removal and publication, with
+`source_cleanup_unconfirmed` set in the failed producer result.
 
 The finalizer checks the complete inventory before indexing and again under
 all workspace locks after indexing, including workspaces with zero standalone
