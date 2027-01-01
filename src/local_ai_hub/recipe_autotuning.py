@@ -54,8 +54,11 @@ def plan_discovery_tuning(store: RecipeCandidateStore, discovery: dict, policy: 
             # Reserve a share for later candidates before spending on optimizations.
             remaining_candidates = min(len(schedules) - index, 100 - index)
             allowance = max(1, budget // remaining_candidates)
+            hardware = discovery.get("hardware", {})
+            status = hardware.get("capability_status", {}) if isinstance(hardware, dict) else {}
             tuning = plan_recipe_tuning(store, candidate, spec,
-                                        **{**policy, "max_proposals": min(per_candidate, allowance)})
+                                        **{**policy, "capability_status": status,
+                                           "max_proposals": min(per_candidate, allowance)})
             budget -= len(tuning["proposals"])
         by_candidate.append({"candidate_id": candidate_id, "tuning": tuning})
     first = by_candidate[0]["tuning"] if by_candidate else {
@@ -68,6 +71,7 @@ def plan_recipe_tuning(
     store: RecipeCandidateStore, candidate: dict, baseline_spec: dict, *, quality_floor: float,
     maximum_quality_spread: float, maximum_duration_ratio: float, max_proposals: int = 4,
     priorities: tuple[str, ...] = ("speed", "quality", "energy"),
+    capability_status: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Propose baseline, single changes, then pairs of independently successful changes."""
     if (not isinstance(priorities, (list, tuple)) or not priorities
@@ -159,6 +163,10 @@ def plan_recipe_tuning(
                 and (type(config.get("ubatch_size")) is not int or type(config.get("batch_size")) is not int
                      or config["ubatch_size"] <= config["batch_size"]))
 
+    if capability_status is not None and not isinstance(capability_status, dict):
+        raise ValueError("recipe_tuning_capability_status_invalid")
+    capability_status = capability_status or {}
+    excluded_options = []
     base = evidence(baseline)
     proposals = []
     measured = [base] if base["status"] == "verified_stable" else []
@@ -190,7 +198,8 @@ def plan_recipe_tuning(
         )]
         frontier.sort(key=rank)
         rankable = [row for row in frontier if priority_metric_value(row, priorities[0], quality_key="quality") != math.inf]
-        return {"baseline": base, "proposals": proposals, "pareto_frontier": frontier,
+        return {"baseline": base, "proposals": proposals, "excluded_options": excluded_options,
+                "pareto_frontier": frontier,
                 "recommended_experiment_id": rankable[0]["id"] if rankable else None,
                 "recommendation_state": "recommended" if rankable else
                                         "priority_evidence_required" if frontier else "no_verified_frontier",
@@ -230,6 +239,17 @@ def plan_recipe_tuning(
 
     for option in sorted(options, key=option_rank, reverse=True):
         if not isinstance(option, dict) or not isinstance(option.get("parameters"), dict):
+            continue
+        requires = option.get("requires", [])
+        if (not isinstance(requires, (list, tuple))
+                or any(type(name) is not str or not name for name in requires)):
+            excluded_options.append({"option_id": option.get("id"), "reason": "invalid_capability_requirements"})
+            continue
+        missing = {name: capability_status.get(name, "unknown") for name in requires
+                   if capability_status.get(name) != "supported"}
+        if missing:
+            excluded_options.append({"option_id": option.get("id"), "reason": "capability_evidence_required",
+                                     "capabilities": missing})
             continue
         overrides = option["parameters"]
         if not overrides or not set(overrides) <= supported or not valid(overrides):

@@ -119,6 +119,35 @@ def plan(store, candidate, spec, **kwargs):
         "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1, **kwargs})
 
 
+def test_tuning_requires_positive_capability_evidence_for_options(tmp_path):
+    candidate, spec = inputs()
+    candidate["experiment_options"] = [
+        {"id": "known", "parameters": {"threads": 2}, "requires": ["avx2"]},
+        {"id": "unknown", "parameters": {"threads_batch": 2}, "requires": ["npu"]},
+        {"id": "unsupported", "parameters": {"batch_size": 256}, "requires": ["cuda"]},
+        {"id": "malformed", "parameters": {"ubatch_size": 128}, "requires": "avx2"},
+    ]
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100)
+    result = plan(store, candidate, spec, capability_status={"avx2": "supported", "cuda": "unsupported"})
+    assert [row["scheduler_input"]["spec"]["config"] for row in result["proposals"]] == [{"threads": 2}]
+    excluded = {row["option_id"]: row for row in result["excluded_options"]}
+    assert excluded["unknown"]["capabilities"] == {"npu": "unknown"}
+    assert excluded["unsupported"]["capabilities"] == {"cuda": "unsupported"}
+    assert excluded["malformed"]["reason"] == "invalid_capability_requirements"
+
+    from local_ai_hub.recipe_autotuning import plan_discovery_tuning
+    discovery = {"schema": "hub-recipe-discovery-plan/1",
+                 "hardware": {"capability_status": {"avx2": "supported", "cuda": "unsupported"}},
+                 "benchmark": {"max_experiments": 4, "candidate_schedules": [
+                     {"candidate_id": candidate["id"], "schedule": [
+                         {"scheduler_input": {"candidate": candidate, "spec": spec}}]}]}}
+    policy = {"quality_floor": 0.9, "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1}
+    integrated = plan_discovery_tuning(store, discovery, policy)["tuning"]
+    assert integrated["proposals"] == result["proposals"]
+    assert integrated["excluded_options"] == result["excluded_options"]
+
+
 def test_declared_cache_and_attention_options_require_measured_improvements(tmp_path):
     candidate, spec = inputs()
     candidate["recipe"].update(cache_type_k="f16", flash_attention="auto")
