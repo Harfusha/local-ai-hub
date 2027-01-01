@@ -68,7 +68,7 @@ def effective_config(profile: str, *, deferred: bool, actual: str | None = None,
 
 
 class ProfileCapabilityDiscoveryTests(unittest.TestCase):
-    def assert_discovery(self, cfg, *, simple: bool, complex: bool):
+    def assert_discovery(self, cfg, *, simple: bool, complex: bool, explicit_vision=False):
         fs = FeatureSet(cfg)
         task = set(fs.supported_task_actions())
         repo = set(fs.supported_repo_actions())
@@ -85,7 +85,9 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
         self.assertTrue(CHEAP_TASKS <= task, CHEAP_TASKS - task)
         self.assertTrue(CHEAP_REPO <= repo, CHEAP_REPO - repo)
         self.assertTrue(WORK_LIFECYCLE <= work)
-        self.assertTrue(fs.preprocessing and fs.embedding_retrieval_enabled and fs.reranking_enabled and fs.laya_enabled)
+        self.assertTrue(fs.preprocessing and fs.laya_enabled)
+        # These synthetic configurations carry no qualified Nomic retrieval space.
+        self.assertFalse(fs.embedding_retrieval_enabled)
         self.assertEqual(fs.async_job_action_enabled("review_diff"), complex)
         self.assertTrue(fs.async_job_action_enabled("rag_index"))
         # Actual generated MCP selectors, metadata, nested async job schema.
@@ -109,7 +111,9 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
         self.assertEqual(status["advisory_text"]["minimum_profile"], "cpu")
         if not complex:
             self.assertFalse(fs.subagents)
-            self.assertFalse(fs.vision)
+            self.assertEqual(fs.vision, explicit_vision)
+            self.assertEqual("vision" in task, explicit_vision)
+            self.assertEqual(fs.vision_model, "")
         if not simple:
             self.assertFalse(any("matching local advisory text first" in line for line in fs.specialized_trigger_lines()))
         return fs
@@ -158,7 +162,10 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
         for models in ({}, {"background_code": "only-background"}, {"draft_code": "only-draft"},
                        {"embedding": "only-embedding"}, {"fast_code": " bad "}, {"general": None}):
             with self.subTest(models=models):
-                self.assert_discovery({**base, "models": models}, simple=False, complex=False)
+                # Ollama can accept a caller-supplied vision model. The retired
+                # text receipt must not invent a default or authorize text jobs.
+                self.assert_discovery({**base, "models": models}, simple=False, complex=False,
+                                      explicit_vision=True)
 
     def test_provider_route_static_validation_and_exact_mapping(self):
         base = {"hardware": {"profile": "high"}, "models": {"primary": "selected"},
@@ -192,7 +199,8 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
             for vision in ("", "fixture-vision", " malformed "):
                 with self.subTest(profile=profile, vision=vision):
                     fs = FeatureSet({"hardware": {"profile": profile}, "models": {"vision": vision}})
-                    expected = vision == "fixture-vision"
+                    expected = vision in ("", "fixture-vision")
+                    self.assertEqual(fs.vision_model, vision if expected else "")
                     self.assertEqual(fs.vision, expected)
                     self.assertEqual("vision" in fs.supported_task_actions(), expected)
                     self.assertFalse(fs.tasks)
@@ -218,7 +226,11 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
         self.assertTrue({"route", "compress", "status", "wait", "result", "cancel"}
                         <= set(fs.supported_task_actions()))
         self.assertTrue(CHEAP_REPO <= set(fs.supported_repo_actions()))
-        self.assertEqual(set(fs.supported_work_actions()), WORK_LIFECYCLE | {"submit", "continue"})
+        self.assertTrue(fs.work_orchestrator and fs.bounded_work_profile_available)
+        self.assertFalse(fs.bounded_work_enabled)
+        self.assertEqual(set(fs.supported_work_actions()), WORK_LIFECYCLE)
+        for action in ("submit", "continue"):
+            self.assertEqual(fs.bounded_work_admission_error(action)["error_code"], "bounded_work_disabled")
         self.assertEqual(fs.capability_status()["bounded_assistance"]["reason"], "model_tasks_disabled")
 
 
