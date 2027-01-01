@@ -56,6 +56,19 @@ def test_independent_gold_measures_teacher_error_and_rejects_mismatches(tmp_path
         evaluate_teacher_holdout(database, manifest, gold, teacher_model="fixture", teacher_revision="r1")
 
 
+def test_decision_safety_measures_false_acceptances_against_gold(tmp_path):
+    database, manifest, gold = setup(tmp_path)
+    for item in gold:
+        item["label"] = {"selected": None, "abstain": True}
+    result = evaluate_teacher_holdout(database, manifest, gold, teacher_model="fixture", teacher_revision="r1")
+    safety = result["decision_safety"]
+    assert safety["reference_abstentions"] == len(gold)
+    assert safety["assessed_reference_abstentions"] == len(gold)
+    assert safety["false_acceptances"] == len(gold)
+    assert safety["false_acceptance_rate_assessed"] == 1
+    assert safety["abstention_recall"] == 0
+
+
 def test_holdout_requires_complete_gold_and_intact_manifest(tmp_path):
     database, manifest, gold = setup(tmp_path)
     with pytest.raises(ValueError, match="entire test"):
@@ -83,9 +96,14 @@ def test_other_roles_use_bound_inputs_and_independent_labels(tmp_path, task):
     worker = TeacherQueueWorker(store, "fixture-worker", generate, model_id="fixture",
                                 model_revision="r1", admit=lambda _: True)
     labels = {}
+    # Independent documents are required by the fuzzy split guard.
+    topics = ("astronomy", "bread baking", "network sockets", "ocean tides", "ceramic glazing",
+              "forest ecology", "piano tuning", "railway signals", "algebra proofs", "bee colonies")
+    distractors = ("volcano ash", "silver coins", "paper folding", "solar panels", "river erosion",
+                   "bicycle brakes", "garden fences", "winter clothing", "copper wiring", "grain storage")
     for index in range(10):
-        inputs = ({"query": f"query {index}", "candidate_ids": ["p", "n"],
-                   "candidate_texts": ["positive", "negative"]} if task == "embedding"
+        inputs = ({"query": topics[index], "candidate_ids": ["p", "n"],
+                   "candidate_texts": [f"Research on {topics[index]}", f"Notes about {distractors[index]}"]} if task == "embedding"
                   else {"source": f"Alpha {index}"})
         record = store.record({"task_types": [task], "input": inputs, "contract_version": CONTRACT if task == "preprocessing" else "v1",
             "group_id": f"group-{index}", "provenance": {"source": "synthetic-fixture"}},

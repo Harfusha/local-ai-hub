@@ -115,6 +115,8 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
         raise ValueError("existing absolute non-symlink database required")
     counts = Counter(total=len(test), verified=0, abstained=0, pending=0, correct=0,
                      answered=0, correct_answered=0, positive_tp=0, positive_fp=0, positive_fn=0)
+    decision_safety = Counter(reference_abstentions=0, assessed_reference_abstentions=0,
+                              correct_abstentions=0, false_acceptances=0)
     languages = {language: Counter(total=0, answered=0, correct=0) for language in ("cs", "en", "other", "unknown")}
     confidence_bins = {index: [] for index in range(10)}
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as con:
@@ -137,6 +139,8 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
                 raise ValueError("gold input identity mismatch")
             inputs = TeacherQueueWorker._captured_input(task, sample)
             expected = _label(task, judgment["label"], inputs)
+            if task == "decision":
+                decision_safety["reference_abstentions"] += int(expected["abstain"])
             language = judgment.get("language", "unknown")
             if language not in languages:
                 raise ValueError("unsupported gold language")
@@ -168,6 +172,10 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
                 counts["abstained"] += 1
             else:
                 counts["answered"] += 1
+            if task == "decision" and expected["abstain"]:
+                decision_safety["assessed_reference_abstentions"] += 1
+                decision_safety["correct_abstentions"] += int(abstain)
+                decision_safety["false_acceptances"] += int(not abstain)
             correct = _digest(expected) == _digest(predicted)
             counts["correct"] += int(correct)
             counts["correct_answered"] += int(correct and not abstain)
@@ -209,6 +217,14 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
             "expected_calibration_error_verified": expected_calibration_error,
             "answer_coverage": counts["answered"] / counts["total"],
             "accuracy_answered": counts["correct_answered"] / counts["answered"] if counts["answered"] else None,
+            "decision_safety": ({
+                **dict(decision_safety),
+                "abstention_recall": (decision_safety["correct_abstentions"] / decision_safety["reference_abstentions"]
+                                      if decision_safety["reference_abstentions"] else None),
+                "false_acceptance_rate_assessed": (
+                    decision_safety["false_acceptances"] / decision_safety["assessed_reference_abstentions"]
+                    if decision_safety["assessed_reference_abstentions"] else None),
+            } if task == "decision" else None),
             "activation_eligible": False}
 
 
