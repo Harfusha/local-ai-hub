@@ -14,7 +14,7 @@ import time
 from collections import Counter, deque
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from . import __version__
 from .features import feature_allowed
@@ -832,7 +832,19 @@ class ExternalCodeIntelligence:
         language = max(counts, key=lambda name: (counts[name], name == "python"))
         return ["--language", language]
 
-    def _run_index(self, backend: str, argv: list[str], root: str, env: dict[str, str] | None = None, *, _retrying: bool = False) -> dict[str, Any]:
+    def _run_index(self, backend: str, argv: list[str], root: str, env: dict[str, str] | None = None,
+                   *, _retrying: bool = False, can_start: Callable[[], bool] | None = None) -> dict[str, Any]:
+        # Discovery, waiting for the operation lock and language detection
+        # can outlast the preprocessor's initial scheduler decision.
+        if can_start is not None:
+            try:
+                allowed = can_start() is True
+            except Exception:
+                allowed = False
+            if not allowed:
+                return {"success": False, "backend": backend, "request_not_sent": not _retrying,
+                        "error_code": "external_index_background_deferred",
+                        "error": "External indexing deferred by background admission"}
         started = time.perf_counter()
         kwargs: dict[str, Any] = hidden_run_kwargs(text=True, new_group=True)
         if os.name != "nt":
@@ -868,14 +880,15 @@ class ExternalCodeIntelligence:
                     command = self._serena
                     if command:
                         self._record_failure(backend, exc, operation="index", root=root)
-                        return self._run_index(backend, [command, *argv[1:]], root, env=env, _retrying=True)
+                        return self._run_index(backend, [command, *argv[1:]], root, env=env,
+                                               _retrying=True, can_start=can_start)
             msg = str(exc)
             if not self._is_revision_scoped_index_error("index", msg):
                 self.index_failures += 1
             self._record_failure(backend, exc, operation="index", root=root)
             return {"success": False, "backend": backend, "error": msg, "error_type": type(exc).__name__}
 
-    def index(self, backend: str, root: str) -> dict[str, Any]:
+    def index(self, backend: str, root: str, *, can_start: Callable[[], bool] | None = None) -> dict[str, Any]:
         backend = backend.strip().lower()
         root = self._root(root)
         if backend != "serena":
@@ -892,7 +905,14 @@ class ExternalCodeIntelligence:
             if not self._serena:
                 return {"success": False, "skipped": True, "backend": backend, "reason": "Serena not installed"}
             with self._backend_operation("serena", root):
-                result = self._run_index("serena", [self._serena, "project", "index", root, *self._serena_language_args(root, self._git_ignored_directory_names(root)), "--log-level", "WARNING", "--timeout", "10"], root)
+                languages = self._serena_language_args(root, self._git_ignored_directory_names(root))
+                argv = [self._serena, "project", "index", root, *languages, "--log-level", "WARNING", "--timeout", "10"]
+                if can_start is None:
+                    result = self._run_index("serena", argv, root)
+                else:
+                    result = self._run_index("serena", argv, root, can_start=can_start)
+                    if result.get("request_not_sent") is True:
+                        return result
             # Indexing can invalidate server-side project state. Restart the project session lazily.
             with self._lock:
                 session = self._serena_sessions.pop(root, None)

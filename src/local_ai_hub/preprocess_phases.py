@@ -734,16 +734,19 @@ class PreprocessPhaseMixin(PreprocessState):
             self._set_project(root, phase=next_phase)
             return True
 
-        def require_admission() -> None:
-            if (self.external_tools is not tools or not self._scheduler_background_allowed()
-                    or self.scheduler.foreground_busy()):
-                raise services_module._RetryablePreprocessingError(
-                    "Optional external index is waiting for background admission",
-                    retry_after_seconds=60.0,
-                    error_code="external_index_background_deferred",
-                )
+        def admitted() -> bool:
+            return (self.external_tools is tools and _external_index_enabled(self.config, tools, backend)
+                    and self._scheduler_background_allowed() and not self.scheduler.foreground_busy())
 
-        require_admission()
+        def deferred() -> Exception:
+            return services_module._RetryablePreprocessingError(
+                "Optional external index is waiting for background admission",
+                retry_after_seconds=60.0,
+                error_code="external_index_background_deferred",
+            )
+
+        if not admitted():
+            raise deferred()
         revision = self._external_revision(root)
         force_refresh = bool(row.get("force_refresh"))
         retry_count = 0
@@ -786,23 +789,43 @@ class PreprocessPhaseMixin(PreprocessState):
             if not _external_index_enabled(self.config, self.external_tools, backend):
                 self._set_project(root, phase=next_phase)
                 return True
-            require_admission()
-            # Publish the active state before the potentially long subprocess so
-            # desktop clients cannot display a stale prior failure as RUNNING.
-            with self._db_lock, services_module.closing(self._connect()) as con:
-                con.execute(
-                    "INSERT OR REPLACE INTO external_index_state(root,backend,revision_hash,status,updated_at,error,retry_count) VALUES(?,?,?,?,?,?,?)",
-                    (root, backend, revision, "running", services_module.time.time(), "", retry_count),
-                )
-                con.commit()
+            if not admitted():
+                raise deferred()
+            from .external_tools import ExternalCodeIntelligence
+
+            def publish_running() -> None:
+                with self._db_lock, services_module.closing(self._connect()) as con:
+                    con.execute(
+                        "INSERT OR REPLACE INTO external_index_state(root,backend,revision_hash,status,updated_at,error,retry_count) VALUES(?,?,?,?,?,?,?)",
+                        (root, backend, revision, "running", services_module.time.time(), "", retry_count),
+                    )
+                    con.commit()
+
+            def before_launch() -> bool:
+                if not admitted():
+                    return False
+                publish_running()
+                return True
+
+            # ExternalCodeIntelligence can check admission after language
+            # discovery. Older adapters expose only the synchronous index call.
+            guarded = isinstance(tools, ExternalCodeIntelligence)
+            if not guarded:
+                publish_running()
             try:
-                result = tools.index(backend, root)
+                if guarded:
+                    result = tools.index(backend, root, can_start=before_launch)
+                else:
+                    result = tools.index(backend, root)
             except Exception as exc:
                 # Optional external indexes must degrade to built-in preprocessing when
                 # their client crashes, just like an explicit unsuccessful response.
                 result = {"success": False, "error": f"{type(exc).__name__}: {exc}"}
         if not isinstance(result, dict):
             result = {"success": False, "error": f"invalid {backend} index response"}
+        if (result.get("error_code") == "external_index_background_deferred"
+                and result.get("request_not_sent") is True):
+            raise deferred()
         success = (result.get("success") is True and result.get("backend", backend) == backend
                    and all(result.get(key, False) is False for key in (
                        "skipped", "partial", "outcome_unknown", "in_progress", "cancelled",

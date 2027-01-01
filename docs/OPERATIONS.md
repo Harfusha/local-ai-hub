@@ -20,9 +20,13 @@ Recovery checks the current code intelligence and Serena settings before
 probing the backend. Disabling `code_intelligence.preprocess_serena` keeps
 completed projects out of the optional retry queue. Direct agent access
 has a separate setting. For a new index run, the Hub checks background
-capacity before reading the revision and again before marking the index
-as running. If foreground work intervenes, `external_index_background_deferred`
-keeps the checkpoint for a retry after 60 seconds. A matching ready revision
+capacity before reading the revision, after checking cached results and
+after Serena acquires the operation lock and detects the project language.
+A denied first launch preserves the previous revision and the open session.
+The project keeps its checkpoint and retries after 60 seconds with
+`external_index_background_deferred`. A recovery attempt also requires
+fresh admission. If that retry is denied after a failed attempt, the first
+failure still counts and built-in processing continues. A matching ready revision
 can advance to modules without launching Serena again. Only an explicit
 successful completion can mark that revision ready. A skipped or incomplete
 response leaves the built-in indexes available without counting a Serena success.
