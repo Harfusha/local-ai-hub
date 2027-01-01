@@ -24,6 +24,22 @@ def test_capture_requires_enabled_authorized_scope_and_rejects_sensitive_text(tm
     assert _record(TrainingCaptureStore(store.path, enabled=False), auth) is None
 
 
+def test_capture_rejects_common_provider_credential_shapes(tmp_path):
+    auth = CaptureAuthorization("scope-1", frozenset({"route"}), frozenset({"source-1"}))
+    examples = (
+        "AKIAIOSFODNN7EXAMPLE",
+        "xoxb-123456789012-1234567890123-fakeFAKEFAKE",
+        "glpat-0123456789abcdefghij_fakeEXAMPLE",
+        "AIza0123456789abcdefghijklmnopqrstuvwxy",
+        "aws_secret_access_key=synthetic-placeholder-value",
+    )
+    for index, credential in enumerate(examples):
+        path = tmp_path / f"capture-{index}.jsonl"
+        store = TrainingCaptureStore(path, enabled=True)
+        assert _record(store, auth, text=f"sample contains {credential}") is None
+        assert not path.exists()
+
+
 def test_capture_deduplicates_and_appends_validated_state_transitions(tmp_path):
     path = tmp_path / "state" / "capture.jsonl"
     store = TrainingCaptureStore(path, enabled=True)

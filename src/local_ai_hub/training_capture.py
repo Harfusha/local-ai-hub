@@ -21,10 +21,14 @@ from typing import Any, Mapping
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _SENSITIVE = (
+    re.compile(r"\b(?:AKIA|ASIA|AIDA|AROA|AIPA)[A-Z0-9]{16}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b", re.I),
+    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
     re.compile(r"sk-[A-Za-z0-9_-]{20,}"),
     re.compile(r"\b(?:ghp|gho)_[A-Za-z0-9]{30,}\b"),
     re.compile(r"\bbearer\s+[A-Za-z0-9._~+/-]{20,}", re.I),
-    re.compile(r"(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s*[:=]\s*[^\s,;]+", re.I),
+    re.compile(r"(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|aws[_-]?secret[_-]?access[_-]?key|client[_-]?secret|refresh[_-]?token)\s*[:=]\s*[^\s,;]+", re.I),
     re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----", re.I),
     re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b"),
 )
