@@ -34,6 +34,18 @@ def test_model_identity_rejects_numeric_hash():
         _identity(candidate)
 
 
+def test_workload_and_receipt_reject_numeric_hashes(tmp_path):
+    from local_ai_hub.recipe_candidate_store import canonical_experiment_identity
+
+    spec = {"workload": {"suite_id": "suite", "data_sha256": int("1" * 64)},
+            "seed": 1, "methodology": {"id": "method"}}
+    with pytest.raises(RecipeCandidateStoreError, match="workload_identity_invalid"):
+        canonical_experiment_identity(_candidate(), spec)
+    evidence = TrustedRecipeEvidence._from_trusted_caller([_measurement(receipt_sha256=int("1" * 64))])
+    with pytest.raises(RecipeCandidateStoreError, match="receipt_identity_invalid"):
+        RecipeCandidateStore(tmp_path).publish(_candidate(), evidence)
+
+
 def _candidate(**updates):
     value = {
         "id": "nomic-cuda-batch64",

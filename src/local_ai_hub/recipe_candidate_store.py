@@ -149,7 +149,8 @@ def _experiment_identity_payload(candidate: Mapping[str, Any], spec: Mapping[str
     overrides = spec.get("config", {})
     if not isinstance(workload, Mapping) or not isinstance(method, Mapping) or not isinstance(overrides, Mapping):
         raise RecipeCandidateStoreError("recipe_experiment_workload_method_config_required")
-    if not (_text(workload.get("suite_id")) and _SHA256_RE.fullmatch(str(workload.get("data_sha256", "")))):
+    if not (_text(workload.get("suite_id")) and type(workload.get("data_sha256")) is str
+            and _SHA256_RE.fullmatch(workload["data_sha256"])):
         raise RecipeCandidateStoreError("recipe_experiment_workload_identity_invalid")
     seed = spec.get("seed")
     if seed is None or type(seed) not in (str, int) or (isinstance(seed, str) and not seed.strip()):
@@ -204,7 +205,8 @@ def _validated_evidence(
         receipt_hash = measurement.get("receipt_sha256")
         measurement_id = measurement.get("measurement_id")
         experiment_id = measurement.get("experiment_id")
-        if not (_text(measurement_id) and _text(experiment_id) and _SHA256_RE.fullmatch(str(receipt_hash or ""))):
+        if not (_text(measurement_id) and _text(experiment_id) and type(receipt_hash) is str
+                and _SHA256_RE.fullmatch(receipt_hash)):
             raise RecipeCandidateStoreError("recipe_candidate_receipt_identity_invalid")
         if measurement_id in seen:
             raise RecipeCandidateStoreError("recipe_candidate_duplicate_measurement")
