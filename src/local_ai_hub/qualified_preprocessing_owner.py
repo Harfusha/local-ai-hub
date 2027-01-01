@@ -33,8 +33,9 @@ class QualifiedPreprocessingOwner:
             actual_capabilities=actual_capabilities, expected_plan_sha256=expected_plan_sha256,
             install_receipt_sha256=install_receipt_sha256, trusted_public_keys=trusted_public_keys,
             selection_policy=selection_policy)
-        # The existing native CPU owner currently supports this exact stock pack.
-        if binding["profile_id"] != "gemma-cpu-short-4k":
+        from .recipe_cuda_preprocessing_owner import CudaPreprocessingOwner, _PROFILES
+        cuda = binding["profile_id"] in _PROFILES
+        if not cuda and binding["profile_id"] != "gemma-cpu-short-4k":
             raise ValueError("qualified_preprocessing_owner_profile_unsupported")
         if binding.get("smoke_memory_limit_mib") not in (None, memory_limit_mib):
             raise ValueError("qualified_preprocessing_smoke_memory_mismatch")
@@ -49,9 +50,25 @@ class QualifiedPreprocessingOwner:
         self._candidate, self._spec, self._identity = candidate, spec, identity
         hardware_sha = hashlib.sha256(json.dumps(hardware, sort_keys=True, ensure_ascii=False,
             separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-        self._owner = CpuPreprocessingOwner(scheduler=scheduler, stages={identity: stage},
+        self.device = "cuda" if cuda else "cpu"
+        gpu = {}
+        if cuda:
+            from .gpu_monitor import get_gpu_telemetry
+            telemetry = get_gpu_telemetry(refresh=True)
+            gpu_id, limit = telemetry.get("capacity_gpu_identity"), binding.get("smoke_gpu_limit_mib")
+            if (telemetry.get("available") is not True or telemetry.get("live_metrics") is not True
+                    or telemetry.get("vendor") != "nvidia" or telemetry.get("backend") != "cuda"
+                    or telemetry.get("integrated") is not False or telemetry.get("shared_memory") is not False
+                    or type(gpu_id) is not str or len(gpu_id) != 64
+                    or type(limit) is not int or limit <= 0 or not isinstance(binding.get("cuda_device"), dict)):
+                raise ValueError("qualified_preprocessing_cuda_unreported")
+            gpu = {"gpu_identity": gpu_id, "gpu_limit_bytes": limit * 1024**2}
+        owner_type = CudaPreprocessingOwner if cuda else CpuPreprocessingOwner
+        self._owner = owner_type(scheduler=scheduler, stages={identity: stage},
             authorized_ids=frozenset({identity}), hardware_sha256=hardware_sha,
-            memory_limit_mib=memory_limit_mib, authority_current=authority_current)
+            memory_limit_mib=memory_limit_mib, authority_current=authority_current, **gpu)
+        if cuda and self._owner.portable_device_matches(binding["cuda_device"]) is not True:
+            raise ValueError("qualified_preprocessing_cuda_identity_mismatch")
 
     def start(self) -> bool:
         """Acquire the existing scheduler lease and launch only the verified pack."""

@@ -25,7 +25,8 @@ def handle_preprocessing_settings(handler: Any, payload: Any) -> dict:
         return _hold("recipe_cpu_local_operator_required", 403)
     if (type(payload) is not dict or set(payload) != {
             "action", "confirm", "run_id", "valid_until", "settings_action", "settings_request"}
-            or payload["action"] != "qualified_cpu_preprocessing_settings" or payload["confirm"] is not True):
+            or payload["action"] not in {"qualified_cpu_preprocessing_settings", "qualified_cuda_preprocessing_settings"}
+            or payload["confirm"] is not True):
         return _hold("recipe_cpu_explicit_confirmation_required", 400)
     run_id = payload["run_id"]
     if (type(run_id) is not str or re.fullmatch(r"[a-f0-9]{32}", run_id) is None
@@ -63,12 +64,13 @@ def handle_preprocessing_settings(handler: Any, payload: Any) -> dict:
         state = configured_state_dir(app.config, create=False)
         keys = app.config.get("recipe_discovery", {}).get("trusted_public_keys", [])
         trusted = tuple(k for k in keys if isinstance(k, str)) if isinstance(keys, list) else ()
+        device = "cuda" if payload["action"] == "qualified_cuda_preprocessing_settings" else "cpu"
         if action == "preview":
-            result = preview_preprocessing_activation(config_path, state, **request, trusted_public_keys=trusted)
+            result = preview_preprocessing_activation(config_path, state, **request, trusted_public_keys=trusted, device=device)
         elif action == "apply":
             started = True
             result = apply_preprocessing_activation(config_path, state, **request, trusted_public_keys=trusted,
-                                                     settings_write_authorized=True)
+                                                     settings_write_authorized=True, device=device)
         else:
             started = True
             result = rollback_preprocessing_activation(config_path, request["receipt"], settings_write_authorized=True)

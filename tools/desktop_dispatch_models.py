@@ -133,7 +133,8 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
         if action in ("evaluate_cpu_preprocessing_recipes", "evaluate_cuda_preprocessing_recipes",
                       "smoke_staged_cpu_preprocessing", "smoke_staged_cuda_preprocessing",
                       "preview_qualified_cpu_preprocessing_settings", "apply_qualified_cpu_preprocessing_settings",
-                      "rollback_qualified_cpu_preprocessing_settings"):
+                      "rollback_qualified_cpu_preprocessing_settings", "preview_qualified_cuda_preprocessing_settings",
+                      "apply_qualified_cuda_preprocessing_settings", "rollback_qualified_cuda_preprocessing_settings"):
             from tools.desktop_dispatch_recipe_preprocessing import dispatch_recipe_preprocessing
 
             return dispatch_recipe_preprocessing(control, args)

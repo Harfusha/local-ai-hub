@@ -1846,7 +1846,7 @@ class HTTPPostRoutesMixin:
                     result = handle_nomic_settings(self, payload)
                     status, body = services_module._api_result_http_response(result)
                     self._send(status, body); return
-                if type(payload.get("action")) is str and payload["action"] == "qualified_cpu_preprocessing_settings":
+                if type(payload.get("action")) is str and payload["action"] in {"qualified_cpu_preprocessing_settings", "qualified_cuda_preprocessing_settings"}:
                     from .recipe_preprocessing_settings_http import handle_preprocessing_settings
 
                     result = handle_preprocessing_settings(self, payload)

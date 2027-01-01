@@ -21,7 +21,8 @@ def _digest(value: Any) -> str:
 
 def preview_preprocessing_activation(config_path: Path, state: Path, *, expected_plan_sha256: str,
                                      install_receipt_sha256: str, memory_limit_mib: int,
-                                     trusted_public_keys: tuple[str, ...] = (), selection_policy: dict | None = None) -> dict:
+                                     trusted_public_keys: tuple[str, ...] = (), selection_policy: dict | None = None,
+                                     device: str = "cpu") -> dict:
     from .config import load_config, runtime_override_revision
     from .state_paths import configured_state_dir
 
@@ -35,7 +36,11 @@ def preview_preprocessing_activation(config_path: Path, state: Path, *, expected
         **({"selection_policy": selection_policy} if selection_policy is not None else {}))
     plan, hardware = local["plan"], local["hardware_evidence"]
     ram = hardware["static_capabilities"]["installed_physical_ram_bytes"]
-    if (plan["profile_id"] != "gemma-cpu-short-4k" or plan["plan_sha256"] != expected_plan_sha256
+    from .recipe_cuda_preprocessing_owner import _PROFILES
+    if device not in ("cpu", "cuda"):
+        raise ValueError("qualified_preprocessing_device_invalid")
+    if (not (plan["profile_id"] in _PROFILES if device == "cuda" else plan["profile_id"] == "gemma-cpu-short-4k")
+            or plan["plan_sha256"] != expected_plan_sha256
             or type(memory_limit_mib) is not int
             or not 512 <= memory_limit_mib <= ram // (1024 * 1024)
             or config.get("preprocessing", {}).get("model") != stock._profile(plan["profile_id"])["model"]):
@@ -46,16 +51,22 @@ def preview_preprocessing_activation(config_path: Path, state: Path, *, expected
         selection_policy=selection_policy)
     if runtime_override_revision(config_path) != revision:
         raise ValueError("qualified_preprocessing_config_changed")
+    if device == "cuda" and (type(binding.get("smoke_gpu_limit_mib")) is not int
+                             or not isinstance(binding.get("cuda_device"), dict)):
+        raise ValueError("qualified_preprocessing_cuda_smoke_required")
     if binding.get("smoke_memory_limit_mib") not in (None, memory_limit_mib):
         raise ValueError("qualified_preprocessing_smoke_memory_mismatch")
     marker = {"enabled": True, "plan_sha256": expected_plan_sha256,
               "install_receipt_sha256": install_receipt_sha256, "memory_limit_mib": memory_limit_mib,
               **({"selection_policy": {key: value for key, value in plan["selection_policy"].items()
                                       if value is not None}} if "selection_policy" in plan else {})}
+    other = "qualified_" + ("cpu" if device == "cuda" else "cuda") + "_recipe"
+    previous = config.get("preprocessing", {}).get(other)
+    disable_other = {other: {**previous, "enabled": False}} if isinstance(previous, dict) and previous.get("enabled") is True else {}
     projection = {"schema": "hub-preprocessing-activation-projection/1", "status": "pending_activation",
                   "config_revision": revision, "qualified_version": binding["qualified_version"],
                   "recipe_sha256": binding["recipe_sha256"], "desired_sections": {"preprocessing": {
-                      "qualified_cpu_recipe": marker}}, "runtime_active": False, "activation_authorized": False}
+                      **disable_other, "qualified_" + device + "_recipe": marker}}, "runtime_active": False, "activation_authorized": False}
     return {**projection, "projection_sha256": _digest(projection)}
 
 
@@ -87,13 +98,17 @@ def apply_preprocessing_activation(config_path: Path, state: Path, *, expected_p
             atomic_write_file(backup, prior)
         desired = deep_merge({"local_ai_hub": {"config_schema_version": 1}}, overrides)
         desired = deep_merge(desired, projection["desired_sections"])
+        # Replace each reviewed marker as a unit so old selection policies cannot leak into a new route.
+        for key, value in projection["desired_sections"]["preprocessing"].items():
+            desired["preprocessing"][key] = value
         if authority_current is not None and authority_current() is not True:
             raise ValueError("qualified_preprocessing_authority_lost")
         save_runtime_overrides(config_path, desired, expected_revision=revision, replace=True)
         written = runtime_override_revision(config_path)
         try:
             effective = load_config(config_path, probe_hardware=False, include_capability_evidence=False)
-            if effective["preprocessing"].get("qualified_cpu_recipe") != projection["desired_sections"]["preprocessing"]["qualified_cpu_recipe"]:
+            desired_marker = projection["desired_sections"]["preprocessing"]
+            if any(effective["preprocessing"].get(key) != value for key, value in desired_marker.items()):
                 raise ValueError("qualified_preprocessing_effective_config_mismatch")
         except Exception:
             restore_runtime_override_bytes(config_path, prior, expected_revision=written)

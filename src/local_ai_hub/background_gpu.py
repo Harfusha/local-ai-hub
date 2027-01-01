@@ -528,10 +528,26 @@ class IdleGPUWorker:
                 self._cpu_route_unavailable = True
         self._unqualified_cpu_config = copy.deepcopy(cpu_config)
         self._unqualified_cpu_route_unavailable = self._cpu_route_unavailable
-        qualified = config.get("preprocessing", {}).get("qualified_cpu_recipe")
-        if qualified is not None and not (isinstance(qualified, dict) and qualified.get("enabled") is False):
+        preprocessing = config.get("preprocessing", {})
+        if any(preprocessing.get("qualified_" + kind + "_recipe") is not None
+               and (not isinstance(preprocessing["qualified_" + kind + "_recipe"], dict)
+                    or type(preprocessing["qualified_" + kind + "_recipe"].get("enabled")) is not bool)
+               for kind in ("cpu", "cuda")):
+            raise ValueError("qualified_preprocessing_configuration_invalid")
+        selected = [kind for kind in ("cpu", "cuda") if isinstance(preprocessing.get("qualified_" + kind + "_recipe"), dict)
+                    and preprocessing["qualified_" + kind + "_recipe"].get("enabled") is True]
+        if len(selected) > 1:
+            raise ValueError("qualified_preprocessing_routes_conflict")
+        self._unqualified_cpu_fallback_enabled = self.cpu_fallback_enabled
+        self._unqualified_enabled = self.enabled
+        if selected:
             from .qualified_preprocessing_runtime import QualifiedPreprocessingRuntime
-            cpu_config["_preprocessing_cpu"] = {"qualified": True}
+            if selected[0] == "cuda":
+                cpu_config["_preprocessing_cuda"] = {"qualified": True}
+                self.cpu_fallback_enabled = True
+                self.enabled = self.cfg.get("enabled", True) is True and not self._primary_structured_model_unsupported
+            else:
+                cpu_config["_preprocessing_cpu"] = {"qualified": True}
             self.cpu_runtime = QualifiedPreprocessingRuntime(
                 config, self.model, self.scheduler, self._qualified_cpu_authority_current)
             self._cpu_route_unavailable = False
@@ -659,9 +675,15 @@ class IdleGPUWorker:
             pass
         return self.idle_seconds
 
+    def _qualified_cuda_selected(self) -> bool:
+        marker = self.config.get("preprocessing", {}).get("qualified_cuda_recipe")
+        return isinstance(marker, dict) and marker.get("enabled") is True
+
     def _foreground_requested(self) -> bool:
         if self._stop_unconfirmed:
             return True
+        if self._qualified_cuda_selected() and self._cpu_lease:
+            return self._cancel.is_set() or bool(getattr(self.scheduler, "_shared_preprocessing_yield_requested", False))
         if getattr(self, "_shared_capacity_lease", None):
             # The scheduler counts our own capacity lease as foreground busy.
             # A genuine shortage drains accepted work; it does not cancel it.
@@ -1627,23 +1649,29 @@ class IdleGPUWorker:
             preprocessing = effective.get("preprocessing", {})
             if preprocessing.get("model") != self.config.get("preprocessing", {}).get("model"):
                 return False
-            marker = preprocessing.get("qualified_cpu_recipe")
-            enabled = marker is not None and not (isinstance(marker, dict) and marker.get("enabled") is False)
-            if enabled and (type(marker) is not dict or set(marker) != {
-                    "enabled", "plan_sha256", "install_receipt_sha256", "memory_limit_mib"}
-                    or marker["enabled"] is not True):
+            markers = {kind: preprocessing.get("qualified_" + kind + "_recipe") for kind in ("cpu", "cuda")}
+            selected = [kind for kind, marker in markers.items()
+                        if isinstance(marker, dict) and marker.get("enabled") is True]
+            if len(selected) > 1 or any(marker is not None and
+                    (not isinstance(marker, dict) or type(marker.get("enabled")) is not bool)
+                    for marker in markers.values()):
+                return False
+            enabled = bool(selected)
+            if enabled and (not {"enabled", "plan_sha256", "install_receipt_sha256", "memory_limit_mib"} <= set(markers[selected[0]])
+                    or set(markers[selected[0]]) - {"enabled", "plan_sha256", "install_receipt_sha256", "memory_limit_mib", "selection_policy"}):
                 return False
             cpu_config = copy.deepcopy(self._unqualified_cpu_config)
             route_config = copy.deepcopy(self.config)
             route_preprocessing = route_config.setdefault("preprocessing", {})
-            if "qualified_cpu_recipe" in preprocessing:
-                route_preprocessing["qualified_cpu_recipe"] = copy.deepcopy(marker)
-                cpu_config.setdefault("preprocessing", {})["qualified_cpu_recipe"] = copy.deepcopy(marker)
-            else:
-                route_preprocessing.pop("qualified_cpu_recipe", None)
-                cpu_config.setdefault("preprocessing", {}).pop("qualified_cpu_recipe", None)
+            for kind, marker in markers.items():
+                key = "qualified_" + kind + "_recipe"
+                for section in (route_preprocessing, cpu_config.setdefault("preprocessing", {})):
+                    if marker is None:
+                        section.pop(key, None)
+                    else:
+                        section[key] = copy.deepcopy(marker)
             if enabled:
-                cpu_config["_preprocessing_cpu"] = {"qualified": True}
+                cpu_config["_preprocessing_" + selected[0]] = {"qualified": True}
                 runtime = QualifiedPreprocessingRuntime(route_config, self.model, self.scheduler,
                                                         self._qualified_cpu_authority_current)
             else:
@@ -1654,10 +1682,16 @@ class IdleGPUWorker:
                 if not self._stop_and_release_cpu():
                     return False
             current_preprocessing = self.config.setdefault("preprocessing", {})
-            if "qualified_cpu_recipe" in route_preprocessing:
-                current_preprocessing["qualified_cpu_recipe"] = route_preprocessing["qualified_cpu_recipe"]
-            else:
-                current_preprocessing.pop("qualified_cpu_recipe", None)
+            for kind in markers:
+                key = "qualified_" + kind + "_recipe"
+                if key in route_preprocessing:
+                    current_preprocessing[key] = route_preprocessing[key]
+                else:
+                    current_preprocessing.pop(key, None)
+            self.cpu_fallback_enabled = True if selected == ["cuda"] else getattr(
+                self, "_unqualified_cpu_fallback_enabled", getattr(self, "cpu_fallback_enabled", False))
+            self.enabled = (self.cfg.get("enabled", True) is True and not self._primary_structured_model_unsupported
+                            if selected == ["cuda"] else getattr(self, "_unqualified_enabled", getattr(self, "enabled", True)))
             self.cpu_runtime, self.cpu_policy, self._cpu_config = runtime, policy, cpu_config
             self._cpu_route_unavailable = False if enabled else self._unqualified_cpu_route_unavailable
             self._cpu_retry_after = 0.0
@@ -1670,6 +1704,9 @@ class IdleGPUWorker:
 
     def _qualified_cpu_authority_current(self) -> bool:
         if getattr(self, "_closed", False):
+            return False
+        if self._qualified_cuda_selected() and (self._cancel.is_set()
+                or getattr(self.scheduler, "_shared_preprocessing_yield_requested", False)):
             return False
         hold = getattr(self, "admission_hold", None)
         if hold is not None and hold.active():
@@ -1686,7 +1723,7 @@ class IdleGPUWorker:
     def _acquire_cpu_session(self, requested_model: str | None = None) -> bool:
         """Start the serial CPU fallback without reserving the foreground GPU."""
         model = requested_model or self.model
-        if _gpu_only_preprocessing_model(model):
+        if _gpu_only_preprocessing_model(model) and not self._qualified_cuda_selected():
             return False
         if not self.supports_preprocessing_model(model):
             return False
@@ -1959,6 +1996,14 @@ class IdleGPUWorker:
         # started. Do not leave a stale cancellation flag behind: that would keep
         # the worker disabled forever after the foreground request completes.
         with self._setup_lock:
+            if self._qualified_cuda_selected() and getattr(self.cpu_runtime, "owner", None) is not None:
+                self._cancel.set()
+                if not self._cpu_slot.acquire(blocking=False):
+                    return False
+                try:
+                    return self._stop_and_release_cpu()
+                finally:
+                    self._cpu_slot.release()
             if getattr(self, "_shared_capacity_lease", None):
                 if (not self._shared_yield_requested
                         and not self.scheduler.foreground_shared_capacity_needs_drain()):
@@ -2071,7 +2116,7 @@ class IdleGPUWorker:
         if native_file_card:
             resident_options["fixed_resident_context_tokens"] = resident_context
         role = "file-card" if native_file_card else "background"
-        resource_device = ("gpu" if native_file_card else
+        resource_device = ("gpu" if native_file_card or config.get("_preprocessing_cuda") else
                            "cpu" if not preemptible else resource_device_for_model(runtime, model))
         balancer = getattr(runtime, "vram_balancer", None)
         context_budget_factor = 1.0
@@ -2208,7 +2253,9 @@ class IdleGPUWorker:
                         "error": "Verified native context cannot fit the prepared input."}
             return {"success": False, "error": "selected context cannot fit the prepared prompt and system input"}
         if not preemptible:
-            payload.setdefault("options", {}).update(num_gpu=0, num_thread=getattr(self, "_cpu_threads", 1))
+            layers = (runtime.recipe["gpu_layers"] if config.get("_preprocessing_cuda")
+                      and isinstance(getattr(runtime, "recipe", None), dict) else 0)
+            payload.setdefault("options", {}).update(num_gpu=layers, num_thread=getattr(self, "_cpu_threads", 1))
         # Executor jobs can sit queued across a gaming/maintenance transition.
         try:
             from .operational_mode import load_operational_mode, preprocessing_mode_ready
@@ -2435,11 +2482,13 @@ class IdleGPUWorker:
                     continue
                 foreground = self._foreground_requested()
                 gpu_fits = (not foreground or self.shared_gpu_ready()) and self._igpu_task_fits(tasks[batch_start], model)
-                using_gpu = (self._acquire_session(model) if model != getattr(self, "model", "") else self._acquire_session()) if gpu_fits else False
+                using_gpu = ((self._acquire_session(model) if model != getattr(self, "model", "") else self._acquire_session())
+                             if gpu_fits and not self._qualified_cuda_selected() else False)
                 cpu_slot_acquired = False
                 using_cpu = False
                 cpu_attempted = False
-                cpu_allowed = not self._cpu_foreground_requested() or self._cpu_during_foreground_allowed()
+                cpu_allowed = (not self._cpu_foreground_requested()
+                               or (not self._qualified_cuda_selected() and self._cpu_during_foreground_allowed()))
                 if not using_gpu and cpu_allowed and self._cpu_slot.acquire(blocking=False):
                     cpu_slot_acquired = True
                     cpu_attempted = True

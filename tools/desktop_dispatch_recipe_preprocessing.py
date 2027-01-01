@@ -17,7 +17,8 @@ def prepare_request(args: dict, *, root: Path) -> dict:
             or args["action"] not in {"evaluate_cpu_preprocessing_recipes", "evaluate_cpu_embedding_recipes",
                 "evaluate_cuda_preprocessing_recipes", "smoke_staged_cpu_preprocessing", "smoke_staged_cuda_preprocessing",
                 "preview_qualified_cpu_preprocessing_settings", "apply_qualified_cpu_preprocessing_settings",
-                "rollback_qualified_cpu_preprocessing_settings"}
+                "rollback_qualified_cpu_preprocessing_settings", "preview_qualified_cuda_preprocessing_settings",
+                "apply_qualified_cuda_preprocessing_settings", "rollback_qualified_cuda_preprocessing_settings"}
             or args["confirmed"] is not True
             or type(args["request_path"]) is not str or type(args["request_sha256"]) is not str
             or re.fullmatch(r"[a-f0-9]{64}", args["request_sha256"]) is None):
@@ -43,7 +44,10 @@ def prepare_request(args: dict, *, root: Path) -> dict:
     data = _strict_json(raw.decode("utf-8"))
     settings_actions = {"preview_qualified_cpu_preprocessing_settings": "preview",
                         "apply_qualified_cpu_preprocessing_settings": "apply",
-                        "rollback_qualified_cpu_preprocessing_settings": "rollback"}
+                        "rollback_qualified_cpu_preprocessing_settings": "rollback",
+                        "preview_qualified_cuda_preprocessing_settings": "preview",
+                        "apply_qualified_cuda_preprocessing_settings": "apply",
+                        "rollback_qualified_cuda_preprocessing_settings": "rollback"}
     fields = ({"settings_action", "settings_request"} if args["action"] in settings_actions else
               {"expected_plan_sha256", "stage_receipt_sha256", "memory_limit_mib"}
               if args["action"] in {"smoke_staged_cpu_preprocessing", "smoke_staged_cuda_preprocessing"} else
@@ -62,7 +66,8 @@ def prepare_request(args: dict, *, root: Path) -> dict:
         raise ValueError("Invalid preprocessing request fields.")
     if args["action"] in settings_actions and data["settings_action"] != settings_actions[args["action"]]:
         raise ValueError("Settings operation does not match the confirmed action.")
-    action = "qualified_cpu_preprocessing_settings" if selected_action in settings_actions else selected_action
+    action = ("qualified_cuda_preprocessing_settings" if "_cuda_" in selected_action else "qualified_cpu_preprocessing_settings"
+              ) if selected_action in settings_actions else selected_action
     return {**data, "action": action, "confirm": True, "run_id": uuid.uuid4().hex,
             "valid_until": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()}
 
