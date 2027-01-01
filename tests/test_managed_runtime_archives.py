@@ -44,6 +44,51 @@ def _cached_store(tmp_path: Path, archive: Path) -> ManagedArtifactStore:
     return store
 
 
+def test_same_content_runtime_members_reuse_one_verified_temp_payload(tmp_path, monkeypatch):
+    first, second, distinct = b"shared runtime bytes", b"shared runtime bytes", b"other runtime bytes"
+    archive_path = _archive(tmp_path, {
+        "bin/first.dll": first,
+        "bin/second.dll": second,
+        "bin/other.dll": distinct,
+    })
+    store = _cached_store(tmp_path, archive_path)
+    source_paths = []
+    original_import = store.import_file
+
+    def record_import(source, filename, *, expected_sha256, size_bytes):
+        source_paths.append(Path(source))
+        return original_import(
+            source, filename, expected_sha256=expected_sha256, size_bytes=size_bytes,
+        )
+
+    monkeypatch.setattr(store, "import_file", record_import)
+    result = import_runtime_members_from_archives(
+        store,
+        [_member("first.dll", first), _member("second.dll", second), _member("other.dll", distinct)],
+        [_source(archive_path)],
+    )
+
+    assert source_paths[0] == source_paths[1]
+    assert source_paths[2] != source_paths[0]
+    assert Path(result["runtime:first.dll"]).samefile(Path(result["runtime:second.dll"]))
+    assert not Path(result["runtime:first.dll"]).samefile(Path(result["runtime:other.dll"]))
+
+
+def test_same_digest_members_still_verify_every_archive_stream(tmp_path):
+    expected, changed = b"same bytes", b"fake bytes"
+    archive_path = _archive(tmp_path, {
+        "bin/first.dll": expected,
+        "bin/second.dll": changed,
+    })
+    store = _cached_store(tmp_path, archive_path)
+    member = _member("first.dll", expected)
+
+    with pytest.raises(ManagedRuntimeArchiveError, match="member_import_failed:ArtifactIntegrityError"):
+        import_runtime_members_from_archives(
+            store, [member, _member("second.dll", expected)], [_source(archive_path)],
+        )
+
+
 def test_imports_only_exact_runtime_members_from_pinned_archives(tmp_path):
     server, runtime = b"server closure", b"cuda runtime"
     archive_path = _archive(tmp_path, {

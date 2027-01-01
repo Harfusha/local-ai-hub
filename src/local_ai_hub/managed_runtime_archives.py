@@ -113,28 +113,41 @@ def import_runtime_members_from_archives(
 
             imported: dict[str, str] = {}
             with tempfile.TemporaryDirectory(prefix="runtime-unpack-", dir=store.root) as temp_dir:
+                verified_temp_paths: dict[tuple[str, int], Path] = {}
                 for name, member in wanted.items():
                     archive, info, is_zip = matches[name][0]
                     source = archive.open(info, "r") if is_zip else archive.extractfile(info)
                     if source is None:
                         raise ManagedRuntimeArchiveError("managed_runtime_archive_member_not_regular")
-                    temp_path = Path(temp_dir) / name
-                    with source, temp_path.open("xb") as output:
-                        written = 0
-                        hasher = hashlib.sha256()
-                        while True:
-                            block = source.read(min(1024 * 1024, member.size_bytes - written + 1))
-                            if not block:
-                                break
-                            written += len(block)
-                            if written > member.size_bytes:
-                                raise ManagedRuntimeArchiveError("managed_runtime_archive_member_oversize")
-                            hasher.update(block)
-                            output.write(block)
-                        if written != member.size_bytes or hasher.hexdigest() != member.sha256:
-                            raise ArtifactIntegrityError("runtime_archive_member_mismatch")
-                        output.flush()
-                        os.fsync(output.fileno())
+                    identity = (member.sha256, member.size_bytes)
+                    temp_path = verified_temp_paths.get(identity)
+                    output = None
+                    if temp_path is None:
+                        temp_path = Path(temp_dir) / name
+                        output = temp_path.open("xb")
+                    try:
+                        with source:
+                            written = 0
+                            hasher = hashlib.sha256()
+                            while True:
+                                block = source.read(min(1024 * 1024, member.size_bytes - written + 1))
+                                if not block:
+                                    break
+                                written += len(block)
+                                if written > member.size_bytes:
+                                    raise ManagedRuntimeArchiveError("managed_runtime_archive_member_oversize")
+                                hasher.update(block)
+                                if output is not None:
+                                    output.write(block)
+                            if written != member.size_bytes or hasher.hexdigest() != member.sha256:
+                                raise ArtifactIntegrityError("runtime_archive_member_mismatch")
+                            if output is not None:
+                                output.flush()
+                                os.fsync(output.fileno())
+                    finally:
+                        if output is not None:
+                            output.close()
+                    verified_temp_paths[identity] = temp_path
                     stored = store.import_file(temp_path, name, expected_sha256=member.sha256,
                                                size_bytes=member.size_bytes)
                     imported[f"runtime:{name}"] = str(stored.path)

@@ -1225,8 +1225,11 @@ def install_managed_stock_pack_from_store(
                 if cached_archive is None:
                     require_download_authority()
             capacity_identities.append((source.get("filename"), source.get("sha256"), source.get("size_bytes")))
+        temporary_member_bytes = sum({
+            member.sha256: member.size_bytes for member in runtime_members
+        }.values())
         artifact_store.preflight_capacity(
-            capacity_identities, temporary_bytes=sum(member.size_bytes for member in runtime_members) + executable_bytes,
+            capacity_identities, temporary_bytes=temporary_member_bytes + executable_bytes,
         )
         try:
             local_paths.update(import_runtime_members_from_archives(
