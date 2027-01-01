@@ -100,7 +100,15 @@ def test_cli_reset_capture_requires_exact_preview_fingerprint(tmp_path, capsys):
     assert _store(tmp_path).summary()["teacher_queue_count"] == 0
 
 
-def test_synthetic_decision_fixture_runs_through_shared_training_job_receipt(tmp_path, capsys):
+def test_synthetic_decision_fixture_runs_through_shared_training_job_receipt(tmp_path, capsys, monkeypatch):
+    original_train = pipeline_cli._run_decision_training
+    model_store = tmp_path / "models"
+    monkeypatch.setattr(
+        pipeline_cli, "_run_decision_training",
+        lambda store, state_dir, **kwargs: original_train(
+            store, state_dir, model_store_root=model_store, **kwargs,
+        ),
+    )
     store = _store(tmp_path)
     for index in range(100):
         label = "compact" if index % 2 == 0 else "standard"
@@ -118,6 +126,7 @@ def test_synthetic_decision_fixture_runs_through_shared_training_job_receipt(tmp
         store.transition(record["record_id"], "candidate", {"selection": "fixture"})
         store.transition(record["record_id"], "approved", {
             "reviewer": "fixture-reviewer", "reason": "synthetic pipeline test only", "label": label,
+            "human_approved": True,
         })
 
     code, trained = _run(
@@ -127,7 +136,7 @@ def test_synthetic_decision_fixture_runs_through_shared_training_job_receipt(tmp
     assert code == 0
     assert trained["state"] == "complete"
     assert trained["qualification"] == "training_only_not_qualified"
-    assert Path(tmp_path, trained["artifact"]).is_file()
+    assert Path(model_store, trained["artifact"]).is_file()
     assert Path(tmp_path, trained["report"]).is_file()
     job = store.get_job("synthetic-context-budget")
     assert job["state"] == "complete"

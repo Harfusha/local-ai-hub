@@ -52,7 +52,7 @@ def role_review_counts(database: Path, roles=TRAINING_ROLES) -> dict:
         for stage, tasks, group, task, verified, proposal_type, chosen_task, human, sample_role, receipt, decision, reviewed in db.execute(query):
             bound_task = chosen_task if proposal_type not in (None, "null") else task
             teacher_bound = bool(verified) and bool(human) and reviewed and proposal_type == "object" and bool(receipt)
-            direct_decision = reviewed and not verified and proposal_type in (None, "null") and decision in (None, "human_approved")
+            direct_decision = bool(human) and reviewed and not verified and proposal_type in (None, "null") and decision in (None, "human_approved")
             direct_embedding = reviewed and bool(human) and decision == "human_approved" and proposal_type in (None, "null")
             task_roles = set(json.loads(tasks))
             category = sample_role if sample_role in decision_roles and sample_role in task_roles else None

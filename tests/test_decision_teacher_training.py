@@ -51,6 +51,23 @@ def test_resealed_changed_proposal_is_rejected(tmp_path):
         train_manifest(manifest, role="context_budget")
 
 
+def test_direct_decision_label_requires_explicit_human_approval(tmp_path):
+    from tools.model_training.train_decision_classical import _approved_decision_label
+
+    row = _synthetic_manifest(tmp_path)["examples"][0]
+    sample = row["sample"]
+    approval = {
+        "stage": "approved", "reviewer": "fixture reviewer", "reason": "fixture review",
+        "label": sample["allowed_options"][0],
+    }
+    args = (approval, row, sample, sample["input"]["features"], sample["allowed_options"], "context_budget")
+    with pytest.raises(ValueError, match="explicit human approval"):
+        _approved_decision_label(*args)
+
+    approval["human_approved"] = True
+    assert _approved_decision_label(*args) == approval["label"]
+
+
 def test_text_decision_teacher_and_training_bind_same_input(tmp_path):
     from tools.model_training.train_decision_classical import _approved_decision_label, _canonical, _sha256
 

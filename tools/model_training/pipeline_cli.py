@@ -122,6 +122,7 @@ def _approve(store: ModelPipelineStore, record_id: str, label: str, reason: str)
         store.transition(record_id, "candidate", {"selection": "explicit-local-review"})
     store.transition(record_id, "approved", {
         "reviewer": _reviewer(), "reason": reason.strip(), "label": label,
+        "human_approved": True, "decision": "human_approved",
     })
     updated = store.get_record(record_id, retrieval_authorized=True)
     if updated is None:

@@ -80,6 +80,8 @@ def _approved_decision_label(approval: Mapping[str, Any], row: Mapping[str, Any]
     """Bind structured adjudications to this exact captured example."""
     proposal = approval.get("approved_proposal")
     if proposal is None:
+        if approval.get("human_approved") is not True:
+            raise ValueError("direct approved decision lacks explicit human approval")
         if approval["label"] not in options:
             raise ValueError("approved label is outside allowed_options")
         return approval["label"]

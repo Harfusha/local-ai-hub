@@ -24,7 +24,9 @@ def test_manifest_preflight_rejects_retrospective_labels(tmp_path):
     for record_id in records:
         store.transition(record_id, "normalized", {"normalizer": "fixture"})
         store.transition(record_id, "candidate", {"task": "decision", "teacher_verified": False})
-        store.transition(record_id, "approved", {"reviewer": "fixture", "reason": "synthetic", "label": "a"})
+        store.transition(record_id, "approved", {
+            "reviewer": "fixture", "reason": "synthetic", "label": "a", "human_approved": True,
+        })
     assert store.build_manifest(task_type="decision")["examples"]
     report = manifest_preflight(database, ("decision",))
     assert report["split_policy"] == "forward_available_v1"
@@ -164,6 +166,27 @@ def test_readiness_cli_rejects_explicit_non_object_targets(capsys, monkeypatch, 
     assert "--targets must contain a JSON object" in captured.err
 
 
+def test_unbound_direct_decision_approval_does_not_count_as_reviewed(tmp_path):
+    from local_ai_hub.model_pipeline import ModelPipelineStore
+
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    row = store.record({
+        "task_types": ["decision"], "role": "context_budget",
+        "input": {"features": {"current_tokens": 400}},
+        "contract_version": "fixture-v1", "group_id": "unbound-group",
+        "provenance": {"source": "synthetic-fixture"},
+    }, capture_authorized=True)
+    store.transition(row["record_id"], "normalized", {"fixture": True})
+    store.transition(row["record_id"], "candidate", {"teacher_verified": False})
+    store.transition(row["record_id"], "approved", {
+        "reviewer": "fixture", "reason": "unbound synthetic approval", "label": "compact",
+    })
+
+    result = readiness(store.path, {"decision": 1})
+    assert result["roles"]["decision"]["approved_groups"] == 0
+    assert result["roles"]["decision"]["unbound_approved_examples"] == 1
+
+
 def test_decision_review_counts_bind_specific_category(tmp_path):
     from local_ai_hub.model_pipeline import ModelPipelineStore
 
@@ -178,7 +201,8 @@ def test_decision_review_counts_bind_specific_category(tmp_path):
         for stage, event in (
             ("normalized", {"fixture": True}),
             ("candidate", {"task": "decision", "teacher_verified": False}),
-            ("approved", {"reviewer": "fixture", "reason": "checked", "label": "compact"}),
+            ("approved", {"reviewer": "fixture", "reason": "checked", "label": "compact",
+                          "human_approved": True}),
         ):
             store.transition(row["record_id"], stage, event)
 
@@ -210,7 +234,7 @@ def test_decision_preflight_checks_trainer_and_reports_closed_labels(tmp_path):
             ("normalized", {"fixture": True}),
             ("candidate", {"fixture": True}),
             ("approved", {"reviewer": "fixture", "reason": "synthetic",
-                          "label": "compact" if index % 2 == 0 else "standard"}),
+                          "label": "compact" if index % 2 == 0 else "standard", "human_approved": True}),
         ):
             store.transition(row["record_id"], stage, event)
     result = decision_preflight(database, "context_budget")
