@@ -23,6 +23,9 @@ def select(manifest, role, candidates, limits):
     max_p95 = limits.get("max_p95_predict_ms")
     if max_p95 is not None and (type(max_p95) not in (int, float) or not math.isfinite(max_p95) or max_p95 <= 0):
         raise ValueError("max_p95_predict_ms must be positive and finite")
+    max_path_p95 = limits.get("max_p95_decision_path_ms")
+    if max_path_p95 is not None and (type(max_path_p95) not in (int, float) or not math.isfinite(max_path_p95) or max_path_p95 <= 0):
+        raise ValueError("max_p95_decision_path_ms must be positive and finite")
     validated, options, _ = _validated_rows(manifest, role)
     labels = {row["record_id"]: item["label"] if item["label"] is not None else "ABSTAIN"
               for row, item in zip(manifest["examples"], validated, strict=True)}
@@ -54,14 +57,18 @@ def select(manifest, role, candidates, limits):
             raise ValueError("candidate role or options mismatch")
         confusion = {label: dict.fromkeys([*options, "ABSTAIN"], 0) for label in [*options, "ABSTAIN"]}
         timings = []
+        path_timings = []
         for row in rows:
             sample = row["sample"]
             if role not in row["task_types"]:
                 raise ValueError("invalid development example contract")
+            path_start = time.perf_counter_ns()
             features = qualification_features(model, sample)
             start = time.perf_counter_ns()
             prediction = model.predict(features, sample["allowed_options"]).suggestion or "ABSTAIN"
-            timings.append((time.perf_counter_ns() - start) / 1_000_000)
+            end = time.perf_counter_ns()
+            timings.append((end - start) / 1_000_000)
+            path_timings.append((end - path_start) / 1_000_000)
             confusion[labels[row["record_id"]]][prediction] += 1
         accepted = sum(sum(row.values()) - row["ABSTAIN"] for row in confusion.values())
         correct = sum(confusion[label][label] for label in options)
@@ -73,10 +80,13 @@ def select(manifest, role, candidates, limits):
             f1.append(2 * tp / max(1, 2 * tp + fp + fn))
         metrics = {"macro_f1": statistics.mean(f1), "coverage": accepted / len(rows),
                    "false_accept_rate": (accepted - correct) / len(rows),
-                   "p95_predict_ms": sorted(timings)[math.ceil(.95 * len(timings)) - 1]}
+                   "p95_predict_ms": sorted(timings)[math.ceil(.95 * len(timings)) - 1],
+                   "p50_decision_path_ms": statistics.median(path_timings),
+                   "p95_decision_path_ms": sorted(path_timings)[math.ceil(.95 * len(path_timings)) - 1]}
         passed = (metrics["macro_f1"] >= limits["min_macro_f1"] and metrics["coverage"] >= limits["min_coverage"]
                   and metrics["false_accept_rate"] <= limits["max_false_accept_rate"]
-                  and (max_p95 is None or metrics["p95_predict_ms"] <= max_p95))
+                  and (max_p95 is None or metrics["p95_predict_ms"] <= max_p95)
+                  and (max_path_p95 is None or metrics["p95_decision_path_ms"] <= max_path_p95))
         results.append({"artifact_sha256": digest_artifact, "metrics": metrics, "passed": passed})
     eligible = [index for index, result in enumerate(results) if result["passed"]]
     winner = max(eligible, key=lambda i: (results[i]["metrics"]["macro_f1"], results[i]["metrics"]["coverage"],
