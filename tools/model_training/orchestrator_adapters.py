@@ -298,6 +298,7 @@ def register_nomic_contrastive_trainer(
     output_root: str | Path | None = None,
 ) -> None:
     """Register local Nomic trainer; CUDA needs an explicit admission checker."""
+    native = train is None
     if train is None:
         from .nomic_training_runner import make_local_nomic_trainer
 
@@ -333,7 +334,8 @@ def register_nomic_contrastive_trainer(
         if not isinstance(dataset_value, str) or not dataset_value.strip():
             raise ValueError("Nomic job recipe needs a private local dataset_path")
         dataset_path = _validate_nomic_dataset(dataset_value, manifest)
-        receipt = train(manifest_path, dataset_path=dataset_path, allow_model_download=False)
+        options = {"epoch_callback": epoch_control(job)} if native else {}
+        receipt = train(manifest_path, dataset_path=dataset_path, allow_model_download=False, **options)
         if not isinstance(receipt, Mapping) or receipt.get("task_type") != NOMIC_TRAINING_TASK:
             raise ValueError("trainer did not return an embedding_nomic_contrastive receipt")
         if _sha256(manifest_path) != actual_hash:
