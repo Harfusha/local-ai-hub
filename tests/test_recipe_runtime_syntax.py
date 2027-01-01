@@ -28,6 +28,21 @@ def fixture():
     return candidates, observation, plan
 
 
+def test_probe_updates_only_matching_fallback_fingerprint():
+    candidates, observation, plan = fixture()
+    plan["fallback_guidance"] = {"candidates": [
+        {"candidate_id": observation["profile_id"], "runtime_fingerprint": {"status": "not_observed", "sha256": None}},
+        {"candidate_id": "other", "runtime_fingerprint": {"status": "not_observed", "sha256": None}},
+    ], "native_qualification_proven": False, "execution_authorized": False}
+    result = attach_stock_runtime_syntax(plan, candidates, observation)["fallback_guidance"]
+    observed, other = result["candidates"]
+    assert observed["runtime_fingerprint"]["sha256"] == observation["runtime_executable_sha256"]
+    assert observed["runtime_fingerprint"]["runtime_roster_sha256"] == observation["runtime_roster_sha256"]
+    assert observed["runtime_fingerprint"]["device_placement_verified"] is False
+    assert other["runtime_fingerprint"]["status"] == "not_observed"
+    assert result["native_qualification_proven"] is False and result["execution_authorized"] is False
+
+
 def test_cpu_attention_and_key_cache_keep_exact_syntax_only_commands():
     candidates, observation, plan = fixture()
     candidate = next(c for c in candidates if c["id"] == observation["profile_id"])

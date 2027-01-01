@@ -94,6 +94,20 @@ def attach_stock_runtime_syntax(
                 or any(candidate.get(key) != value for key, value in base.items() if key not in mutable)
                 or set(candidate) - set(base) - mutable):
             raise ValueError("recipe_runtime_syntax_candidate_mismatch")
+    guidance = plan.get("fallback_guidance")
+    if isinstance(guidance, dict):
+        for row in guidance.get("candidates", []):
+            if isinstance(row, dict) and row.get("candidate_id") == candidate["id"]:
+                fingerprint = row.get("runtime_fingerprint")
+                if isinstance(fingerprint, dict):
+                    fingerprint.update({
+                        "status": "runtime_syntax_observed",
+                        "sha256": observation["runtime_executable_sha256"],
+                        "digest_kind": "runtime_executable_sha256",
+                        "runtime_roster_sha256": observation["runtime_roster_sha256"],
+                        "manifest_sha256": pack.manifest_sha256,
+                        "device_placement_verified": False,
+                    })
     commands = {}
     allowed_options = [option["parameters"] for option in candidate.get("experiment_options", [])]
     for experiment in plan.get("experiments", []):
