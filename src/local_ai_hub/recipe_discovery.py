@@ -517,11 +517,18 @@ def build_recipe_discovery_plan(
         ranking_group = None
         comparison_state = "incomparable_groups" if groups else "no_verified_measurements"
     measured = groups.get(ranking_group, []) if ranking_group is not None else []
+    # Repeats of one experiment must not hide a quality failure behind its best run.
+    minimum_quality: dict[tuple[str, str, str], float] = {}
+    for item in valid_measurements:
+        key = (item["comparison_key"], item["candidate_id"], item["experiment_id"])
+        minimum_quality[key] = min(minimum_quality.get(key, 1.0), item["quality_score"])
     metric_by_candidate: dict[str, Mapping[str, Any]] = {}
     for item in measured:
+        key = (item["comparison_key"], item["candidate_id"], item["experiment_id"])
+        ranked_item = {**item, "quality_score": minimum_quality[key]}
         current = metric_by_candidate.get(item["candidate_id"])
-        if current is None or (item["quality_score"], -item["duration_ms"]) > (current["quality_score"], -current["duration_ms"]):
-            metric_by_candidate[item["candidate_id"]] = item
+        if current is None or (ranked_item["quality_score"], -ranked_item["duration_ms"]) > (current["quality_score"], -current["duration_ms"]):
+            metric_by_candidate[item["candidate_id"]] = ranked_item
 
     # A measured quality failure cannot be rescued by speed or preferences.
     quality_floor = benchmark_suite.get("quality_floor") if isinstance(benchmark_suite, Mapping) else None
@@ -567,7 +574,8 @@ def build_recipe_discovery_plan(
     eligible = []
     for item in measured:
         if (not floor_valid or item.get("stable_repeated_runs") is not True
-                or item["candidate_id"] not in allowed_ids or item["quality_score"] < floor):
+                or item["candidate_id"] not in allowed_ids or item["quality_score"] < floor
+                or minimum_quality[(item["comparison_key"], item["candidate_id"], item["experiment_id"])] < floor):
             continue
         if any(key in benchmark_suite and (
             type(benchmark_suite[key]) not in (int, float) or not math.isfinite(benchmark_suite[key])

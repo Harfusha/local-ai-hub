@@ -60,6 +60,17 @@ def test_qualified_vulkan_is_never_selected_or_scheduled():
     assert [row["candidate_id"] for row in result["compatible_candidates"]] == ["cpu"]
 
 
+def test_one_good_repeat_cannot_hide_a_quality_failure():
+    good = {**measurement("preferred", 0.99, 10), "stable_repeated_runs": True}
+    bad = {**measurement("preferred", 0.7, 100), "measurement_id": "preferred-repeat",
+           "receipt_sha256": "b" * 64, "stable_repeated_runs": True}
+    other = {**measurement("other", 0.95, 100), "stable_repeated_runs": True}
+    result = plan([good, bad, other], benchmark_suite={"quality_floor": 0.9})
+    assert result["baseline"]["candidate_id"] == "other"
+    assert result["benchmark"]["recommendation"]["measurement"]["candidate_id"] == "other"
+    assert {"candidate_id": "preferred", "reasons": ["measured_quality_below_floor"]} in result["rejected_candidates"]
+
+
 def test_measured_priority_precedes_preferred_capabilities():
     result = plan([measurement("preferred", 0.8, 200), measurement("other", 0.95, 100)])
     assert result["baseline"]["candidate_id"] == "other"
