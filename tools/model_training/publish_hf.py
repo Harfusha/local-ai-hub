@@ -380,6 +380,10 @@ def publish_run_to_hf(
         artifact_dir = run_path
     else:
         raise ValueError(f"No model artifacts (adapter/ or checkpoint/ or .safetensors) found in {run_path}")
+    if artifact_dir.is_symlink() or (
+        hasattr(artifact_dir, "is_junction") and artifact_dir.is_junction()
+    ):
+        raise ValueError("model artifact directory must not be a symlink or junction")
 
     receipt_path = artifact_dir / "training_run.json"
     if not receipt_path.is_file() and (run_path / "training_run.json").is_file():

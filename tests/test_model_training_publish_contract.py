@@ -50,6 +50,21 @@ def test_publisher_defaults_to_private_and_requires_operator_approval_before_upl
         publish_run_to_hf(run_dir, "org/candidate")
 
 
+@pytest.mark.parametrize("linked_probe", ["symlink", "junction"])
+def test_publisher_rejects_linked_artifact_directory_before_approval(tmp_path, monkeypatch, linked_probe):
+    run_dir = tmp_path / "run"
+    artifact_dir = run_dir / "adapter"
+    artifact_dir.mkdir(parents=True)
+
+    monkeypatch.setattr(Path, "is_symlink", lambda path: linked_probe == "symlink" and path == artifact_dir)
+    monkeypatch.setattr(
+        Path, "is_junction", lambda path: linked_probe == "junction" and path == artifact_dir, raising=False,
+    )
+
+    with pytest.raises(ValueError, match="model artifact directory must not be a symlink or junction"):
+        publish_run_to_hf(run_dir, "org/candidate")
+
+
 def test_qualified_private_publish_stages_only_redacted_allowlisted_files(tmp_path, monkeypatch):
     run_dir = tmp_path / "private-run"
     artifact_dir = run_dir / "adapter"
