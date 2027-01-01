@@ -48,6 +48,63 @@ def test_owned_run_rejects_mismatched_model_provenance(monkeypatch, provenance, 
             adapter.inspect_owned_run(candidate, spec, identity, result)
 
 
+def test_owned_run_reports_observed_identity_but_keeps_missing_receipts_untrusted(monkeypatch):
+    candidate, spec = _candidate(), _spec()
+    identity = canonical_experiment_identity(candidate, spec)
+    adapter = RecipeTaskExecutionAdapter()
+    result = {
+        "recipe_experiment_id": identity,
+        "candidate_provenance": {"model_sha256": "a" * 64, "declared_revision": "rev-1"},
+        "inventory": {"model_digest": "a" * 64, "runtime_version": "b13584"},
+        "cleanup_observation": "model_not_resident",
+    }
+    adapter._last_run = (identity, result, adapter._run_digest(result))
+    monkeypatch.setattr("local_ai_hub.task_qualification.evaluate_task_qualification",
+                        lambda run, reviewed: {"qualified": False})
+
+    report = adapter.inspect_owned_run(candidate, spec, identity, result)
+
+    assert report["observed_evidence"] == {
+        "model": {
+            "expected_sha256": "a" * 64,
+            "observed_sha256": "a" * 64,
+            "digest_status": "matched",
+            "revision_status": "matched_observation",
+        },
+        "runtime": {
+            "expected_version": "b13584",
+            "observed_version": "b13584",
+            "version_status": "matched",
+            "expected_closure_sha256": "b" * 64,
+            "observed_closure_sha256": None,
+            "closure_status": "receipt_missing",
+        },
+        "cleanup": {"observation": "model_not_resident", "receipt_status": "receipt_missing"},
+    }
+    assert report["trusted_measurements"] == []
+    assert report["blockers"] == [
+        "exact_model_revision_receipt_missing", "runtime_closure_receipt_missing", "cleanup_receipt_missing",
+    ]
+
+
+def test_owned_run_marks_missing_observations_unknown_not_mismatch(monkeypatch):
+    candidate, spec = _candidate(), _spec()
+    identity = canonical_experiment_identity(candidate, spec)
+    adapter = RecipeTaskExecutionAdapter()
+    result = {"recipe_experiment_id": identity}
+    adapter._last_run = (identity, result, adapter._run_digest(result))
+    monkeypatch.setattr("local_ai_hub.task_qualification.evaluate_task_qualification",
+                        lambda run, reviewed: {"qualified": False})
+
+    report = adapter.inspect_owned_run(candidate, spec, identity, result)
+
+    assert report["observed_evidence"]["model"]["digest_status"] == "unknown"
+    assert report["observed_evidence"]["runtime"]["version_status"] == "unknown"
+    assert report["observed_evidence"]["runtime"]["closure_status"] == "receipt_missing"
+    assert report["observed_evidence"]["cleanup"]["observation"] == "unknown"
+    assert report["trusted_measurements"] == []
+
+
 def test_adapter_reports_exact_missing_owned_evidence_services():
     adapter = RecipeTaskExecutionAdapter()
 

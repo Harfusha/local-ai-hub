@@ -132,12 +132,43 @@ class RecipeTaskExecutionAdapter:
                     or provenance.get("declared_revision") != model.get("revision")):
                 raise ValueError("recipe_task_model_provenance_mismatch")
         evaluation = evaluate_task_qualification(result, reviewed=False)
+        inventory = result.get("inventory") if isinstance(result.get("inventory"), Mapping) else {}
+        model = candidate.get("model_identity") if isinstance(candidate.get("model_identity"), Mapping) else {}
+        runtime = candidate.get("runtime_identity") if isinstance(candidate.get("runtime_identity"), Mapping) else {}
+        observed_digest = inventory.get("model_digest")
+        expected_digest = model.get("sha256")
+        digest_status = ("matched" if expected_digest == observed_digest else "mismatch"
+                         if isinstance(expected_digest, str) and isinstance(observed_digest, str) else "unknown")
+        expected_version = runtime.get("version")
+        observed_version = inventory.get("runtime_version")
+        version_status = ("matched" if expected_version == observed_version else "mismatch"
+                          if isinstance(expected_version, str) and isinstance(observed_version, str) else "unknown")
+        cleanup_observation = result.get("cleanup_observation")
         return {
             "experiment_id": experiment_id,
             "run_id": result.get("run_id"),
             "run_sha256": self._run_digest(result),
             "origin": "owned_in_process",
-            "cleanup_observation": result.get("cleanup_observation", "unknown"),
+            "observed_evidence": {
+                "model": {
+                    "expected_sha256": expected_digest,
+                    "observed_sha256": observed_digest,
+                    "digest_status": digest_status,
+                    "revision_status": "matched_observation" if provenance is not None else "unknown",
+                },
+                "runtime": {
+                    "expected_version": expected_version,
+                    "observed_version": observed_version,
+                    "version_status": version_status,
+                    "expected_closure_sha256": runtime.get("closure_sha256"),
+                    "observed_closure_sha256": None,
+                    "closure_status": "receipt_missing",
+                },
+                "cleanup": {
+                    "observation": cleanup_observation if isinstance(cleanup_observation, str) else "unknown",
+                    "receipt_status": "receipt_missing",
+                },
+            },
             "evaluation": evaluation,
             "trusted_measurements": [],
             "blockers": ["exact_model_revision_receipt_missing", "runtime_closure_receipt_missing",
