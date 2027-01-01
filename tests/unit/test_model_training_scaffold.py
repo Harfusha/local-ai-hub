@@ -213,6 +213,41 @@ def test_split_dataset_keeps_projects_and_duplicate_sources_together(tmp_path: P
     assert all(len(row["messages"]) == 2 and "expected" in row for row in eval_rows)
 
 
+def test_split_dataset_keeps_full_multiturn_context_and_final_answer(tmp_path: Path) -> None:
+    from tools.model_training.dataset import split_dataset
+
+    source = tmp_path / "all.jsonl"
+    train = tmp_path / "train.jsonl"
+    evaluation = tmp_path / "eval.jsonl"
+    rows = []
+    expected_by_id = {}
+    for item_id, group_id in (("a-1", "repo-a"), ("b-1", "repo-b")):
+        messages = [
+            {"role": "system", "content": "Return JSON."},
+            {"role": "user", "content": f"Initial question for {item_id}."},
+            {"role": "assistant", "content": '{"stage":"intermediate"}'},
+            {"role": "user", "content": f"Follow-up question for {item_id}."},
+            {"role": "assistant", "content": json.dumps({"answer": f"final-{item_id}"})},
+        ]
+        rows.append({
+            "id": item_id,
+            "group_id": group_id,
+            "messages": messages,
+            "provenance": {"dataset": "synthetic-multiturn-fixture-v1"},
+        })
+        expected_by_id[item_id] = (messages[:-1], {"answer": f"final-{item_id}"})
+    _write_jsonl(source, rows)
+
+    split_dataset(source, train, evaluation, evaluation_fraction=0.5, seed=17)
+    eval_rows = [json.loads(line) for line in evaluation.read_text(encoding="utf-8").splitlines()]
+
+    assert len(eval_rows) == 1
+    eval_row = eval_rows[0]
+    expected_messages, expected_answer = expected_by_id[eval_row["id"]]
+    assert eval_row["messages"] == expected_messages
+    assert eval_row["expected"] == expected_answer
+
+
 def test_split_dataset_refuses_to_overwrite_its_input(tmp_path: Path) -> None:
     from tools.model_training.dataset import split_dataset
 

@@ -95,8 +95,8 @@ def split_dataset(
             train_rows.append(row)
             continue
         eval_row = dict(row)
-        eval_row["messages"] = row["messages"][:2]
-        answer = row["messages"][2]["content"]
+        eval_row["messages"] = row["messages"][:-1]
+        answer = row["messages"][-1]["content"]
         try:
             eval_row["expected"] = json.loads(answer)
         except (TypeError, json.JSONDecodeError):
