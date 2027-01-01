@@ -1,0 +1,208 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import unittest
+from dataclasses import replace
+from unittest.mock import patch
+
+from local_ai_hub.model_release_bundle import (
+    BundleMember,
+    BundlePreset,
+    ModelReleaseBundle,
+    managed_route_settings_digest,
+)
+from local_ai_hub.model_release_bundle_stock_adapter import (
+    BundleStockBindingError,
+    bind_bundle_preset_to_stock_plan,
+    stage_bound_preprocessing_bundle,
+)
+from local_ai_hub.selected_pack_installer import PackMember, PortableStockPack
+
+
+class BundleStockAdapterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.hardware = "c" * 64
+        self.model = BundleMember(
+            "preprocess.gguf", "a" * 64, 123, "model", "example/model", "b" * 40,
+        )
+        self.route = {
+            "model_filename": self.model.filename,
+            "model_sha256": self.model.sha256,
+            "context_length": 2048,
+        }
+        self.preset = BundlePreset(
+            preset_id="preprocess-preset", role="preprocessing", model="stock-preprocess",
+            model_filename=self.model.filename, draft_filename=None,
+            hardware_fingerprint=self.hardware, runtime_version="llama.cpp:sha256:" + "d" * 64,
+            device="cpu", route_settings_sha256=managed_route_settings_digest(self.route),
+            identity=(), task_kind="embedding", purpose="preprocessing", language="und",
+            domain="general", modality="text", receipt_id="receipt-1",
+            dataset_sha256="e" * 64, max_input_tokens=1024, max_output_tokens=1,
+            max_context_tokens=2048,
+        )
+        self.bundle = ModelReleaseBundle(
+            manifest_sha256="f" * 64, release="release-1", provenance=(),
+            members=(self.model,), presets=(self.preset,),
+        )
+        manifest = {
+            "profile_id": "stock-preprocess", "role": "preprocessing",
+            "model": "stock-preprocess", "runtime_revision": self.preset.runtime_version,
+            "members": [{
+                "kind": "model", "name": self.model.filename,
+                "size_bytes": self.model.size_bytes, "sha256": self.model.sha256,
+            }],
+            "route_settings": {},
+        }
+        raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+        self.pack = PortableStockPack(
+            manifest_sha256=hashlib.sha256(raw).hexdigest(), profile_id="stock-preprocess",
+            capability_id="cpu-x64", members=(PackMember(
+                "model", self.model.filename, self.model.size_bytes, self.model.sha256,
+            ),), route={}, manifest_bytes=raw,
+        )
+        payload = {
+            "schema": "hub-qualified-stock-install-plan/1", "role": "preprocessing",
+            "profile_id": self.pack.profile_id, "manifest_sha256": self.pack.manifest_sha256,
+            "qualified_version": "qualified-1", "actual_capability": {"backend": "cpu"},
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        self.plan = {
+            **payload, "plan_sha256": digest,
+            "install_authorized": False, "activation_authorized": False,
+        }
+
+    def bind(self):
+        return bind_bundle_preset_to_stock_plan(
+            self.bundle, preset_id=self.preset.preset_id,
+            hardware_fingerprint=self.hardware, current_route=self.route,
+            stock_plan=self.plan, stock_pack=self.pack,
+        )
+
+    def test_exact_preprocessing_bundle_returns_inert_stock_handoff(self) -> None:
+        result = self.bind()
+        self.assertEqual(result.stock_manifest_sha256, self.pack.manifest_sha256)
+        self.assertEqual(result.stock_plan_sha256, self.plan["plan_sha256"])
+        self.assertEqual(result.members, (self.model,))
+        self.assertFalse(result.activation_allowed)
+        self.assertFalse(result.staging_authorized)
+
+    def test_route_change_rejects_binding(self) -> None:
+        changed = {**self.route, "context_length": 4096}
+        with self.assertRaisesRegex(BundleStockBindingError, "bundle_stock_route_mismatch"):
+            bind_bundle_preset_to_stock_plan(
+                self.bundle, preset_id=self.preset.preset_id,
+                hardware_fingerprint=self.hardware, current_route=changed,
+                stock_plan=self.plan, stock_pack=self.pack,
+            )
+
+    def test_model_digest_mismatch_rejects_binding(self) -> None:
+        altered = PackMember("model", self.model.filename, 123, "9" * 64)
+        manifest = json.loads(self.pack.manifest_bytes)
+        manifest["members"] = [{
+            "kind": "model", "name": altered.name,
+            "size_bytes": altered.size_bytes, "sha256": altered.sha256,
+        }]
+        raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+        bad_pack = PortableStockPack(
+            hashlib.sha256(raw).hexdigest(), self.pack.profile_id, self.pack.capability_id,
+            (altered,), self.pack.route, raw,
+        )
+        changed_payload = {
+            key: value for key, value in self.plan.items()
+            if key not in {"plan_sha256", "install_authorized", "activation_authorized"}
+        }
+        changed_payload["manifest_sha256"] = bad_pack.manifest_sha256
+        changed_plan_digest = hashlib.sha256(
+            json.dumps(changed_payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        changed_plan = {
+            **changed_payload, "plan_sha256": changed_plan_digest,
+            "install_authorized": False, "activation_authorized": False,
+        }
+        with self.assertRaisesRegex(BundleStockBindingError, "bundle_stock_member_mismatch"):
+            bind_bundle_preset_to_stock_plan(
+                self.bundle, preset_id=self.preset.preset_id,
+                hardware_fingerprint=self.hardware, current_route=self.route,
+                stock_plan=changed_plan, stock_pack=bad_pack,
+            )
+
+    def test_pack_object_must_match_its_pinned_manifest(self) -> None:
+        altered = PackMember("model", self.model.filename, 123, "9" * 64)
+        bad_pack = PortableStockPack(
+            self.pack.manifest_sha256, self.pack.profile_id, self.pack.capability_id,
+            (altered,), self.pack.route, self.pack.manifest_bytes,
+        )
+        with self.assertRaisesRegex(BundleStockBindingError, "stock_manifest_pack_mismatch"):
+            bind_bundle_preset_to_stock_plan(
+                self.bundle, preset_id=self.preset.preset_id,
+                hardware_fingerprint=self.hardware, current_route=self.route,
+                stock_plan=self.plan, stock_pack=bad_pack,
+            )
+
+    def test_plan_mutation_rejects_binding(self) -> None:
+        changed = {**self.plan, "qualified_version": "qualified-2"}
+        with self.assertRaisesRegex(BundleStockBindingError, "stock_plan_invalid"):
+            bind_bundle_preset_to_stock_plan(
+                self.bundle, preset_id=self.preset.preset_id,
+                hardware_fingerprint=self.hardware, current_route=self.route,
+                stock_plan=changed, stock_pack=self.pack,
+            )
+
+    def test_other_bundle_roles_are_not_guessed(self) -> None:
+        other = replace(self.preset, role="primary")
+        bundle = ModelReleaseBundle(
+            self.bundle.manifest_sha256, self.bundle.release, self.bundle.provenance,
+            self.bundle.members, (other,),
+        )
+        with self.assertRaisesRegex(BundleStockBindingError, "bundle_stock_role_mismatch"):
+            bind_bundle_preset_to_stock_plan(
+                bundle, preset_id=other.preset_id, hardware_fingerprint=self.hardware,
+                current_route=self.route, stock_plan=self.plan, stock_pack=self.pack,
+            )
+
+    def test_hardware_fingerprint_must_match_exactly(self) -> None:
+        with self.assertRaisesRegex(BundleStockBindingError, "bundle_hardware_mismatch"):
+            bind_bundle_preset_to_stock_plan(
+                self.bundle, preset_id=self.preset.preset_id,
+                hardware_fingerprint="1" * 64, current_route=self.route,
+                stock_plan=self.plan, stock_pack=self.pack,
+            )
+
+    def test_stage_wrapper_uses_existing_stock_owner_and_keeps_activation_false(self) -> None:
+        fake_receipt = {"stage_id": "stage-1", "activation_allowed": False}
+        with (
+            patch(
+                "local_ai_hub.recipe_stock_installation.plan_local_qualified_stock_installation",
+                return_value={"plan": self.plan},
+            ) as planner,
+            patch(
+                "local_ai_hub.selected_pack_installer.compose_portable_stock_pack",
+                return_value=self.pack,
+            ),
+            patch(
+                "local_ai_hub.recipe_stock_staging.stage_local_qualified_stock_recipe",
+                return_value=fake_receipt,
+            ) as stock_stage,
+        ):
+            result = stage_bound_preprocessing_bundle(
+                self.bundle, preset_id=self.preset.preset_id,
+                hardware_fingerprint=self.hardware, current_route=self.route,
+                state="state", artifact_store_root="cas", model_root="models",
+                runtime_root="runtime", staging_authorized=True,
+                downloads_authorized=False,
+            )
+
+        planner.assert_called_once()
+        self.assertEqual(stock_stage.call_args.args[1], "preprocessing")
+        self.assertEqual(
+            stock_stage.call_args.kwargs["expected_plan_sha256"], self.plan["plan_sha256"],
+        )
+        self.assertFalse(result["activation_allowed"])
+        self.assertEqual(result["stage_receipt"], fake_receipt)
+
+
+if __name__ == "__main__":
+    unittest.main()
