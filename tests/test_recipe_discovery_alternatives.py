@@ -245,6 +245,60 @@ def test_real_catalog_can_propose_cpu_qualification():
     assert [row["candidate_id"] for row in result["alternatives"]] == ["nomic-notebook-cpu-batch8-t4"]
 
 
+def test_gpu_header_scenario_is_unverified_and_rejects_partial_or_extra_artifacts(tmp_path, monkeypatch):
+    import time
+    from local_ai_hub import backend_execution_identity
+    from local_ai_hub.recipe_discovery_alternatives import _estimate_local_gpu
+
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"fixture")
+    candidate = {
+        "backend_id": "llama_cpp:rev:cuda",
+        "recipe": {"model_filename": model.name, "model_sha256": "a" * 64,
+                   "context_length": 512, "parallel": 1, "gpu_layers": 99},
+        "artifact_provenance": [{"kind": "model", "filename": model.name,
+                                 "sha256": "a" * 64, "size_bytes": 7}],
+    }
+    calls = []
+
+    def inspect(path, context, *, slots, deadline):
+        calls.append((path, context, slots))
+        return {"required_memory_bytes": 2000, "kv_cache_bytes": 500}
+
+    monkeypatch.setattr(backend_execution_identity, "inspect_gguf_cpu_memory", inspect)
+    deadline = time.monotonic() + 2
+    result = _estimate_local_gpu(candidate, str(model), tmp_path, deadline)
+    assert result["estimated_vram_bytes"] == 2000
+    assert result["identity_verified"] is False
+    assert result["placement_verified"] is False
+    assert "host_staging_memory_unknown" in result["assumptions"]
+    assert calls == [(model, 512, 1)]
+    for changed in (
+        {**candidate, "recipe": {**candidate["recipe"], "gpu_layers": 12}},
+        {**candidate, "recipe": {**candidate["recipe"], "mmproj_filename": "projector.gguf"}},
+        {**candidate, "artifact_provenance": candidate["artifact_provenance"] * 2},
+        {**candidate, "backend_id": "llama_cpp:rev:openvino"},
+    ):
+        assert _estimate_local_gpu(changed, str(model), tmp_path, deadline)["status"] == "unavailable"
+    assert len(calls) == 1
+
+
+def test_gpu_scenario_is_exposed_as_advisory_in_alternatives(monkeypatch):
+    from local_ai_hub import recipe_discovery_alternatives as module
+
+    candidate = {"id": "gpu", "model_id": "model", "backend_id": "llama_cpp:rev:cuda",
+                 "artifact_provenance": [{"size_bytes": 100}], "recipe": {"gpu_layers": 99}}
+    monkeypatch.setattr(module, "_estimate_local_gpu", lambda *args: {
+        "status": "gguf_full_offload_scenario", "estimated_vram_bytes": 200,
+        "identity_verified": False, "placement_verified": False,
+    })
+    result = plan_discovery_alternatives({"baseline": None}, [candidate], local_model_paths={"gpu": "local.gguf"})
+    estimate = result["alternatives"][0]["resource_estimate"]
+    assert estimate["vram_bytes"] == 200 and estimate["ram_bytes"] is None
+    assert estimate["status"] == "gguf_full_offload_scenario_advisory"
+    assert estimate["local_gpu_metadata"]["placement_verified"] is False
+
+
 def test_local_cpu_metadata_estimate_updates_ram_and_ranking(monkeypatch):
     from local_ai_hub import recipe_discovery_alternatives as alternatives_module
 

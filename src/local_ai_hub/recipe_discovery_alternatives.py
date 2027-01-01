@@ -17,14 +17,14 @@ _LLAMA_DOCS = (
 )
 
 
-def _estimate_local_cpu(candidate: Mapping[str, Any], raw_path: str, model_root: Path, deadline: float) -> dict:
+def _estimate_local_gguf(candidate: Mapping[str, Any], raw_path: str, model_root: Path, deadline: float) -> dict:
     """Inspect an explicitly named local GGUF header without loading or hashing weights.
 
     Size and filename do not authenticate the model. Estimates remain advisory
     until the installation owner verifies the pinned digest and actual placement.
     """
     unavailable = {"status": "unavailable", "identity_verified": False}
-    if not str(candidate.get("backend_id", "")).endswith(":cpu") or time.monotonic() >= deadline:
+    if time.monotonic() >= deadline:
         return unavailable
     recipe = candidate.get("recipe", {})
     if not isinstance(recipe, Mapping):
@@ -57,6 +57,42 @@ def _estimate_local_cpu(candidate: Mapping[str, Any], raw_path: str, model_root:
         return {"status": "gguf_header_estimate", "identity_verified": False, "estimate": estimate}
     except (OSError, ValueError, RuntimeError):
         return unavailable
+
+
+def _estimate_local_cpu(candidate: Mapping[str, Any], raw_path: str, model_root: Path, deadline: float) -> dict:
+    if not str(candidate.get("backend_id", "")).endswith(":cpu"):
+        return {"status": "unavailable", "identity_verified": False}
+    return _estimate_local_gguf(candidate, raw_path, model_root, deadline)
+
+
+def _estimate_local_gpu(candidate: Mapping[str, Any], raw_path: str, model_root: Path, deadline: float) -> dict:
+    """Estimate a single-GPU full-offload scenario, never actual device placement."""
+    unavailable = {"status": "unavailable", "identity_verified": False}
+    backend = str(candidate.get("backend_id", "")).split(":")
+    recipe = candidate.get("recipe")
+    artifacts = candidate.get("artifact_provenance")
+    if (len(backend) != 3 or backend[0] != "llama_cpp" or backend[2] != "cuda"
+            or not isinstance(recipe, Mapping) or type(recipe.get("gpu_layers")) is not int
+            or recipe["gpu_layers"] < 99 or recipe.get("spec_type", "none") != "none"
+            or recipe.get("mmproj_filename") or recipe.get("spec_draft_model_filename")
+            or not isinstance(artifacts, (list, tuple)) or len(artifacts) != 1):
+        return unavailable
+    metadata = _estimate_local_gguf(candidate, raw_path, model_root, deadline)
+    estimate = metadata.get("estimate")
+    if metadata.get("status") != "gguf_header_estimate" or not isinstance(estimate, Mapping):
+        return unavailable
+    required = estimate.get("required_memory_bytes")
+    if type(required) is not int or required <= 0:
+        return unavailable
+    return {
+        "status": "gguf_full_offload_scenario",
+        "identity_verified": False,
+        "placement_verified": False,
+        "estimated_vram_bytes": required,
+        "header_estimate": dict(estimate),
+        "assumptions": ["single_gpu_full_weight_and_cache_offload", "f16_kv_cache",
+                        "weight_size_times_1_25_heuristic", "host_staging_memory_unknown"],
+    }
 
 
 def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict], *,
@@ -281,6 +317,12 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                 if type(peak_ram) is int and peak_ram > 0:
                     row["resource_estimate"]["ram_bytes"] = peak_ram
                     row["resource_estimate"]["status"] = "gguf_header_estimate_advisory"
+                elif str(by_id[row["candidate_id"]].get("backend_id", "")).endswith(":cuda"):
+                    gpu = _estimate_local_gpu(by_id[row["candidate_id"]], path, Path("C:/AI/models"), deadline)
+                    row["resource_estimate"]["local_gpu_metadata"] = gpu
+                    if gpu.get("status") == "gguf_full_offload_scenario":
+                        row["resource_estimate"]["vram_bytes"] = gpu["estimated_vram_bytes"]
+                        row["resource_estimate"]["status"] = "gguf_full_offload_scenario_advisory"
     alternatives.sort(key=lambda row: (
         not row["reuses_preferred_model"],
         row["resource_estimate"]["ram_bytes"] is None,
