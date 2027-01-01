@@ -6,6 +6,20 @@ from local_ai_hub.model_pipeline import ModelPipelineStore
 from tools.model_training.teacher_backfill import enqueue_teacher_backfill, plan_teacher_backfill
 
 
+def test_backlog_counts_match_eligible_unqueued_plans(tmp_path):
+    from tools.model_training.teacher_backfill import teacher_backlog_counts
+
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    first, second = _record(store, 0), _record(store, 1)
+    store.enqueue_teacher(first, "embedding", capture_authorized=True)
+    store.record({"task_types": ["embedding"], "input": {}, "group_id": "invalid",
+                  "contract_version": "v1", "provenance": {"source": "synthetic"}},
+                 capture_authorized=True)
+    counts = teacher_backlog_counts(store)
+    assert counts == {"decision": 0, "embedding": 1, "preprocessing": 0}
+    assert [row["record_id"] for row in plan_teacher_backfill(store, task="embedding")["entries"]] == [second]
+
+
 def _record(store, index):
     return store.record({
         "task_types": ["embedding"], "group_id": f"fixture-group-{index}", "contract_version": "fixture-v1",

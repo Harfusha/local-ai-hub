@@ -118,6 +118,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", type=Path, required=True)
     parser.add_argument("--targets", type=Path, help="Optional JSON mapping task types to required group counts")
+    parser.add_argument("--teacher-backlog", action="store_true", help="Count eligible unqueued captures by role")
     parser.add_argument("--check-manifests", action="store_true",
                         help="Run read-only split and leakage preflight for requested roles")
     parser.add_argument("--decision-role", action="append", default=[],
@@ -131,6 +132,10 @@ def main() -> None:
     if args.targets is not None and not isinstance(targets, dict):
         parser.error("--targets must contain a JSON object mapping task types to positive group counts")
     result = readiness(args.database, targets)
+    if args.teacher_backlog:
+        from .teacher_backfill import teacher_backlog_counts
+
+        result["teacher_backlog"] = teacher_backlog_counts(_ReadOnlyPipeline(args.database))
     if args.check_manifests:
         from local_ai_hub.pipeline_readiness import TRAINING_ROLES
 

@@ -7,15 +7,14 @@ import json
 from local_ai_hub.laya_decisions import DecisionCategory
 
 
-def plan_teacher_backfill(store, *, task: str, limit: int = 16, offset: int = 0) -> dict:
+def _eligible_query(task: str, *, count: bool = False):
     if task not in ("decision", "embedding", "preprocessing"):
         raise ValueError("unsupported teacher task")
-    if type(limit) is not int or not 1 <= limit <= 128 or type(offset) is not int or not 0 <= offset <= 1_000_000:
-        raise ValueError("invalid teacher backfill bounds")
     categories = tuple(item.value for item in DecisionCategory)
     placeholders = ",".join("?" for _ in categories)
+    columns = "COUNT(*)" if count else "e.record_id, e.stage, e.updated_at"
     query = f"""
-        SELECT e.record_id, e.stage, e.updated_at FROM examples e
+        SELECT {columns} FROM examples e
         WHERE e.stage IN ('raw', 'normalized')
           AND (EXISTS (SELECT 1 FROM json_each(e.task_types) WHERE value = ?)
                OR (? = 'decision' AND json_extract(e.sample_json, '$.role') IN ({placeholders})))
@@ -26,10 +25,27 @@ def plan_teacher_backfill(store, *, task: str, limit: int = 16, offset: int = 0)
                 WHEN 'preprocessing' THEN json_type(e.sample_json, '$.input.source') = 'text'
               END
           AND NOT EXISTS (SELECT 1 FROM teacher_queue q WHERE q.record_id = e.record_id AND q.task = ?)
-        ORDER BY e.created_at, e.record_id LIMIT ? OFFSET ?
     """
+    return query, (task, task, *categories, task, task)
+
+
+def teacher_backlog_counts(store) -> dict[str, int]:
+    """Count eligible unqueued captures without returning payloads or identifiers."""
+    result = {}
     with store._connect() as db:
-        rows = db.execute(query, (task, task, *categories, task, task, limit, offset)).fetchall()
+        for task in ("decision", "embedding", "preprocessing"):
+            query, parameters = _eligible_query(task, count=True)
+            result[task] = db.execute(query, parameters).fetchone()[0]
+    return result
+
+
+def plan_teacher_backfill(store, *, task: str, limit: int = 16, offset: int = 0) -> dict:
+    if type(limit) is not int or not 1 <= limit <= 128 or type(offset) is not int or not 0 <= offset <= 1_000_000:
+        raise ValueError("invalid teacher backfill bounds")
+    query, parameters = _eligible_query(task)
+    query += " ORDER BY e.created_at, e.record_id LIMIT ? OFFSET ?"
+    with store._connect() as db:
+        rows = db.execute(query, (*parameters, limit, offset)).fetchall()
     entries = [dict(row) for row in rows]
     plan = {"task": task, "limit": limit, "offset": offset, "entries": entries}
     # Bind confirmation to this store as well as the exact selected revisions.
