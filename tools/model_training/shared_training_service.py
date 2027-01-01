@@ -180,12 +180,22 @@ class SharedTrainingService:
             raise ValueError("resource admission callback required")
         self.admit, self.model_store = admit, model_store
         self.orchestrator = TrainingOrchestrator(ModelPipelineStore(state_path))
+        self.decision_outputs = {}
         for spec in decision_specs:
+            from .orchestrator_adapters import _decision_manifest_identity
+
             register_classical_decision_trainer(self.orchestrator, **spec)
+            role = spec["role"]
+            self.decision_outputs[f"decision_classical:{role}"] = (
+                Path(spec["artifact_path"]).resolve(), Path(spec["report_path"]).resolve(),
+                _decision_manifest_identity(spec["manifest"], role=role), role)
         if decision_selection_specs:
-            from .selected_decision_adapter import register_selected_decision
+            from .selected_decision_adapter import _contract, register_selected_decision
             for spec in decision_selection_specs:
                 register_selected_decision(self.orchestrator, **spec)
+                digest, recipe, _, destination, _ = _contract(**spec)
+                self.decision_outputs[recipe["trainer"]] = (
+                    destination / "decision.json", destination / "training.json", digest, spec["role"])
         register_nomic_contrastive_trainer(self.orchestrator, device=nomic_device, model_store_root=model_store,
             gpu_admission_check=lambda: self.admit({"phase": "gpu", "trainer": "embedding_nomic_contrastive"}) is True)
         register_gemma_qat_trainer(self.orchestrator,
@@ -214,6 +224,23 @@ class SharedTrainingService:
 
         self.orchestrator.register(QWEN_TRAINER, qwen)
 
+    def verify_completed_decision(self, job: dict) -> None:
+        trainer = job["recipe"]["trainer"]
+        if trainer not in self.decision_outputs:
+            raise ValueError("completed Decision output binding unavailable")
+        artifact, report, digest, role = self.decision_outputs[trainer]
+        checkpoint = job["checkpoint"]
+        if (job["manifest_sha256"] != digest or job["recipe"].get("role") != role
+                or artifact.resolve() != artifact or report.resolve() != report
+                or sha256_file(artifact) != checkpoint.get("artifact_sha256")):
+            raise ValueError("completed Decision artifact identity changed")
+        receipt = read_pinned_json(report, checkpoint.get("report_sha256", ""))
+        if (receipt.get("dataset_manifest_sha256") != digest
+                or receipt.get("artifact_sha256") != checkpoint["artifact_sha256"]
+                or receipt.get("role") != role or receipt.get("qualification") != "training_only_not_qualified"
+                or receipt.get("activation") != "not_performed"):
+            raise ValueError("completed Decision report identity changed")
+
     def run(self, job_id: str) -> dict:
         result = self.orchestrator.run(
             job_id, admit=lambda recipe: self.admit({"phase": "dispatch", "recipe": dict(recipe)}) is True)
@@ -221,6 +248,8 @@ class SharedTrainingService:
             job = self.orchestrator.store.get_job(job_id)
             from .orchestrator_adapters import NOMIC_TRAINING_TASK
 
+            if job is not None and job["recipe"].get("kind") in ("decision_classical", "decision_selected"):
+                self.verify_completed_decision(job)
             if job is not None and job["recipe"].get("trainer") == NOMIC_TRAINING_TASK:
                 verify_completed_nomic_job(job, self.model_store)
             if job is not None and job["recipe"].get("trainer") == GEMMA_TRAINER:

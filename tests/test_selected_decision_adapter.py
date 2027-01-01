@@ -29,12 +29,34 @@ def test_selected_job_survives_restart_and_reuses_verified_output(tmp_path, monk
 
     monkeypatch.setattr(adapter, "train_selected", no_retraining)
     restarted = SharedTrainingService(state, admit=lambda _: True, decision_selection_specs=(spec,))
+    assert restarted.run("first")["reused"] is True
     adapter.enqueue_selected_decision(restarted.orchestrator, "retry", **spec)
     assert restarted.run("retry")["artifact_sha256"] == result["artifact_sha256"]
     artifact.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="artifact identity changed"):
+        restarted.run("first")
     adapter.enqueue_selected_decision(restarted.orchestrator, "tampered", **spec)
     with pytest.raises(ValueError, match="identity mismatch"):
         restarted.run("tampered")
+
+
+def test_classical_completed_job_rechecks_outputs(tmp_path):
+    from tools.model_training.orchestrator_adapters import enqueue_classical_decision
+
+    manifest = _synthetic_manifest(tmp_path)
+    root = tmp_path / "models"
+    root.mkdir()
+    spec = {"manifest": manifest, "role": "context_budget", "output_root": root,
+            "artifact_path": root / "decision.json", "report_path": root / "training.json"}
+    state = tmp_path / "jobs.sqlite"
+    service = SharedTrainingService(state, admit=lambda _: True, decision_specs=(spec,))
+    enqueue_classical_decision(service.orchestrator, "classic", manifest, role="context_budget")
+    assert service.run("classic")["state"] == "complete"
+    restarted = SharedTrainingService(state, admit=lambda _: False, decision_specs=(spec,))
+    assert restarted.run("classic")["reused"] is True
+    spec["report_path"].write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="identity mismatch"):
+        restarted.run("classic")
 
 
 def test_selection_policy_is_bound_to_job(tmp_path):
