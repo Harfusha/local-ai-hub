@@ -136,7 +136,7 @@ def project_change_plan(
             coverage = dict(coverage)
             dependency_plan["coverage"] = coverage
             candidate_only = coverage.get("candidate_only_edge_classes", [])
-            candidate_only = candidate_only if isinstance(candidate_only, list) else []
+            candidate_only = list(candidate_only) if isinstance(candidate_only, list) else []
             if "semantic_similarity" not in candidate_only:
                 candidate_only.append("semantic_similarity")
             coverage["candidate_only_edge_classes"] = sorted(candidate_only)

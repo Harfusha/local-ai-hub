@@ -90,6 +90,38 @@ def test_local_model_proposes_complete_nonoverlapping_partition():
     assert source["dependency_plan"]["coverage"]["unmodeled_edge_classes"] == ["semantic_similarity"]
 
 
+def test_semantic_projection_does_not_mutate_source_coverage():
+    import copy
+    import json
+
+    def delegate(_args):
+        return {"success": True, "text": json.dumps({
+            "messages": [{"id": 0, "message": "chore: update payment"}, {"id": 1, "message": "test: update tests"}],
+            "groups": [{"ids": [0, 1], "summary": "Related updates", "message": "chore: update payment and tests"}],
+        })}
+
+    for existing in ([], ["workspace_package_dependency"], ["semantic_similarity"]):
+        source = _result()
+        source["clusters"][0]["group_key"] = "group-a"
+        source["clusters"][1]["group_key"] = "group-b"
+        source["dependency_plan"] = {"coverage": {
+            "complete": False,
+            "candidate_only_edge_classes": list(existing),
+            "unmodeled_edge_classes": ["semantic_similarity", "database_migrations"],
+        }}
+        before = copy.deepcopy(source)
+        projected = project_change_plan(source, mode="semantic", limit=2, delegate=delegate)
+        assert projected["semantic_group_scope"] == "current_page_only"
+        assert projected["semantic_group_proposals_authoritative"] is False
+        assert projected["dependency_plan"]["coverage"]["candidate_only_edge_classes"] == sorted(set(existing + ["semantic_similarity"]))
+        assert projected["dependency_plan"]["coverage"]["unmodeled_edge_classes"] == ["database_migrations"]
+        assert source == before
+        # A later deterministic summary must not inherit page-local advice.
+        summary = project_change_plan(source, mode="summary", limit=1)
+        assert summary["dependency_plan"]["coverage"] == before["dependency_plan"]["coverage"]
+        assert summary["commit_ready"] is False
+
+
 def test_semantic_group_candidates_are_bounded():
     import json
 
