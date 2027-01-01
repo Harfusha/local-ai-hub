@@ -348,10 +348,13 @@ def _metrics(rows: list[dict[str, Any]], bias: Mapping[str, float], weights: Map
         fp = sum(confusion[actual][option] for actual in confusion if actual != option)
         fn = sum(confusion[option][predicted] for predicted in confusion[option] if predicted != option)
         f1s.append(2 * tp / max(1, 2 * tp + fp + fn))
+    abstention_examples = sum(row["label"] is None for row in rows)
     return {
         "count": len(rows), "coverage": accepted / len(rows),
-        "abstention_examples": sum(row["label"] is None for row in rows),
+        "abstention_examples": abstention_examples,
         "false_acceptance": false_acceptance,
+        "false_acceptance_rate": false_acceptance / abstention_examples if abstention_examples else None,
+        "selective_error_rate": (accepted - correct) / accepted if accepted else None,
         "accuracy_all": correct / len(rows),
         "selective_accuracy": correct / accepted if accepted else 0.0,
         "macro_f1": sum(f1s) / len(f1s), "confusion": confusion,
