@@ -60,14 +60,14 @@ def preview_preprocessing_activation(config_path: Path, state: Path, *, expected
 
 
 def apply_preprocessing_activation(config_path: Path, state: Path, *, expected_projection_sha256: str,
-                                   settings_write_authorized: bool, **inputs: Any) -> dict:
+                                   settings_write_authorized: bool, authority_current=None, **inputs: Any) -> dict:
     """Write only the reviewed override. Normal runtime admission still applies."""
     from .config import (deep_merge, load_config, restore_runtime_override_bytes, runtime_override_path,
                          runtime_override_revision, runtime_override_snapshot, save_runtime_overrides)
     from .file_locks import exclusive_file_update
     from .process_utils import atomic_write_file
 
-    if settings_write_authorized is not True:
+    if settings_write_authorized is not True or (authority_current is not None and not callable(authority_current)):
         raise ValueError("qualified_preprocessing_write_authorization_required")
     target = runtime_override_path(config_path)
     if target.is_symlink() or (target.exists() and not target.is_file()):
@@ -87,6 +87,8 @@ def apply_preprocessing_activation(config_path: Path, state: Path, *, expected_p
             atomic_write_file(backup, prior)
         desired = deep_merge({"local_ai_hub": {"config_schema_version": 1}}, overrides)
         desired = deep_merge(desired, projection["desired_sections"])
+        if authority_current is not None and authority_current() is not True:
+            raise ValueError("qualified_preprocessing_authority_lost")
         save_runtime_overrides(config_path, desired, expected_revision=revision, replace=True)
         written = runtime_override_revision(config_path)
         try:

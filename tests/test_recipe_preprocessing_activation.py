@@ -95,6 +95,11 @@ def test_preview_apply_and_revision_bound_rollback(tmp_path, monkeypatch):
     args = dict(expected_plan_sha256="a" * 64, install_receipt_sha256="d" * 64, memory_limit_mib=4096)
     projection = activation.preview_preprocessing_activation(path, tmp_path, **args)
     assert target.read_bytes() == b"{}" and not projection["runtime_active"]
+    with pytest.raises(ValueError, match="authority_lost"):
+        activation.apply_preprocessing_activation(path, tmp_path, **args,
+            expected_projection_sha256=projection["projection_sha256"], settings_write_authorized=True,
+            authority_current=lambda: False)
+    assert target.read_bytes() == b"{}"
     with pytest.raises(ValueError, match="authorization_required"):
         activation.apply_preprocessing_activation(path, tmp_path, **args,
             expected_projection_sha256=projection["projection_sha256"], settings_write_authorized=False)

@@ -150,7 +150,7 @@ def prepare_qualified_stock_recipe(
         started = True
         receipt = apply_preprocessing_activation(
             config_path, state, **inputs, expected_projection_sha256=projection["projection_sha256"],
-            settings_write_authorized=True,
+            settings_write_authorized=True, authority_current=current,
         )
         return {"success": True, **prepared, "status": "settings_pending_activation", "settings_receipt": receipt}
     except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError, OverflowError):
