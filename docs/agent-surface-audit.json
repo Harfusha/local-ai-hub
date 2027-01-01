@@ -1041,7 +1041,7 @@
       "decision": "retain",
       "role": "operator",
       "reason": "Inspect aggregate model training and qualification status.",
-      "response_policy": "Preserve unavailable storage and unassessed states. Counts and artifact metadata do not authorize activation.",
+      "response_policy": "Preserve unavailable storage and unassessed states. Counts and artifact metadata do not authorize activation. Show only configured capture flags, mode and root counts. Unknown configuration stays null. Configuration alone proves neither collection nor approval.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_get_model_training_status",
@@ -1052,6 +1052,7 @@
           "by_stage",
           "by_state",
           "by_status",
+          "capture_configuration",
           "decision_artifacts",
           "error",
           "examples",
@@ -8834,7 +8835,7 @@
       "decision": "retain",
       "role": "operator_control",
       "reason": "Schedule a teacher queue item, explicit batch or bounded selection from the queue.",
-      "response_policy": "Retain selection and window metadata, per-item scheduling identities, errors, counts and retry state. An empty selection schedules nothing. Check each outcome for partial admission. Never infer completion or training approval from admission or retry an uncertain write.",
+      "response_policy": "Retain selection and window metadata, per-item scheduling identities, errors, counts and retry state. An empty selection schedules nothing. Check each outcome for partial admission. Never infer completion or training approval from admission or retry an uncertain write. Recovery of expired claims requires explicit confirmation and bounded selection.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_model_training_teacher_run_1",
@@ -8847,6 +8848,7 @@
         "response_producers": [
           "local:result",
           "operation",
+          "schedule_expired_teacher_batch",
           "schedule_teacher_next_batch",
           "schedule_teacher_queue_batch",
           "schedule_teacher_queue_item"
