@@ -15,6 +15,7 @@ from local_ai_hub.model_release_bundle import (
 from local_ai_hub.model_release_bundle_stock_adapter import (
     BundleStockBindingError,
     bind_bundle_preset_to_stock_plan,
+    current_stock_bundle_route,
     stage_bound_preprocessing_bundle,
 )
 from local_ai_hub.selected_pack_installer import PackMember, PortableStockPack
@@ -137,7 +138,7 @@ class BundleStockAdapterTests(unittest.TestCase):
         plan = {**plan_payload, "plan_sha256": digest,
                 "install_authorized": False, "activation_authorized": False}
 
-        with self.assertRaisesRegex(BundleStockBindingError, "bundle_stock_role_mismatch"):
+        with self.assertRaisesRegex(BundleStockBindingError, "bundle_stock_model_mismatch"):
             bind_bundle_preset_to_stock_plan(
                 bundle, preset_id=preset.preset_id, hardware_fingerprint=self.hardware,
                 current_route=self.route, stock_plan=plan, stock_pack=self.pack,
@@ -240,6 +241,20 @@ class BundleStockAdapterTests(unittest.TestCase):
                 hardware_fingerprint=self.hardware, current_route=self.route,
                 stock_plan=changed, stock_pack=self.pack,
             )
+
+    def test_current_embedding_bundle_route_uses_embedding_model_slot(self) -> None:
+        preset = replace(self.preset, role="embedding", model="stock-embedding")
+        bundle = replace(self.bundle, presets=(preset,))
+        route = {"model_filename": self.model.filename, "model_sha256": self.model.sha256}
+        config = {
+            "models": {"embedding": "stock-embedding"},
+            "llama_cpp": {"mode": "on", "models": {"stock-embedding": route}},
+        }
+
+        actual_preset, actual_route = current_stock_bundle_route(config, bundle, preset.preset_id)
+
+        self.assertIs(actual_preset, preset)
+        self.assertIs(actual_route, route)
 
     def test_other_bundle_roles_are_not_guessed(self) -> None:
         other = replace(self.preset, role="primary")

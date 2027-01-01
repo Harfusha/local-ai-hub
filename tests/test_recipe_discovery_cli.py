@@ -140,14 +140,14 @@ def test_bundle_qualified_stock_cli_binds_route_and_dispatches_existing_stage_ow
     monkeypatch.setattr(model_release_bundle, "current_hardware_fingerprint", lambda current: "a" * 64)
     monkeypatch.setattr(model_release_bundle_staging, "load_local_model_release_bundle",
                         lambda **kwargs: bundle)
-    monkeypatch.setattr(model_release_bundle_stock_adapter, "current_preprocessing_bundle_route",
+    monkeypatch.setattr(model_release_bundle_stock_adapter, "current_stock_bundle_route",
                         lambda current, loaded, preset_id: (preset, route))
 
     def stage(loaded, **kwargs):
         calls.update(bundle=loaded, **kwargs)
         return {"activation_allowed": False}
 
-    monkeypatch.setattr(model_release_bundle_stock_adapter, "stage_bound_preprocessing_bundle", stage)
+    monkeypatch.setattr(model_release_bundle_stock_adapter, "stage_bound_stock_bundle", stage)
     request = tmp_path / "request.json"
     request.write_text(json.dumps({
         "bundle_manifest_path": str(tmp_path / "bundle.json"),
@@ -203,6 +203,7 @@ def test_prepare_bundle_cli_posts_only_explicitly_authorized_request(tmp_path, m
         "bundle_manifest_path": str(tmp_path / "bundle.json"),
         "bundle_manifest_sha256": "b" * 64,
         "bundle_preset_id": "preprocess-preset",
+        "role": "preprocessing",
         "expected_plan_sha256": "c" * 64,
         "artifact_store_root": str(tmp_path / "store"),
         "model_root": "C:/AI/models",
@@ -220,6 +221,7 @@ def test_prepare_bundle_cli_posts_only_explicitly_authorized_request(tmp_path, m
     assert calls["auto_start"] is False
     assert calls["closed"] is True
     assert calls["payload"]["action"] == "prepare_bundle_qualified_stock_recipe"
+    assert calls["payload"]["role"] == "preprocessing"
     assert calls["payload"]["confirm"] is True
     assert calls["payload"]["authorize_smoke"] is True
     assert calls["payload"]["authorize_downloads"] is False

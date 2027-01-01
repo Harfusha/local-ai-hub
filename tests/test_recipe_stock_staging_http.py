@@ -89,7 +89,7 @@ def test_bundle_stage_route_uses_current_config_and_existing_stage_owner(tmp_pat
         called.update(kwargs)
         return {"stage_receipt": {"stage_id": "stage-1"}, "activation_allowed": False}
 
-    monkeypatch.setattr(model_release_bundle_stock_adapter, "stage_bound_preprocessing_bundle", stage)
+    monkeypatch.setattr(model_release_bundle_stock_adapter, "stage_bound_stock_bundle", stage)
     result = handle_qualified_stock_staging(handler, payload)
 
     assert result["success"] is True, result
@@ -156,7 +156,7 @@ def test_bundle_preparation_revalidates_binding_then_uses_existing_prepare_owner
     monkeypatch.setattr(operational_mode, "load_operational_mode", lambda state: mode)
     monkeypatch.setattr(model_release_bundle_staging, "load_local_model_release_bundle", lambda **kwargs: release)
     monkeypatch.setattr(model_release_bundle, "current_hardware_fingerprint", lambda config: "e" * 64)
-    monkeypatch.setattr(model_release_bundle_stock_adapter, "current_preprocessing_bundle_route",
+    monkeypatch.setattr(model_release_bundle_stock_adapter, "current_stock_bundle_route",
                         lambda config, bundle, preset_id: (preset, route))
     monkeypatch.setattr(selected_pack_installer, "compose_portable_stock_pack",
                         lambda profile_id: SimpleNamespace(profile_id=profile_id))

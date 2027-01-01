@@ -104,7 +104,7 @@ def bind_bundle_preset_to_stock_plan(
         raise BundleStockBindingError(str(exc)) from None
 
     role = preset.role
-    _fail(role in {"embedding", "preprocessing"} and stock_plan.get("role") == role,
+    _fail(role in {"embedding", "preprocessing", "vision"} and stock_plan.get("role") == role,
           "bundle_stock_role_mismatch")
     _fail(stock_plan.get("profile_id") == stock_pack.profile_id
           and stock_plan.get("manifest_sha256") == stock_pack.manifest_sha256,
@@ -172,22 +172,99 @@ def bind_bundle_preset_to_stock_plan(
     )
 
 
-def current_preprocessing_bundle_route(
+def current_stock_bundle_route(
     config: Mapping[str, Any], bundle: ModelReleaseBundle, preset_id: str,
 ) -> tuple[Any, Mapping[str, Any]]:
-    """Resolve an exact preprocessing route from the current Hub config snapshot."""
+    """Resolve exact current route for one existing Hub-managed model role."""
     _fail(isinstance(config, Mapping) and isinstance(bundle, ModelReleaseBundle),
           "bundle_stock_current_route_unavailable")
     preset = next((item for item in bundle.presets if item.preset_id == preset_id), None)
-    roles = config.get("preprocessing")
+    if preset is None or preset.role not in {"preprocessing", "embedding", "vision"}:
+        raise BundleStockBindingError("bundle_stock_current_route_unavailable")
+    roles = config.get("preprocessing" if preset.role == "preprocessing" else "models")
+    configured_model = (roles.get("model") if preset.role == "preprocessing"
+                        else roles.get(preset.role)) if isinstance(roles, Mapping) else None
     llama = config.get("llama_cpp")
     routes = llama.get("models") if isinstance(llama, Mapping) else None
-    route = routes.get(preset.model) if preset is not None and isinstance(routes, Mapping) else None
-    _fail(preset is not None and preset.role == "preprocessing"
-          and isinstance(roles, Mapping) and roles.get("model") == preset.model
-          and isinstance(llama, Mapping) and llama.get("mode") == "on"
-          and isinstance(route, Mapping), "bundle_stock_current_route_unavailable")
+    route = routes.get(preset.model) if isinstance(routes, Mapping) else None
+    _fail(configured_model == preset.model and isinstance(llama, Mapping)
+          and llama.get("mode") == "on" and isinstance(route, Mapping),
+          "bundle_stock_current_route_unavailable")
     return preset, route
+
+
+def current_preprocessing_bundle_route(
+    config: Mapping[str, Any], bundle: ModelReleaseBundle, preset_id: str,
+) -> tuple[Any, Mapping[str, Any]]:
+    """Resolve exact preprocessing route from the current Hub config snapshot."""
+    preset, route = current_stock_bundle_route(config, bundle, preset_id)
+    _fail(preset.role == "preprocessing", "bundle_stock_current_route_unavailable")
+    return preset, route
+
+
+def stage_bound_stock_bundle(
+    bundle: ModelReleaseBundle,
+    *,
+    preset_id: str,
+    hardware_fingerprint: str,
+    current_route: Mapping[str, Any],
+    expected_plan_sha256: str,
+    state: Any,
+    artifact_store_root: Any,
+    model_root: Any,
+    runtime_root: Any,
+    staging_authorized: bool,
+    downloads_authorized: bool = False,
+    artifact_paths: Mapping[str, str] | None = None,
+    trusted_public_keys: tuple[str, ...] = (),
+    selection_policy: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Bind and stage cached role members through the existing stock owner.
+
+    Bundle members must either already exist in the shared CAS or be supplied
+    through the stock owner's exact local artifact paths. This wrapper does not
+    download, smoke, register, activate, or modify route settings. The stock
+    staging owner recomputes and rechecks the exact qualified plan before it
+    stages anything.
+    """
+    if staging_authorized is not True or type(downloads_authorized) is not bool:
+        raise BundleStockBindingError("qualified_staging_authorization_required")
+    from .recipe_stock_installation import plan_local_qualified_stock_installation
+    from .recipe_stock_staging import stage_local_qualified_stock_recipe
+    from .selected_pack_installer import compose_portable_stock_pack
+
+    preset = next((item for item in bundle.presets if item.preset_id == preset_id), None)
+    _fail(preset is not None, "bundle_preset_missing")
+    role = preset.role
+    local = plan_local_qualified_stock_installation(
+        state, role, trusted_public_keys=trusted_public_keys,
+        **({"selection_policy": selection_policy} if selection_policy is not None else {}),
+    )
+    plan = local.get("plan") if isinstance(local, Mapping) else None
+    _fail(isinstance(plan, Mapping), "stock_plan_invalid")
+    _fail(type(expected_plan_sha256) is str
+          and plan.get("plan_sha256") == expected_plan_sha256,
+          "qualified_install_plan_changed")
+    if isinstance(plan.get("portable_hardware_evidence"), Mapping):
+        _fail(plan.get("target_hardware_fingerprint") == hardware_fingerprint,
+              "qualified_install_hardware_fingerprint_mismatch")
+    pack = compose_portable_stock_pack(plan.get("profile_id"))
+    binding = bind_bundle_preset_to_stock_plan(
+        bundle, preset_id=preset_id, hardware_fingerprint=hardware_fingerprint,
+        current_route=current_route, stock_plan=plan, stock_pack=pack,
+    )
+    stage_receipt = stage_local_qualified_stock_recipe(
+        state, role, expected_plan_sha256=binding.stock_plan_sha256,
+        artifact_store_root=artifact_store_root, model_root=model_root,
+        runtime_root=runtime_root, staging_authorized=staging_authorized,
+        downloads_authorized=downloads_authorized, artifact_paths=dict(artifact_paths or {}),
+        trusted_public_keys=trusted_public_keys, selection_policy=selection_policy,
+    )
+    return {
+        "bundle_binding": asdict(binding),
+        "stage_receipt": stage_receipt,
+        "activation_allowed": False,
+    }
 
 
 def stage_bound_preprocessing_bundle(
@@ -207,46 +284,15 @@ def stage_bound_preprocessing_bundle(
     trusted_public_keys: tuple[str, ...] = (),
     selection_policy: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Bind and stage cached preprocessing members through the existing owner.
-
-    Bundle members must either already exist in the shared CAS or be supplied
-    through the stock owner's exact local artifact paths. This wrapper does not
-    download, smoke, register, activate, or modify route settings. The stock
-    staging owner recomputes and rechecks the exact qualified plan before it
-    stages anything.
-    """
-    if staging_authorized is not True or type(downloads_authorized) is not bool:
-        raise BundleStockBindingError("qualified_staging_authorization_required")
-    from .recipe_stock_installation import plan_local_qualified_stock_installation
-    from .recipe_stock_staging import stage_local_qualified_stock_recipe
-    from .selected_pack_installer import compose_portable_stock_pack
-
-    local = plan_local_qualified_stock_installation(
-        state, "preprocessing", trusted_public_keys=trusted_public_keys,
-        **({"selection_policy": selection_policy} if selection_policy is not None else {}),
-    )
-    plan = local.get("plan") if isinstance(local, Mapping) else None
-    _fail(isinstance(plan, Mapping), "stock_plan_invalid")
-    _fail(type(expected_plan_sha256) is str
-          and plan.get("plan_sha256") == expected_plan_sha256,
-          "qualified_install_plan_changed")
-    if isinstance(plan.get("portable_hardware_evidence"), Mapping):
-        _fail(plan.get("target_hardware_fingerprint") == hardware_fingerprint,
-              "qualified_install_hardware_fingerprint_mismatch")
-    pack = compose_portable_stock_pack(plan.get("profile_id"))
-    binding = bind_bundle_preset_to_stock_plan(
+    """Compatibility wrapper restricted to the preprocessing role."""
+    preset = next((item for item in bundle.presets if item.preset_id == preset_id), None)
+    _fail(preset is not None and preset.role == "preprocessing",
+          "bundle_stock_role_mismatch")
+    return stage_bound_stock_bundle(
         bundle, preset_id=preset_id, hardware_fingerprint=hardware_fingerprint,
-        current_route=current_route, stock_plan=plan, stock_pack=pack,
-    )
-    stage_receipt = stage_local_qualified_stock_recipe(
-        state, "preprocessing", expected_plan_sha256=binding.stock_plan_sha256,
-        artifact_store_root=artifact_store_root, model_root=model_root,
+        current_route=current_route, expected_plan_sha256=expected_plan_sha256,
+        state=state, artifact_store_root=artifact_store_root, model_root=model_root,
         runtime_root=runtime_root, staging_authorized=staging_authorized,
-        downloads_authorized=downloads_authorized, artifact_paths=dict(artifact_paths or {}),
+        downloads_authorized=downloads_authorized, artifact_paths=artifact_paths,
         trusted_public_keys=trusted_public_keys, selection_policy=selection_policy,
     )
-    return {
-        "bundle_binding": asdict(binding),
-        "stage_receipt": stage_receipt,
-        "activation_allowed": False,
-    }

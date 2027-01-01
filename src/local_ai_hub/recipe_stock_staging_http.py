@@ -150,7 +150,7 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
                 from .model_release_bundle import current_hardware_fingerprint
                 from .model_release_bundle_staging import load_local_model_release_bundle
                 from .model_release_bundle_stock_adapter import (
-                    bind_bundle_preset_to_stock_plan, current_preprocessing_bundle_route,
+                    bind_bundle_preset_to_stock_plan, current_stock_bundle_route,
                 )
                 from .selected_pack_installer import compose_portable_stock_pack
 
@@ -158,7 +158,7 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
                     manifest_path=payload["bundle_manifest_path"],
                     manifest_sha256=payload["bundle_manifest_sha256"],
                 )
-                preset, current_route = current_preprocessing_bundle_route(
+                preset, current_route = current_stock_bundle_route(
                     app.config, release_bundle, payload["bundle_preset_id"],
                 )
                 stock_pack = compose_portable_stock_pack(local["plan"].get("profile_id"))
@@ -189,7 +189,7 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
             from .model_release_bundle import current_hardware_fingerprint
             from .model_release_bundle_staging import load_local_model_release_bundle
             from .model_release_bundle_stock_adapter import (
-                current_preprocessing_bundle_route, stage_bound_preprocessing_bundle,
+                current_stock_bundle_route, stage_bound_stock_bundle,
             )
 
             bundle = load_local_model_release_bundle(
@@ -197,12 +197,12 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
                 manifest_sha256=payload["bundle_manifest_sha256"],
             )
             config = app.config
-            preset, current_route = current_preprocessing_bundle_route(
+            preset, current_route = current_stock_bundle_route(
                 config, bundle, payload["bundle_preset_id"],
             )
             # Complete transactional writes even if the client disconnects.
             dispatched = True
-            result = stage_bound_preprocessing_bundle(
+            result = stage_bound_stock_bundle(
                 bundle, preset_id=preset.preset_id,
                 hardware_fingerprint=current_hardware_fingerprint(config), current_route=current_route,
                 expected_plan_sha256=payload["expected_plan_sha256"],
