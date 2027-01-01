@@ -86,10 +86,17 @@ def test_unmatched_cli_and_api_explain_inferred_backend_requirement(tmp_path, cu
     payload = {
         "role": "fast_code",
         "hardware": {
-            "capabilities": {"cpu": True, "avx2": True, "cuda": cuda},
-            "static_capabilities": {"cpu_isa_flags": ["avx2"]},
-            "static_inventory": {"accelerators": {"gpus": [], "npus": []}},
-            "available_resources": {"ram_mib": 16384},
+            "capabilities": {"cpu": True, "avx2": True, "cuda": cuda, "igpu": True, "npu": None},
+            "static_capabilities": {"cpu_isa_flags": ["avx2"], "cpu_isa_status": {"avx2": True}},
+            "static_inventory": {
+                "gpu_count": 1, "npu_count": 1,
+                "accelerators": {
+                    "gpus": [{"kind": "igpu", "integrated": True, "reported_memory_mib": 2048,
+                               "memory_kind": "shared"}],
+                    "npus": [{"kind": "npu", "backend": "openvino", "runtime_available": None}],
+                },
+            },
+            "available_resources": {"ram_mib": 16384, "vram_mib": 2048},
         },
         "candidates": [{
             "id": "test-cuda", "model_id": "test-model", "backend_id": "llama_cpp:build:cuda",
@@ -97,7 +104,8 @@ def test_unmatched_cli_and_api_explain_inferred_backend_requirement(tmp_path, cu
             "recipe": {"gpu_layers": 99, "context_tokens": 4096},
             "runtime_identity": {"id": "test-runtime"},
             "runtime_supported_parameters": ["context_tokens"],
-            "experiment_options": [{"id": "short", "parameters": {"context_tokens": 2048}}],
+            "experiment_options": [{"id": "short", "parameters": {"context_tokens": 2048},
+                                    "expected_benefit": "lower memory use", "risks": ["lower context"]}],
         }],
     }
     request = tmp_path / "request.json"
@@ -109,11 +117,20 @@ def test_unmatched_cli_and_api_explain_inferred_backend_requirement(tmp_path, cu
         assert row["required_capabilities"] == {"avx2": "supported", "cuda": status}
         assert row["runtime_fingerprint"]["status"] == "not_observed"
         assert row["runtime_fingerprint"]["sha256"] is None
-        assert row["optimization_options"][0]["parameters"] == {"context_tokens": 2048}
-        assert row["runnable"] is False
-        assert guidance["hardware_snapshot"]["static_inventory"]["accelerators"]["npus"] == []
+        option = row["optimization_options"][0]
+        assert option["parameters"] == {"context_tokens": 2048}
+        assert option["expected_benefit"] == "lower memory use"
+        assert option["risks"] == ["lower context"]
+        assert option["evidence"] == "candidate_declared_unverified"
+        assert option["requires_approval"] is True and option["runnable"] is False
+        assert row["confidence"] == "unknown" and row["runnable"] is False
+        assert guidance["available_resources"] == payload["hardware"]["available_resources"]
+        assert guidance["hardware_snapshot"]["static_inventory"] == payload["hardware"]["static_inventory"]
         assert result["hardware_evidence"]["snapshot"] == payload["hardware"]
-        assert "measure_repeated_baseline" in {step["action"] for step in guidance["next_steps"]}
+        steps = {step["action"]: step for step in guidance["next_steps"]}
+        baseline = steps["measure_repeated_baseline"]
+        assert "suite" in baseline and "metrics" in baseline and "measurement_method" in baseline
+        assert steps["benchmark_supported_optimization_options"]["requires_approval"] is True
         assert guidance["native_qualification_proven"] is False
         assert guidance["execution_authorized"] is False
 
