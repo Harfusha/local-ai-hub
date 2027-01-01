@@ -82,7 +82,7 @@ def test_prepares_exact_nomic_holdout_bytes():
 
 
 @pytest.mark.parametrize("cuda,status", [(False, "unsupported"), (None, "unknown")])
-def test_unmatched_cli_and_api_explain_inferred_backend_requirement(tmp_path, cuda, status):
+def test_unmatched_cli_and_api_explain_inferred_backend_requirement(tmp_path, cuda, status, capsys):
     payload = {
         "role": "fast_code",
         "hardware": {
@@ -110,7 +110,10 @@ def test_unmatched_cli_and_api_explain_inferred_backend_requirement(tmp_path, cu
     }
     request = tmp_path / "request.json"
     request.write_text(json.dumps(payload), encoding="utf-8")
-    results = [_cli_module()._read_input(str(request)), build_recipe_discovery_response(payload)]
+    cli = _cli_module()
+    assert cli.main(["--input", str(request)]) == 0
+    cli_result = json.loads(capsys.readouterr().out)
+    results = [cli_result, build_recipe_discovery_response(payload)]
     for result in results:
         guidance = result["fallback_guidance"]
         row = guidance["candidates"][0]
