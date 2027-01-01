@@ -555,6 +555,10 @@ class ModelPipelineStore:
             ("jobs", "SELECT job_id,revision,recipe,manifest_sha256,state,checkpoint_json,updated_at "
              "FROM jobs ORDER BY job_id"),
         )
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='teacher_reviews'").fetchone():
+            tables += (("teacher_reviews", "SELECT queue_id,reviewer_model,reviewer_revision,primary_sha256,"
+                        "status,revision,lease_expires,secondary_json,receipt_json FROM teacher_reviews "
+                        "ORDER BY queue_id,reviewer_model,reviewer_revision,primary_sha256"),)
         digest = hashlib.sha256()
         digest.update(str(self.path.resolve()).encode("utf-8") + b"\0")
         counts: dict[str, int] = {}
@@ -566,7 +570,7 @@ class ModelPipelineStore:
             count = 0
             for row in db.execute(query):
                 values = list(row)
-                if table == "teacher_queue" and row["status"] == "running":
+                if table in {"teacher_queue", "teacher_reviews"} and row["status"] == "running":
                     expiry = row["lease_expires"]
                     if isinstance(expiry, (int, float)) and expiry > now:
                         active_teacher_jobs += 1
@@ -652,7 +656,10 @@ class ModelPipelineStore:
                                 "capture rows remain for a fresh preview"
                             ) from exc
             deleted = {}
-            for table in ("teacher_queue_events", "teacher_queue", "example_events", "examples"):
+            tables = ("teacher_queue_events", "teacher_queue", "example_events", "examples")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='teacher_reviews'").fetchone():
+                tables = ("teacher_reviews", *tables)
+            for table in tables:
                 deleted[table] = db.execute(f"DELETE FROM {table}").rowcount
         return {
             "scope": "examples_teacher_queue_and_managed_datasets",
