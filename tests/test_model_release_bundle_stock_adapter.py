@@ -171,6 +171,66 @@ class BundleStockAdapterTests(unittest.TestCase):
                 stock_plan=self.plan, stock_pack=self.pack,
             )
 
+    def test_portable_qualification_allows_same_capability_hardware(self) -> None:
+        payload = {
+            key: value for key, value in self.plan.items()
+            if key not in {"plan_sha256", "install_authorized", "activation_authorized"}
+        }
+        payload["qualified_portable_requirements"] = {
+            "os": "windows", "architecture": "amd64", "isa_features": ["avx2"],
+            "minimum_logical_cores": 4, "minimum_physical_ram_bytes": 8 * 1024 ** 3,
+        }
+        payload["target_hardware_fingerprint"] = "1" * 64
+        payload["portable_hardware_evidence"] = {
+            "static_capabilities": {
+                "os": "windows", "architecture": "x86_64", "cpu_isa_flags": ["avx", "avx2"],
+                "logical_cpu_threads": 8, "installed_physical_ram_bytes": 16 * 1024 ** 3,
+            },
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        plan = {**payload, "plan_sha256": digest,
+                "install_authorized": False, "activation_authorized": False}
+
+        result = bind_bundle_preset_to_stock_plan(
+            self.bundle, preset_id=self.preset.preset_id,
+            hardware_fingerprint="1" * 64, current_route=self.route,
+            stock_plan=plan, stock_pack=self.pack,
+        )
+
+        self.assertEqual(result.members, (self.model,))
+        self.assertFalse(result.activation_allowed)
+
+    def test_portable_qualification_still_rejects_missing_required_isa(self) -> None:
+        payload = {
+            key: value for key, value in self.plan.items()
+            if key not in {"plan_sha256", "install_authorized", "activation_authorized"}
+        }
+        payload["qualified_portable_requirements"] = {
+            "os": "windows", "architecture": "amd64", "isa_features": ["avx2"],
+            "minimum_logical_cores": 4, "minimum_physical_ram_bytes": 8 * 1024 ** 3,
+        }
+        payload["target_hardware_fingerprint"] = "1" * 64
+        payload["portable_hardware_evidence"] = {
+            "static_capabilities": {
+                "os": "windows", "architecture": "x86_64", "cpu_isa_flags": ["avx"],
+                "logical_cpu_threads": 8, "installed_physical_ram_bytes": 16 * 1024 ** 3,
+            },
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        plan = {**payload, "plan_sha256": digest,
+                "install_authorized": False, "activation_authorized": False}
+
+        with self.assertRaisesRegex(BundleStockBindingError, "bundle_hardware_mismatch"):
+            bind_bundle_preset_to_stock_plan(
+                self.bundle, preset_id=self.preset.preset_id,
+                hardware_fingerprint="1" * 64, current_route=self.route,
+                stock_plan=plan, stock_pack=self.pack,
+            )
+
     def test_stage_wrapper_uses_existing_stock_owner_and_keeps_activation_false(self) -> None:
         fake_receipt = {"stage_id": "stage-1", "activation_allowed": False}
         with (

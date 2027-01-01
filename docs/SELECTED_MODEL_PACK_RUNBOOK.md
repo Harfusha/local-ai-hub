@@ -284,11 +284,16 @@ stock recipe and do not consume `ModelReleaseBundle` CAS receipts.
 
 A source adapter binds an already parsed `preprocessing` bundle preset to an
 exact qualified stock plan, portable manifest, model-member roster, runtime
-revision, host fingerprint, and current route digest. The desktop-local,
-journaled `stage_bundle_qualified_stock_recipe` HTTP action passes the
-matching plan to the existing stock staging owner, which recomputes and checks
-the plan before staging. Model members can come from shared CAS or exact local
-artifact paths, which the stock owner verifies against the pinned manifest.
+revision, and current route digest. The preset hardware fingerprint records
+the producing inventory. When target inventory fingerprint differs, binding
+requires the locally recomputed qualified plan to carry signed portable
+requirements and static hardware evidence that satisfy those requirements.
+The matching model hash, runtime revision, route digest, and stock manifest
+must still agree. The desktop-local, journaled
+`stage_bundle_qualified_stock_recipe` HTTP action passes the plan to the
+existing stock staging owner, which recomputes and checks it before staging.
+Model members can come from shared CAS or exact local artifact paths, which the
+stock owner verifies against the pinned manifest.
 The adapter does not download, smoke, register, or activate. Other bundle
 roles remain unsupported until their stock-role mapping is explicitly defined.
 The CLI route is

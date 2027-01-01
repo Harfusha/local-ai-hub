@@ -79,8 +79,27 @@ def bind_bundle_preset_to_stock_plan(
     _fail(isinstance(stock_plan, Mapping) and isinstance(stock_pack, PortableStockPack),
           "stock_plan_invalid")
     try:
+        preset = next((item for item in bundle.presets if item.preset_id == preset_id), None)
+        selection_fingerprint = hardware_fingerprint
+        if preset is not None and preset.hardware_fingerprint != hardware_fingerprint:
+            _fail(type(hardware_fingerprint) is str and len(hardware_fingerprint) == 64
+                  and all(char in "0123456789abcdef" for char in hardware_fingerprint),
+                  "bundle_hardware_mismatch")
+            requirements = stock_plan.get("qualified_portable_requirements")
+            hardware_evidence = stock_plan.get("portable_hardware_evidence")
+            if (not isinstance(requirements, Mapping) or not isinstance(hardware_evidence, Mapping)
+                    or stock_plan.get("target_hardware_fingerprint") != hardware_fingerprint):
+                raise BundleStockBindingError("bundle_hardware_mismatch")
+            from .recipe_discovery import _qualified_portable_failures
+            if _qualified_portable_failures(
+                {"qualified_portable_requirements": requirements}, hardware_evidence,
+            ):
+                raise BundleStockBindingError("bundle_hardware_mismatch")
+            # The stock plan requalifies this exact model/runtime on target
+            # capabilities. The bundle fingerprint records producer hardware.
+            selection_fingerprint = preset.hardware_fingerprint
         preset, selected = select_bundle_members(
-            bundle, preset_id=preset_id, hardware_fingerprint=hardware_fingerprint,
+            bundle, preset_id=preset_id, hardware_fingerprint=selection_fingerprint,
         )
     except BundleError as exc:
         raise BundleStockBindingError(str(exc)) from None
@@ -212,6 +231,9 @@ def stage_bound_preprocessing_bundle(
     _fail(type(expected_plan_sha256) is str
           and plan.get("plan_sha256") == expected_plan_sha256,
           "qualified_install_plan_changed")
+    if isinstance(plan.get("portable_hardware_evidence"), Mapping):
+        _fail(plan.get("target_hardware_fingerprint") == hardware_fingerprint,
+              "qualified_install_hardware_fingerprint_mismatch")
     pack = compose_portable_stock_pack(plan.get("profile_id"))
     binding = bind_bundle_preset_to_stock_plan(
         bundle, preset_id=preset_id, hardware_fingerprint=hardware_fingerprint,

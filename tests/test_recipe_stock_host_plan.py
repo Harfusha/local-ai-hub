@@ -15,7 +15,11 @@ def test_install_selection_policy_ranks_only_comparable_qualified_evidence(tmp_p
                            cleanup_confirmed=True, stable_repeated_runs=True)
         return dict(id=cid, model_id=cid, backend_id="cpu", roles=["embedding"],
                     qualification_status="qualified", source_profile_id=cid, qualification_evidence=cid,
-                    recipe={}, qualified_measurement=measurement)
+                    recipe={}, qualified_measurement=measurement,
+                    qualified_portable_requirements={
+                        "os": "windows", "architecture": "amd64", "isa_features": ["avx2"],
+                        "minimum_logical_cores": 4, "minimum_physical_ram_bytes": 8 * 1024**3,
+                    })
 
     candidates = [candidate("quality", 1.0, 100), candidate("speed", 0.95, 10)]
     monkeypatch.setattr(install, "selected_stock_recipe_candidates", lambda role: candidates)
@@ -27,13 +31,20 @@ def test_install_selection_policy_ranks_only_comparable_qualified_evidence(tmp_p
                         lambda cid: SimpleNamespace(profile_id=cid, manifest_sha256="b" * 64))
     def select(policy):
         return install.plan_qualified_stock_installation(
-            tmp_path, "embedding", hardware={"capabilities": {"cpu": True}},
-            hardware_ceiling={}, actual_capabilities=[{}], selection_policy=policy,
+            tmp_path, "embedding", hardware={
+                "capabilities": {"cpu": True},
+                "static_capabilities": {
+                    "os": "windows", "architecture": "amd64", "cpu_isa_flags": ["avx", "avx2"],
+                    "logical_cpu_threads": 8, "installed_physical_ram_bytes": 16 * 1024**3,
+                },
+            }, hardware_ceiling={}, actual_capabilities=[{}], selection_policy=policy,
         )
 
     fast = select({"priority": ["speed", "quality"], "quality_floor": 0.9})
     strict = select({"priority": ["speed", "quality"], "quality_floor": 0.99})
     assert fast["profile_id"] == "speed" and strict["profile_id"] == "quality"
+    assert fast["qualified_portable_requirements"]["isa_features"] == ["avx2"]
+    assert fast["portable_hardware_evidence"]["static_capabilities"]["cpu_isa_flags"] == ["avx", "avx2"]
     assert fast["plan_sha256"] != strict["plan_sha256"]
     assert fast["selection_policy"]["priority"] == ["speed", "quality"]
     with pytest.raises(install.PortablePackError, match="energy_evidence_required"):
@@ -124,8 +135,12 @@ def test_local_plan_uses_ceiling_and_never_invents_gpu_attestation(tmp_path, mon
         return {"plan_sha256": "digest"}
 
     monkeypatch.setattr(installation, "plan_qualified_stock_installation", select)
+    inventory = {
+        "platform": "Windows", "os": "Windows", "arch": "AMD64",
+        "cpu": {}, "gpus": [], "npus": [], "ram": {"total_gb": 32},
+    }
     result = installation.plan_local_qualified_stock_installation(
-        tmp_path, "embedding", hardware_detector=snapshot,
+        tmp_path, "embedding", hardware_detector=snapshot, inventory_detector=lambda: inventory,
     )
     assert seen["hardware_ceiling"] == {"ram_mib": 32768}
     assert seen["hardware"]["available_resources"]["ram_mib"] == 1024
@@ -135,6 +150,8 @@ def test_local_plan_uses_ceiling_and_never_invents_gpu_attestation(tmp_path, mon
     }]
     assert result["execution_performed"] is False
     assert result["accelerator_attestation"] == "not_established"
+    assert result["plan"]["target_hardware_fingerprint"]
+    assert result["plan"]["plan_sha256"] != "digest"
 
 
 @pytest.mark.parametrize(("integrated", "vram", "expected"), [

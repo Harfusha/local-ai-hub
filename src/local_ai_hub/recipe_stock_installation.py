@@ -96,10 +96,23 @@ def plan_qualified_stock_installation(
         raise PortablePackError("qualified_install_no_compatible_recipe")
     candidate = next(c for c in compatible if c["id"] == baseline["candidate_id"])
     pack = compose_portable_stock_pack(candidate["source_profile_id"])
+    static_capabilities = hardware.get("static_capabilities")
+    portable_hardware_evidence = {
+        "static_capabilities": dict(static_capabilities)
+        if isinstance(static_capabilities, Mapping) else {},
+    }
+    for evidence_key in ("static_inventory", "sample_provenance"):
+        evidence_value = hardware.get(evidence_key)
+        if isinstance(evidence_value, Mapping):
+            portable_hardware_evidence[evidence_key] = dict(evidence_value)
+    portable_requirements = candidate.get("qualified_portable_requirements")
     plan = {"schema": "hub-qualified-stock-install-plan/1", "role": role,
             "profile_id": pack.profile_id, "manifest_sha256": pack.manifest_sha256,
             "qualified_version": candidate["qualification_evidence"],
-            "actual_capability": actual_by_id[candidate["id"]]}
+            "actual_capability": actual_by_id[candidate["id"]],
+            "qualified_portable_requirements": dict(portable_requirements)
+            if isinstance(portable_requirements, Mapping) else None,
+            "portable_hardware_evidence": portable_hardware_evidence}
     base = next((c for c in selected_stock_recipe_candidates(role) if c["id"] == candidate["id"]), None)
     if base is None:
         raise PortablePackError("qualified_install_candidate_missing")
@@ -193,6 +206,16 @@ def plan_local_qualified_stock_installation(
         state_dir, role, hardware=hardware, hardware_ceiling=ceiling,
         actual_capabilities=actual, trusted_public_keys=trusted_public_keys, selection_policy=selection_policy,
     )
+    from .model_capability_matrix import current_hardware_fingerprint
+    target_fingerprint = current_hardware_fingerprint({"_hardware": inventory}) if isinstance(inventory, Mapping) else None
+    if target_fingerprint is not None:
+        payload = {
+            key: value for key, value in plan.items()
+            if key not in {"plan_sha256", "install_authorized", "activation_authorized"}
+        }
+        payload["target_hardware_fingerprint"] = target_fingerprint
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        plan = {**payload, "plan_sha256": digest, "install_authorized": False, "activation_authorized": False}
     return {"plan": plan, "hardware_evidence": hardware, "hardware_ceiling": ceiling,
             "accelerator_compatibility": accelerator_compatibility,
             "accelerator_attestation": "device_inventory_only" if any(a["backend"] != "cpu" for a in actual)
