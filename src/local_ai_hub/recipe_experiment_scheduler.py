@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence, Set
 from copy import deepcopy
+import math
 import re
 from typing import Any
 
@@ -37,12 +38,33 @@ def _comparison_identity(candidate: Mapping[str, Any], spec: Mapping[str, Any]) 
             candidate.get("runtime_identity"), spec["workload"], spec["seed"], spec["methodology"])
 
 
+def _baseline_ready(record: Mapping[str, Any] | None, policy: Mapping[str, Any] | None) -> bool:
+    """Require repeated, distinct trusted observations within explicit quality limits."""
+    if not record or record.get("status") != "verified_result" or policy is None:
+        return False
+    rows = record.get("verified_measurements")
+    if not isinstance(rows, list) or len(rows) < 3 or any(not isinstance(row, Mapping) for row in rows):
+        return False
+    if (len({row.get("measurement_id") for row in rows}) != len(rows)
+            or len({row.get("receipt_sha256") for row in rows}) != len(rows)):
+        return False
+    qualities = [row.get("quality_score") for row in rows]
+    durations = [row.get("duration_ms") for row in rows]
+    if (any(type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 1 for v in qualities)
+            or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in durations)):
+        return False
+    return (min(qualities) >= policy["quality_floor"]
+            and max(qualities) - min(qualities) <= policy["maximum_quality_spread"]
+            and max(durations) / min(durations) <= policy["maximum_duration_ratio"])
+
+
 def run_recipe_experiment_schedule(
     store: RecipeCandidateStore,
     experiments: Sequence[Mapping[str, Any]],
     *,
     authorized_experiment_ids: Set[str] | Sequence[str],
     max_experiments: int,
+    baseline_policy: Mapping[str, float] | None = None,
     is_installed_and_admitted: Callable[[Mapping[str, Any], Mapping[str, Any], str], bool],
     runner: Callable[[Mapping[str, Any], Mapping[str, Any], str], Mapping[str, Any]],
     verify_receipts: Callable[
@@ -76,6 +98,15 @@ def run_recipe_experiment_schedule(
         authorized_experiment_ids, (str, bytes)
     ):
         raise RecipeExperimentScheduleError("recipe_experiment_authorization_invalid")
+    if baseline_policy is not None:
+        keys = {"quality_floor", "maximum_quality_spread", "maximum_duration_ratio"}
+        if (not isinstance(baseline_policy, Mapping) or set(baseline_policy) != keys
+                or any(type(v) not in (int, float) or not math.isfinite(v) for v in baseline_policy.values())
+                or not 0 <= baseline_policy["quality_floor"] <= 1
+                or not 0 <= baseline_policy["maximum_quality_spread"] <= 1
+                or baseline_policy["maximum_duration_ratio"] < 1):
+            raise RecipeExperimentScheduleError("recipe_baseline_policy_invalid")
+        baseline_policy = dict(baseline_policy)
     authorized = set(authorized_experiment_ids)
     if any(type(identity) is not str or _SHA256.fullmatch(identity) is None for identity in authorized):
         raise RecipeExperimentScheduleError("recipe_experiment_authorization_invalid")
@@ -113,7 +144,7 @@ def run_recipe_experiment_schedule(
         row: dict[str, Any] = {"experiment_id": identity, "baseline": baseline}
         if not store.should_run_experiment(identity):
             if baseline:
-                baseline_verified = True
+                baseline_verified = _baseline_ready(store.find_experiment(identity), baseline_policy)
             row["status"] = "verified_result_exists"
             results.append(row)
             continue
@@ -191,7 +222,7 @@ def run_recipe_experiment_schedule(
             results.append(row)
             continue
         if baseline and record["status"] == "verified_result":
-            baseline_verified = True
+            baseline_verified = _baseline_ready(record, baseline_policy)
         row.update(status=record["status"], record_id=record["record_id"])
         results.append(row)
 

@@ -169,16 +169,45 @@ def test_scheduler_runs_supplied_baseline_first_and_keeps_order(tmp_path):
 
     def verified(candidate, spec, identity, result):
         verify(candidate, spec, identity, result)
-        return [_measurement(candidate, spec, experiment_id=identity)]
+        return [{**_measurement(candidate, spec, experiment_id=identity), "measurement_id": f"measurement-{i}",
+                 "receipt_sha256": f"{i:064x}"} for i in range(3)]
 
     result = run_recipe_experiment_schedule(
         RecipeCandidateStore(tmp_path), [baseline, tuned], authorized_experiment_ids=ids,
-        max_experiments=2, is_installed_and_admitted=admit, runner=run, verify_receipts=verified,
+        max_experiments=2, baseline_policy={"quality_floor": 0.9, "maximum_quality_spread": 0.02,
+                                           "maximum_duration_ratio": 1.1},
+        is_installed_and_admitted=admit, runner=run, verify_receipts=verified,
     )
 
     assert result["run_count"] == 2
     assert [row["baseline"] for row in result["results"]] == [True, False]
     assert [call.split(":", 1)[0] for call in calls] == ["admit", "run", "verify"] * 2
+
+
+def test_unstable_or_below_floor_baseline_never_starts_optimization(tmp_path):
+    baseline = _item(_candidate("baseline"), _spec(), baseline=True)
+    tuned = _item(_candidate("tuned", threads=8), _spec())
+    ids = {canonical_experiment_identity(row["candidate"], row["spec"]) for row in (baseline, tuned)}
+    policy = {"quality_floor": 0.9, "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1}
+    for index, (quality, duration, current_policy) in enumerate([
+        (0.89, 600, policy), (0.94, 600, policy), (0.91, 800, policy), (0.91, 600, None),
+    ]):
+        calls = []
+        admit, run, _ = _callbacks(calls=calls)
+
+        def verify(candidate, spec, identity, result):
+            return [{**_measurement(candidate, spec, experiment_id=identity),
+                     "measurement_id": f"measurement-{i}", "receipt_sha256": f"{i:064x}",
+                     "quality_score": quality if i == 0 else 0.91,
+                     "duration_ms": duration if i == 0 else 600} for i in range(3)]
+
+        result = run_recipe_experiment_schedule(
+            RecipeCandidateStore(tmp_path / str(index)), [baseline, tuned], authorized_experiment_ids=ids,
+            max_experiments=2, baseline_policy=current_policy, is_installed_and_admitted=admit,
+            runner=run, verify_receipts=verify,
+        )
+        assert result["run_count"] == 1
+        assert result["results"][1]["status"] == "baseline_not_verified"
 
 
 def test_unverified_baseline_never_starts_optimization(tmp_path):
@@ -267,7 +296,8 @@ def test_scheduler_skips_only_a_trusted_verified_result(tmp_path):
     store.record_experiment(
         baseline["candidate"], baseline["spec"],
         evidence=TrustedRecipeEvidence._from_trusted_caller([
-            _measurement(baseline["candidate"], baseline["spec"], experiment_id=baseline_id),
+            {**_measurement(baseline["candidate"], baseline["spec"], experiment_id=baseline_id),
+             "measurement_id": f"measurement-{i}", "receipt_sha256": f"{i:064x}"} for i in range(3)
         ]),
     )
     calls: list[str] = []
@@ -276,7 +306,9 @@ def test_scheduler_skips_only_a_trusted_verified_result(tmp_path):
     result = run_recipe_experiment_schedule(
         store, [baseline, tuned],
         authorized_experiment_ids={baseline_id, canonical_experiment_identity(tuned["candidate"], tuned["spec"])},
-        max_experiments=2, is_installed_and_admitted=admit, runner=run, verify_receipts=verify,
+        max_experiments=2, baseline_policy={"quality_floor": 0.9, "maximum_quality_spread": 0.02,
+                                           "maximum_duration_ratio": 1.1},
+        is_installed_and_admitted=admit, runner=run, verify_receipts=verify,
     )
 
     assert [row["status"] for row in result["results"]] == ["verified_result_exists", "unverified_attempt"]
@@ -384,13 +416,15 @@ def test_scheduler_binds_callbacks_and_records_to_prepared_snapshot(tmp_path):
 
     def verify(candidate, spec, experiment_id, run_result):
         observe("verify", candidate, spec, experiment_id)
-        measurement = _measurement(candidate, spec)
+        measurements = [{**_measurement(candidate, spec), "measurement_id": f"measurement-{i}",
+                         "receipt_sha256": f"{i:064x}"} for i in range(3)]
         candidate["recipe"]["threads"] = 300
         spec["seed"] = 300
-        return [measurement]
+        return measurements
 
     result = run_recipe_experiment_schedule(
         store, supplied, authorized_experiment_ids=set(identities), max_experiments=2,
+        baseline_policy={"quality_floor": 0.9, "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1},
         is_installed_and_admitted=admit, runner=run, verify_receipts=verify,
     )
 
@@ -499,13 +533,15 @@ def test_scheduler_binds_callbacks_and_records_to_prepared_snapshot(tmp_path):
 
     def verify(candidate, spec, experiment_id, run_result):
         observe("verify", candidate, spec, experiment_id)
-        measurement = _measurement(candidate, spec)
+        measurements = [{**_measurement(candidate, spec), "measurement_id": f"measurement-{i}",
+                         "receipt_sha256": f"{i:064x}"} for i in range(3)]
         candidate["recipe"]["threads"] = 300
         spec["seed"] = 300
-        return [measurement]
+        return measurements
 
     result = run_recipe_experiment_schedule(
         store, supplied, authorized_experiment_ids=set(identities), max_experiments=2,
+        baseline_policy={"quality_floor": 0.9, "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1},
         is_installed_and_admitted=admit, runner=run, verify_receipts=verify,
     )
 
