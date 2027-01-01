@@ -426,20 +426,23 @@ def _grouped_regularization(rows: list[dict[str, Any]], options: list[str], seed
     candidates = []
     for weighting in ("inverse_frequency", "uniform"):
         for l2 in (default, 1e-2):
-            loss = count = 0
-            for fold, (fit, held) in enumerate(partitions):
-                bias, weights = _fit(fit, options, seed=seed + fold, epochs=80, l2=l2,
-                                     class_weighting=weighting)
-                for row in held:
-                    probs = _predict(row["features"], bias, weights, _legal_options(row, options), 1.0)
-                    loss -= math.log(max(1e-12, probs[row["label"]]))
-                    count += 1
-            candidates.append({"l2": l2, "class_weighting": weighting, "mean_log_loss": loss / count})
+            for rate in (0.15, 0.45):
+                loss = count = 0
+                for fold, (fit, held) in enumerate(partitions):
+                    bias, weights = _fit(fit, options, seed=seed + fold, epochs=80, l2=l2,
+                                         learning_rate=rate, class_weighting=weighting)
+                    for row in held:
+                        probs = _predict(row["features"], bias, weights, _legal_options(row, options), 1.0)
+                        loss -= math.log(max(1e-12, probs[row["label"]]))
+                        count += 1
+                candidates.append({"l2": l2, "class_weighting": weighting, "learning_rate": rate,
+                                   "mean_log_loss": loss / count})
     selected = min(candidates, key=lambda candidate: (candidate["mean_log_loss"], candidate["l2"],
-                                                       candidate["class_weighting"]))
+                                                       candidate["class_weighting"], candidate["learning_rate"]))
     return selected["l2"], {"status": "selected", "folds": 3, "groups": len(groups),
                             "epochs_per_fold": 80, "candidates": candidates, "selected_l2": selected["l2"],
-                            "selected_class_weighting": selected["class_weighting"]}
+                            "selected_class_weighting": selected["class_weighting"],
+                            "selected_learning_rate": selected["learning_rate"]}
 
 
 def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17, evaluate_test: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -451,8 +454,9 @@ def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17, ev
     splits = {name: [row for row in rows if row["split"] == name] for name in _SPLITS}
     l2, grouped_validation = _grouped_regularization(splits["train"], options, seed)
     weighting = grouped_validation.get("selected_class_weighting", "inverse_frequency")
+    rate = grouped_validation.get("selected_learning_rate", 0.15)
     bias, weights = _fit([row for row in splits["train"] if row["label"] is not None], options,
-                         seed=seed, l2=l2, class_weighting=weighting)
+                         seed=seed, l2=l2, learning_rate=rate, class_weighting=weighting)
     temperature, min_probability, dev = _dev_thresholds(splits["dev"], bias, weights, options)
     # Test data is touched only here, after every train/dev parameter is fixed.
     test = _metrics(splits["test"], bias, weights, options, temperature, min_probability, dev["min_margin"]) if evaluate_test else None
@@ -464,7 +468,7 @@ def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17, ev
     report = {
         "schema_version": 1, "role": role, "dataset_manifest_sha256": dataset_sha,
         "recipe": {"algorithm": "sparse-multinomial-logistic-sgd", "epochs": 400,
-                   "learning_rate": 0.15, "l2": l2, "class_weighting": weighting},
+                   "learning_rate": rate, "l2": l2, "class_weighting": weighting},
         "grouped_validation": grouped_validation,
         "seed": seed, "split_counts": {key: len(value) for key, value in splits.items()},
         "group_counts": {key: len({row["group_id"] for row in value}) for key, value in splits.items()},
