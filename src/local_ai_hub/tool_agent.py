@@ -248,6 +248,94 @@ def _bootstrap_prompt_projection(bootstrap: dict[str, Any]) -> dict[str, Any]:
     return {**bootstrap, "code_index": prompt_graph}
 
 
+def _bounded_ordinary_bootstrap(bootstrap: dict[str, Any], max_chars: int) -> str | None:
+    """Bound known automatic evidence lists without clipping JSON or source status.
+
+    Only the ordinary two-result bootstrap is projected here. All other
+    fields (including freshness, coverage and result counts) remain intact.
+    """
+    if set(bootstrap) != {"deterministic", "code_index"}:
+        return None
+    deterministic, graph = bootstrap["deterministic"], bootstrap["code_index"]
+    if (not isinstance(deterministic, dict) or not isinstance(graph, dict)
+            or deterministic.get("direct_answer") is not False
+            or type(deterministic.get("success")) is not bool
+            or type(graph.get("success")) is not bool
+            or "exact_duplicate_rows_at" in graph):
+        return None
+    original = json_dumps(bootstrap, ensure_ascii=False, separators=(",", ":"), default=str)
+    if len(original) <= max_chars:
+        return original
+
+    packed: dict[str, Any] = {"deterministic": dict(deterministic), "code_index": dict(graph)}
+    omitted: dict[str, int] = {}
+    groups: list[tuple[list[Any], list[Any], str]] = []
+
+    def add_lists(source: dict[str, Any], target: dict[str, Any], prefix: str,
+                  names: tuple[str, ...]) -> bool:
+        for name in names:
+            if name not in source:
+                continue
+            rows = source[name]
+            if not isinstance(rows, list) or not all(
+                isinstance(row, str if name == "test_candidates" else dict) for row in rows
+            ):
+                return False
+            path = prefix + "." + name
+            target[name] = []
+            omitted[path] = len(rows)
+            groups.append((rows, target[name], path))
+        return True
+
+    if not add_lists(deterministic, packed["deterministic"], "deterministic",
+                     ("evidence", "facts", "dependencies", "test_candidates")):
+        return None
+    if not add_lists(graph, packed["code_index"], "code_index", ("symbols", "references", "edges")):
+        return None
+    nested = deterministic.get("code_index")
+    if isinstance(nested, dict):
+        packed["deterministic"]["code_index"] = dict(nested)
+        if not add_lists(nested, packed["deterministic"]["code_index"], "deterministic.code_index",
+                         ("symbols", "references", "edges")):
+            return None
+    if not any(omitted.values()):
+        return None
+    packed["prompt_projection"] = {
+        "complete": False, "counts_scope": "original_source_results",
+        "omitted_rows": omitted,
+    }
+
+    def render() -> str:
+        # The original small payload keeps its configured serializer. Only
+        # the new bounded projection must itself contain strict JSON types.
+        return json.dumps(packed, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+    try:
+        if len(render()) > max_chars:
+            # Do not silently drop independent status or unsupported metadata.
+            return None
+        # Offer each evidence list one row per rank before allocating more
+        # room to a single list. Retain the original within-list order.
+        for rank in range(max(len(rows) for rows, _, _ in groups)):
+            for rows, retained, path in groups:
+                if rank >= len(rows):
+                    continue
+                retained.append(rows[rank])
+                omitted[path] -= 1
+                try:
+                    fits = len(render()) <= max_chars
+                except (TypeError, ValueError, RecursionError):
+                    fits = False
+                if not fits:
+                    retained.pop()
+                    omitted[path] += 1
+        if not any(omitted.values()):
+            return None
+        return render()
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
 class ToolAwareLocalAgent:
     """Bounded read-only Ollama agent loop over Local AI Hub's own cached tooling."""
 
@@ -848,7 +936,13 @@ class ToolAwareLocalAgent:
             if prepared_bootstrap:
                 prompt_bootstrap = (prepared_bootstrap if bootstrap_snapshot else
                                     _bootstrap_prompt_projection(prepared_bootstrap))
-                context_parts.append("PRECOMPUTED INTELLIGENCE:\n" + self._trim(prompt_bootstrap))
+                bounded_bootstrap = (
+                    _bounded_ordinary_bootstrap(prompt_bootstrap, self.max_tool_chars)
+                    if not bootstrap_snapshot and prompt_bootstrap is prepared_bootstrap else None
+                )
+                context_parts.append("PRECOMPUTED INTELLIGENCE:\n" + (
+                    bounded_bootstrap if bounded_bootstrap is not None else self._trim(prompt_bootstrap)
+                ))
             if seed_context:
                 context_parts.append(f"SEED EVIDENCE:\n{seed_context}")
             package = build_prompt(
