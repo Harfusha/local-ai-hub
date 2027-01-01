@@ -8,18 +8,31 @@ from typing import Any
 from .budget import estimate_tokens
 
 
-def _bound_diagnostic_excerpt(lines: list[str], target_tokens: int, needles: tuple[str, ...]) -> str:
+_FAILURE_NEEDLES = ("error", "fatal", "exception", "traceback", "failed", "failure",
+                    "assert", "panic", "timeout", "segfault")
+_OTHER_DIAGNOSTIC_NEEDLES = ("warning", "passed", "success")
+
+
+def _diagnostic_priority(line: str) -> int:
+    low = line.lower()
+    if any(needle in low for needle in _FAILURE_NEEDLES):
+        return 0
+    return 2 if any(needle in low for needle in _OTHER_DIAGNOSTIC_NEEDLES) else 3
+
+
+def _bound_diagnostic_excerpt(
+    lines: list[str], target_tokens: int, priorities: list[int], *, selection_truncated: bool,
+) -> str:
     """Keep long log lines from defeating the requested output budget."""
     text = "\n".join(lines)
     budget = max(128, target_tokens)
-    if estimate_tokens(text) <= budget:
-        return text
     marker = "[... diagnostic excerpt truncated ...]"
+    complete = text + "\n" + marker if selection_truncated else text
+    if estimate_tokens(complete) <= budget:
+        return complete
     byte_limit = int(budget * 3.4)
     remaining = byte_limit - len(marker.encode("utf-8")) - 1
-    order = sorted(range(len(lines)), key=lambda i: (
-        not any(needle in lines[i].lower() for needle in needles), i
-    ))
+    order = sorted(range(len(lines)), key=lambda i: (priorities[i], i))
     kept = {}
     for index in order:
         if remaining < 8:
@@ -88,32 +101,47 @@ def compress_diagnostic_text(text: str, target_tokens: int = 650) -> dict[str, A
             "original_lines": len(lines), "selected_lines": len(compact_json.splitlines()),
         }
     budget_lines = max(12, int(target_tokens * 4 / 90))
-    needles = ("error", "fatal", "exception", "traceback", "failed", "failure", "warning", "assert", "panic", "timeout", "segfault", "passed", "success")
-    diagnostic = sum(1 for line in lines[:2000] if any(n in line.lower() for n in needles))
+    diagnostic = sum(1 for line in lines[:2000] if _diagnostic_priority(line) < 3)
     repetitive = 1.0 - (len(set(lines[:5000])) / max(1, min(len(lines), 5000)))
     if diagnostic == 0 and repetitive < 0.18:
         return {"success": False, "confidence": 0.2, "reason": "narrative/non-diagnostic input"}
-    selected: list[str] = []
     seen: Counter[str] = Counter()
-    important_idx = [i for i, line in enumerate(lines) if any(n in line.lower() for n in needles)]
+    important_idx = [i for i, line in enumerate(lines) if _diagnostic_priority(line) < 3]
     indices: set[int] = set()
     for i in important_idx:
         indices.update(range(max(0, i - 1), min(len(lines), i + 2)))
     indices.update(range(min(6, len(lines))))
     indices.update(range(max(0, len(lines) - 6), len(lines)))
+    # Select distinct failure lines before repeated failures, other diagnostics
+    # and context. Bound the candidate lists and render in original source order.
+    groups: list[list[int]] = [[], [], [], []]
+    eligible = 0
+    counts = Counter(lines)
     for i in sorted(indices):
         line = lines[i]
-        seen[line] += 1
-        if seen[line] > 2:
-            continue
-        selected.append(f"{i+1}: {line}")
-        if len(selected) >= budget_lines:
-            break
-    repeats = [(line, count) for line, count in Counter(lines).most_common(8) if count > 2]
+        if counts[line] > 1:
+            seen[line] += 1
+            if seen[line] > 2:
+                continue
+        priority = _diagnostic_priority(line)
+        if priority == 0 and seen[line] > 1:
+            priority = 1
+        eligible += 1
+        if len(groups[priority]) < budget_lines:
+            groups[priority].append(i)
+    ranked = [(priority, i) for priority, group in enumerate(groups) for i in group][:budget_lines]
+    ranked.sort(key=lambda item: item[1])
+    selected = [f"{i+1}: {lines[i]}" for _, i in ranked]
+    priorities = [priority for priority, _ in ranked]
+    repeats = [(line, count) for line, count in counts.most_common(8) if count > 2]
     if repeats:
-        selected.append("REPEATED: " + "; ".join(f"{count}x {line[:120]}" for line, count in repeats))
+        summary = "REPEATED: " + "; ".join(f"{count}x {line[:120]}" for line, count in repeats)
+        selected.append(summary)
+        priorities.append(max(1, _diagnostic_priority(summary)))
     confidence = min(0.98, 0.82 + min(0.12, diagnostic * 0.01) + min(0.04, repetitive * 0.08))
-    excerpt = _bound_diagnostic_excerpt(selected, target_tokens, needles)
+    excerpt = _bound_diagnostic_excerpt(
+        selected, target_tokens, priorities, selection_truncated=eligible > len(ranked),
+    )
     truncated = excerpt != "\n".join(selected)
     return {
         "success": True,
