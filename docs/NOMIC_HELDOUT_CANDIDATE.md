@@ -198,7 +198,11 @@ The finalizer checks the complete inventory before indexing and again under
 all workspace locks after indexing, including workspaces with zero standalone
 sources. It matches each receipt once by source ID and compares every field
 and type. A change in enumeration order is harmless. Missing, duplicate or
-changed receipts invalidate the stage.
+changed receipts invalidate the stage. The service rechecks the inventory
+after owner cleanup, then compares the verified workspace and standalone
+counts with the finalizer result. An unreadable inventory or expired request
+prevents owner admission. Waiting for the registered route consumes the
+remaining timeout.
 
 A fresh replay creates its own first generation and timestamp. The finalizer
 checks the returned receipt, the number of embedded chunks, and the staged

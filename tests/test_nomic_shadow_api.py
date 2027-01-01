@@ -321,7 +321,8 @@ class ShadowServiceTests(unittest.TestCase):
                                  workspace_entries[0]["root"]))
             return {"success": True, "candidate_only": True, "production_authorized": False,
                     "activation_allowed": False, "full_coverage_verified": False,
-                    "owner_receipt_verified": True}
+                    "owner_receipt_verified": True, "standalone_inventory_verified": True,
+                    "standalone_receipt_count": 0, "workspace_count": 1}
 
         with patch.object(service_repository, "current_execution_budget", return_value=object()), \
              patch.object(embeddings, "EmbeddingModel", self._Owner), \
@@ -335,6 +336,83 @@ class ShadowServiceTests(unittest.TestCase):
         self.assertEqual(result["source_count"], 0)
         self.assertFalse(result["qualified"])
         self.assertFalse(result["activation_allowed"])
+
+    def test_inventory_read_error_holds_before_owner_admission(self):
+        import sqlite3
+
+        service = self._service(None)
+        service.preprocessor._connect = Mock(side_effect=sqlite3.OperationalError("locked"))
+        service._run_embedding_route = Mock(return_value={})
+        result = self._call(service)
+        service._run_embedding_route.assert_not_called()
+        self.assertEqual(result["error_code"], "nomic_shadow_source_inventory_unknown")
+        self.assertTrue(result["operation_not_started"])
+
+    def test_authorization_expiring_during_inventory_never_dispatches(self):
+        now = datetime.now(timezone.utc)
+        service = self._service({"status": "verified", "count": 0, "receipts": []})
+        service._run_embedding_route = Mock(return_value={})
+        with patch("datetime.datetime", wraps=datetime) as clock:
+            clock.now.side_effect = [now, now + timedelta(minutes=10)]
+            result = self._call(service)
+        service._run_embedding_route.assert_not_called()
+        self.assertEqual(result["error_code"], "nomic_shadow_request_expired")
+        self.assertTrue(result["operation_not_started"])
+
+    def test_expiry_in_route_queue_does_not_start_native_owner(self):
+        now = datetime.now(timezone.utc)
+        service = self._service({"status": "verified", "count": 0, "receipts": []})
+        with patch("datetime.datetime", wraps=datetime) as clock, patch.object(
+                nomic_candidate_execution, "run_nomic_shadow_index_candidate") as runner:
+            clock.now.side_effect = [now, now, now + timedelta(minutes=10)]
+            result = self._call(service)
+        runner.assert_not_called()
+        self.assertEqual(result["error_code"], "nomic_shadow_request_expired")
+
+    def test_inventory_order_is_irrelevant_but_each_id_must_be_unique(self):
+        rows = [{"source_id": "doc-b", "generation": 2}, {"source_id": "doc-a", "generation": 1}]
+        service = self._service({"status": "verified", "count": 2, "receipts": rows})
+
+        def runner(*args, **kwargs):
+            rows.reverse()
+            return {"success": True, "candidate_only": True, "production_authorized": False,
+                    "activation_allowed": False, "full_coverage_verified": False,
+                    "owner_receipt_verified": True, "standalone_inventory_verified": True,
+                    "workspace_count": 1, "standalone_receipt_count": 2}
+
+        with patch.object(nomic_candidate_execution, "run_nomic_shadow_index_candidate", runner):
+            result = self._call(service)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(result["source_count"], 2)
+
+    def test_unknown_or_duplicate_source_identity_stops_before_admission(self):
+        for rows in ([{}], [{"source_id": ""}], [{"source_id": 1}],
+                     [{"source_id": "doc-a"}, {"source_id": "doc-a"}]):
+            with self.subTest(rows=rows):
+                service = self._service({"status": "verified", "count": len(rows), "receipts": rows})
+                service._run_embedding_route = Mock(return_value={})
+                result = self._call(service)
+                service._run_embedding_route.assert_not_called()
+                self.assertEqual(result["error_code"], "nomic_shadow_source_inventory_unknown")
+
+    def test_contradictory_producer_counts_cannot_be_relabelled_as_prepared(self):
+        service = self._service({"status": "verified", "count": 0, "receipts": []})
+        completed = {"success": True, "candidate_only": True, "production_authorized": False,
+                     "activation_allowed": False, "full_coverage_verified": False,
+                     "owner_receipt_verified": True, "standalone_inventory_verified": True,
+                     "workspace_count": 1, "standalone_receipt_count": 0,
+                     "index_path": "private-stage.sqlite3", "artifact_binding": {"artifact_sha256": "a" * 64}}
+        for change in ({"standalone_receipt_count": False}, {"standalone_receipt_count": 1},
+                       {"workspace_count": True}, {"workspace_count": 2},
+                       {"standalone_inventory_verified": False}):
+            with self.subTest(change=change), patch.object(
+                    nomic_candidate_execution, "run_nomic_shadow_index_candidate",
+                    return_value={**completed, **change}):
+                result = self._call(service)
+                self.assertFalse(result["success"])
+                self.assertTrue(result["stale_candidate_retained"])
+                self.assertFalse(result["activation_allowed"])
+                self.assertNotIn("source_count", result)
 
     def test_post_cleanup_source_changes_withhold_success_and_keep_artifact(self):
         for fault in ("same_id", "addition", "unknown", "bad_count", "unreadable"):
@@ -393,7 +471,7 @@ class ShadowServiceTests(unittest.TestCase):
         self.assertFalse(result["activation_allowed"])
 
     def test_admitted_owner_is_passed_to_final_producer(self):
-        receipt = {"schema": "hub-rag-original-document-source/1", "workspace": WORKSPACE,
+        receipt = {"source_id": "doc-a", "schema": "hub-rag-original-document-source/1", "workspace": WORKSPACE,
                    "path": "doc:Example", "root_path_sha256": "d" * 64}
         service = self._service({"status": "verified", "count": 1, "receipts": [receipt]})
         observed = []
@@ -408,7 +486,8 @@ class ShadowServiceTests(unittest.TestCase):
             config["mutated_by_test"] = True
             return {"success": True, "candidate_only": True, "production_authorized": False,
                     "activation_allowed": False, "full_coverage_verified": False,
-                    "owner_receipt_verified": True, "source_count": 1}
+                    "owner_receipt_verified": True, "standalone_inventory_verified": True,
+                    "standalone_receipt_count": 1, "workspace_count": 1}
 
         with patch.object(service_repository, "current_execution_budget", return_value=object()), \
              patch.object(embeddings, "EmbeddingModel", self._Owner), \
@@ -438,7 +517,8 @@ class ShadowServiceTests(unittest.TestCase):
             captured.extend(workspace_entries)
             return {"success": True, "candidate_only": True, "production_authorized": False,
                     "activation_allowed": False, "full_coverage_verified": False,
-                    "owner_receipt_verified": True}
+                    "owner_receipt_verified": True, "standalone_inventory_verified": True,
+                    "standalone_receipt_count": 0, "workspace_count": 2}
 
         with patch.object(service_repository, "current_execution_budget", return_value=object()), \
              patch.object(embeddings, "EmbeddingModel", self._Owner), \
@@ -480,7 +560,7 @@ class ShadowServiceTests(unittest.TestCase):
         self.assertFalse(result["activation_allowed"])
 
     def test_malformed_runner_result_is_uncertain_hold(self):
-        receipt = {"schema": "hub-rag-original-document-source/1", "workspace": WORKSPACE,
+        receipt = {"source_id": "doc-a", "schema": "hub-rag-original-document-source/1", "workspace": WORKSPACE,
                    "path": "doc:Example", "root_path_sha256": "d" * 64}
         service = self._service({"status": "verified", "count": 1, "receipts": [receipt]})
         with patch.object(service_repository, "current_execution_budget", return_value=object()), \

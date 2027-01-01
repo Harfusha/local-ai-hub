@@ -514,11 +514,20 @@ class ServiceRepositoryMixin:
         from datetime import datetime, timedelta, timezone
         from .cache import stable_hash
 
-        def verified_inventory(value: Any) -> bool:
-            return (type(value) is dict and value.get("status") == "verified"
-                    and type(value.get("receipts")) is list and type(value.get("count")) is int
-                    and value["count"] == len(value["receipts"])
-                    and all(type(receipt) is dict for receipt in value["receipts"]))
+        def inventory_digest(value: Any) -> str | None:
+            if (type(value) is not dict or value.get("status") != "verified"
+                    or type(value.get("receipts")) is not list or type(value.get("count")) is not int
+                    or value["count"] != len(value["receipts"]) or value["count"] > 10_000):
+                return None
+            # The finalizer also compares by source ID. SQL enumeration order
+            # may change during owner cleanup without any source changing.
+            by_id = {}
+            for receipt in value["receipts"]:
+                source_id = receipt.get("source_id") if type(receipt) is dict else None
+                if type(source_id) is not str or not source_id.strip() or source_id in by_id:
+                    return None
+                by_id[source_id] = receipt
+            return stable_hash(by_id)
 
         def held(code: str, *, unknown: bool = False) -> dict[str, Any]:
             result = {"success": False, "error_code": code, "candidate_only": True,
@@ -611,25 +620,34 @@ class ServiceRepositoryMixin:
                 inventory = selected_rag.list_original_document_source_receipts(
                     entry_workspace, standalone_only=True,
                 )
-                if not verified_inventory(inventory):
+                digest = inventory_digest(inventory)
+                if digest is None:
                     return held("nomic_shadow_source_inventory_unknown")
-                count += len(inventory["receipts"])
-                original_receipts[entry_workspace] = stable_hash(inventory["receipts"])
+                count += inventory["count"]
+                original_receipts[entry_workspace] = digest
                 workspace_entries.append({"workspace": entry_workspace, "root": root,
                                           "source_store": selected_rag,
                                           "source_receipts": inventory["receipts"]})
                 if isinstance(rag, RAGWorkspaceRouter):
                     route_before[entry_workspace] = rag.route_profile(entry_workspace)
-        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError):
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError, sqlite3.Error):
             return held("nomic_shadow_source_inventory_unknown")
 
         from .nomic_candidate_execution import run_nomic_shadow_index_candidate
         from .nomic_shadow_producer import produce_nomic_shadow_final_index_set
-        timeout = min(float(wait_timeout), max(0.001, (expiry - datetime.now(timezone.utc)).total_seconds()))
+        timeout = min(float(wait_timeout), (expiry - datetime.now(timezone.utc)).total_seconds())
+        if timeout <= 0:
+            return held("nomic_shadow_request_expired")
+        route_deadline = time.monotonic() + timeout
 
         def run_candidate(shutdown: threading.Event) -> dict[str, Any]:
+            remaining = min(route_deadline - time.monotonic(),
+                            (expiry - datetime.now(timezone.utc)).total_seconds())
+            if remaining <= 0:
+                return held("nomic_shadow_request_expired")
             linked = _LinkedCancelEvent(threading.Event(), lambda: (
-                shutdown.is_set() or (cancel_event is not None and cancel_event.is_set())))
+                shutdown.is_set() or (cancel_event is not None and cancel_event.is_set())
+                or time.monotonic() >= route_deadline or datetime.now(timezone.utc) >= expiry))
 
             def produce(admitted_owner: Any, *, deadline: float, should_stop: Any) -> dict[str, Any]:
                 if linked.is_set() or should_stop():
@@ -641,7 +659,7 @@ class ServiceRepositoryMixin:
                 )
 
             result = run_nomic_shadow_index_candidate(
-                owner, priority=priority, wait_timeout_seconds=timeout,
+                owner, priority=priority, wait_timeout_seconds=remaining,
                 cancel_event=linked, callback=produce,
             )
             if linked.is_set() and isinstance(result, dict):
@@ -682,12 +700,19 @@ class ServiceRepositoryMixin:
                 try:
                     current = entry["source_store"].list_original_document_source_receipts(
                         ws, standalone_only=True)
-                    if not verified_inventory(current):
+                    digest = inventory_digest(current)
+                    if digest is None:
                         return stale_candidate("nomic_shadow_source_inventory_unknown", result)
-                    if stable_hash(current["receipts"]) != original_receipts[ws]:
+                    if digest != original_receipts[ws]:
                         return stale_candidate("nomic_shadow_source_inventory_changed", result)
                 except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError, sqlite3.Error):
                     return stale_candidate("nomic_shadow_source_inventory_unknown", result)
+            if (result.get("standalone_inventory_verified") is not True
+                    or type(result.get("workspace_count")) is not int
+                    or result["workspace_count"] != len(workspace_entries)
+                    or type(result.get("standalone_receipt_count")) is not int
+                    or result["standalone_receipt_count"] != count):
+                return stale_candidate("nomic_shadow_inventory_summary_mismatch", result)
             # This count covers standalone receipts; finalizer rebuilds project rows.
             return {**result, "qualified": False, "source_count": count}
         except Exception:
