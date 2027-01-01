@@ -65,3 +65,10 @@ revision = "sha256:<64-hex-digits>"
 model = "PINNED-LOCAL-MODEL-ID"
 revision = "sha256:<64-hex-digits>"
 ```
+
+Set `enabled = true` only after a pinned global route or at least one pinned
+per-task route is configured. A configured route does not start inference by
+itself. The worker still requires resource admission. Metadata capture records
+aggregate observations without personal content. Personal content capture
+requires the explicit personal mode and configured roots. A teacher route does
+not grant consent to capture personal data.
