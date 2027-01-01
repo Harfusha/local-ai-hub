@@ -64,6 +64,16 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
             )
         elif value.get("qualified_recipe_version") is not None:
             raise ValueError("recipe_qualified_version_state_unavailable")
+    if candidate_catalog == "selected_stock_models" and role.strip() != "preprocessing" and state_dir is not None:
+        from local_ai_hub.recipe_nomic_publication import owned_qualified_stock_candidates
+        if not Path(state_dir).is_absolute():
+            raise ValueError("--state-dir must be an absolute path")
+        candidates = owned_qualified_stock_candidates(
+            Path(state_dir), candidates, hardware=hardware, trusted_public_keys=trusted_public_keys,
+            preferred_version=value.get("qualified_recipe_version"), incompatible_recipes=incompatible_recipes,
+        )
+    elif candidate_catalog == "selected_stock_models" and role.strip() != "preprocessing" and value.get("qualified_recipe_version") is not None:
+        raise ValueError("recipe_qualified_version_state_unavailable")
     measurements = value.get("measurements", [])
     if not isinstance(measurements, list) or not all(isinstance(item, dict) for item in measurements):
         raise ValueError("measurements must be a list of JSON objects")

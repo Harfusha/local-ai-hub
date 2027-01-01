@@ -47,6 +47,7 @@ def _signed_qualification_measurement(record: dict) -> dict | None:
 def owned_qualified_stock_candidates(
     state_dir: Path, candidates: list[dict], *, trusted_public_keys: tuple[str, ...] = (),
     hardware: dict | None = None, preferred_version: str | None = None,
+    incompatible_recipes: list[dict] | None = None,
 ) -> list[dict]:
     """Overlay exact stock recipes only after verifying a trusted signature."""
     from .recipe_qualification_signatures import bundled_signed_recipes, verify_recipe_record
@@ -79,9 +80,25 @@ def owned_qualified_stock_candidates(
                    and row["recipe"] == candidate.get("recipe")
                    and (preferred_version is None or row["version"] == preferred_version)]
         if hardware is not None:
-            matches = [row for row in matches if not _qualified_portable_failures(
-                {**candidate, "qualified_portable_requirements": row["qualification_review"]["portable_requirements"]},
-                hardware) and _signed_qualification_measurement(row) is not None]
+            compatible = []
+            for row in matches:
+                if _signed_qualification_measurement(row) is None:
+                    continue
+                requirements = row["qualification_review"]["portable_requirements"]
+                failures = _qualified_portable_failures(
+                    {**candidate, "qualified_portable_requirements": requirements}, hardware)
+                if failures:
+                    if incompatible_recipes is not None:
+                        incompatible_recipes.append({
+                            "candidate_id": candidate["id"], "model_id": candidate.get("model_id"),
+                            "backend_id": candidate.get("backend_id"), "recipe": dict(row["recipe"]),
+                            "differences": failures, "resource_gaps": [], "qualification_evidence": "signed_verified",
+                            "qualified_version": row["version"], "portable_requirements": requirements,
+                            "compatible_on_this_host": False, "activation_authorized": False,
+                        })
+                else:
+                    compatible.append(row)
+            matches = compatible
         measurements = [(row, _signed_qualification_measurement(row)) for row in matches]
         if hardware is not None and len({m["comparison_key"] for _, m in measurements}) > 1:
             measurements = []

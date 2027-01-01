@@ -12,7 +12,6 @@ from .recipe_candidate_store import RecipeCandidateStore
 from .recipe_discovery import _qualified_portable_failures
 from .recipe_metrics import aggregate_optional
 from .recipe_qualification_gate import valid_portable_requirements
-from .recipe_qualification_signatures import bundled_signed_recipes, verify_recipe_record
 from .recipe_stock_command import catalog_recipe_variant
 
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -77,6 +76,7 @@ def qualified_preprocessing_candidates(state: Path, candidates: list[dict], hard
                                        preferred_version: str | None = None,
                                        incompatible_recipes: list[dict] | None = None) -> list[dict]:
     """Use only signed, compatible catalog variants; leave ambiguous workloads unselected."""
+    from .recipe_qualification_signatures import bundled_signed_recipes, verify_recipe_record
     if preferred_version is not None and (not isinstance(preferred_version, str) or not _SHA.fullmatch(preferred_version)):
         raise ValueError("recipe_qualified_version_invalid")
     records = [row for row in RecipeCandidateStore(state).list_versions()
