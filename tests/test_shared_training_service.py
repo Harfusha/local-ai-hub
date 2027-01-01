@@ -60,7 +60,7 @@ def job(tmp_path):
     return store, manifest, approved, splits
 
 
-def test_nomic_reused_job_checks_model_tree_after_restart(tmp_path):
+def test_nomic_reused_job_checks_model_tree_after_restart(tmp_path, monkeypatch):
     from tools.model_training.nomic_training_runner import _tree_fingerprint
     from tools.model_training.orchestrator_adapters import NOMIC_TRAINING_TASK
 
@@ -84,12 +84,25 @@ def test_nomic_reused_job_checks_model_tree_after_restart(tmp_path):
     (directory / "training_receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
     database = tmp_path / "pipeline.sqlite3"
     service = SharedTrainingService(database, admit=lambda _: True, model_store=store)
+    approved = tmp_path / "approved.json"
+    approved.write_text("synthetic", encoding="utf-8")
+    monkeypatch.setattr("tools.model_training.pipeline_nomic_export.validate_nomic_training_approval",
+                        lambda *_: approved)
     service.orchestrator._trainers[NOMIC_TRAINING_TASK] = lambda _: {"training_receipt": receipt}
     service.orchestrator.enqueue("fixture", {"trainer": NOMIC_TRAINING_TASK, "run_manifest_path": str(manifest),
-        "dataset_path": str(dataset), "dataset_sha256": dataset_sha, "base_model_revision": "a" * 40}, manifest_sha)
+        "approved_manifest_path": str(approved), "dataset_path": str(dataset), "dataset_sha256": dataset_sha,
+        "base_model_revision": "a" * 40}, manifest_sha)
     assert service.run("fixture")["state"] == "complete"
     restarted = SharedTrainingService(database, admit=lambda _: False, model_store=store)
     assert restarted.run("fixture")["reused"] is True
+
+    def reject_approval(*_):
+        raise ValueError("approval changed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("tools.model_training.pipeline_nomic_export.validate_nomic_training_approval", reject_approval)
+        with pytest.raises(ValueError, match="approval changed"):
+            restarted.run("fixture")
     (model / "weights.fixture").write_bytes(b"changed")
     with pytest.raises(ValueError, match="fingerprint changed"):
         restarted.run("fixture")
@@ -376,3 +389,55 @@ def test_qwen_does_not_complete_with_unverifiable_training_result(job, tmp_path,
     with pytest.raises(ValueError, match="receipt identity changed"):
         service.run("fixture")
     assert service.orchestrator.store.get_job("fixture")["state"] == "failed"
+
+
+@pytest.mark.parametrize("tamper", [False, True])
+def test_nomic_first_completion_verifies_persisted_model(tmp_path, monkeypatch, tamper):
+    from tools.model_training.nomic_training_runner import _tree_fingerprint
+    from tools.model_training.orchestrator_adapters import enqueue_nomic_contrastive
+
+    store = tmp_path / "models"
+    dataset = tmp_path / "triplets.jsonl"
+    dataset.write_text("synthetic\nsynthetic\nsynthetic\n", encoding="utf-8")
+    dataset_sha = sha256_file(dataset)
+    body = {"schema": "nomic_v2_moe_training_manifest.v1", "base_model": "nomic-ai/nomic-embed-text-v2-moe",
+            "base_model_revision": "a" * 40, "dataset_input": {"sha256": dataset_sha, "row_count": 3},
+            "dataset_validation": {"valid": True, "disjoint_checks_passed": True,
+                                   "counts": {"train": 1, "validation": 1, "holdout": 1}}}
+    manifest = tmp_path / "run.json"
+    manifest.write_text(json.dumps({**body, "manifest_sha256": hashlib.sha256(json.dumps(
+        body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()}),
+        encoding="utf-8")
+    approved = tmp_path / "approved.json"
+    approved.write_text("synthetic", encoding="utf-8")
+    monkeypatch.setattr("tools.model_training.pipeline_nomic_export.validate_nomic_training_approval",
+                        lambda *_: approved)
+    manifest_sha = sha256_file(manifest)
+    run_id = hashlib.sha256((manifest_sha + dataset_sha).encode()).hexdigest()
+    directory = store / "local-ai-hub" / "trained" / "nomic-v2-moe" / run_id
+
+    def train(*args, **kwargs):
+        model = directory / "final_model"
+        model.mkdir(parents=True)
+        weights = model / "weights.fixture"
+        weights.write_bytes(b"synthetic")
+        digest, count = _tree_fingerprint(model)
+        receipt = {"task_type": "embedding_nomic_contrastive", "activated": False,
+                   "run_manifest_sha256": manifest_sha, "dataset_sha256": dataset_sha,
+                   "base_model_revision": "a" * 40, "model_tree_sha256": digest, "model_file_count": count}
+        (directory / "training_receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+        if tamper:
+            weights.write_bytes(b"changed")
+        return receipt
+
+    monkeypatch.setattr("tools.model_training.nomic_training_runner.make_local_nomic_trainer", lambda **_: train)
+    service = SharedTrainingService(tmp_path / "jobs.sqlite", admit=lambda _: True, model_store=store)
+    enqueue_nomic_contrastive(service.orchestrator, "fixture", manifest, dataset_path=dataset,
+                              approved_manifest_path=approved)
+    if tamper:
+        with pytest.raises(ValueError, match="fingerprint changed"):
+            service.run("fixture")
+        assert service.orchestrator.store.get_job("fixture")["state"] == "failed"
+    else:
+        assert service.run("fixture")["state"] == "complete"
+        assert service.run("fixture")["reused"] is True

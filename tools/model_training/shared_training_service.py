@@ -139,6 +139,12 @@ def verify_completed_nomic_job(job: dict, model_store: Path) -> None:
 
     recipe = job["recipe"]
     manifest = read_pinned_json(Path(recipe["run_manifest_path"]), job["manifest_sha256"])
+    from .pipeline_nomic_export import validate_nomic_training_approval
+
+    approved = recipe.get("approved_manifest_path")
+    if not isinstance(approved, str) or not approved.strip():
+        raise ValueError("completed Nomic approval identity unavailable")
+    validate_nomic_training_approval(manifest, approved)
     dataset_sha = manifest["dataset_input"]["sha256"]
     if (recipe.get("dataset_sha256") != dataset_sha
             or recipe.get("base_model_revision") != manifest["base_model_revision"]
@@ -237,7 +243,11 @@ class SharedTrainingService:
                 digest, recipe, _, destination, _ = _contract(**spec)
                 self.decision_outputs[recipe["trainer"]] = (
                     destination / "decision.json", destination / "training.json", digest, spec["role"])
+        def verify_nomic_result(job, receipt):
+            verify_completed_nomic_job({**job, "checkpoint": {"training_receipt": receipt}}, model_store)
+
         register_nomic_contrastive_trainer(self.orchestrator, device=nomic_device, model_store_root=model_store,
+            verify_result=verify_nomic_result,
             gpu_admission_check=lambda: self.admit({"phase": "gpu", "trainer": "embedding_nomic_contrastive"}) is True)
         register_gemma_qat_trainer(self.orchestrator,
             admitted=lambda identity: self.admit({"phase": "gpu", "trainer": GEMMA_TRAINER, "identity": identity}) is True,

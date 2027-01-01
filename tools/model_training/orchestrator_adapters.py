@@ -293,6 +293,7 @@ def register_nomic_contrastive_trainer(
     train: TrainManifest | None = None,
     device: str = "cpu",
     gpu_admission_check: Callable[[], bool] | None = None,
+    verify_result: Callable[[Mapping[str, Any], Mapping[str, Any]], None] | None = None,
     model_store_root: str | Path = "C:/AI/models",
     snapshot_root: str | Path | None = None,
     output_root: str | Path | None = None,
@@ -356,6 +357,8 @@ def register_nomic_contrastive_trainer(
             raise ValueError("trainer did not return an embedding_nomic_contrastive receipt")
         if _sha256(manifest_path) != actual_hash:
             raise ValueError("Nomic training manifest changed while trainer was running")
+        if verify_result is not None:
+            verify_result(job, receipt)
         return {
             "run_manifest_path": str(manifest_path),
             "run_manifest_sha256": actual_hash,
