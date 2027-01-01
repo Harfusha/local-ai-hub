@@ -56,7 +56,7 @@ def _valid_nomic_cpu_candidate_receipts(
         import re
         from .nomic_candidate_measurements import (
             NOMIC_CPU_HELDOUT_RUNNER_VERSION, PEAK_BASIS,
-            cpu_heldout_owner_identity, cpu_heldout_terminal_receipt,
+            cpu_heldout_terminal_receipt,
         )
         from .nomic_retrieval_config import (
             NOMIC_CPU_RUNTIME_ROSTER_SHA, parse_nomic_cpu_runtime_receipt,

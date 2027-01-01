@@ -130,6 +130,7 @@ def review_nomic_observations(
         raise ValueError("recipe_nomic_review_policy_invalid")
     identities, runs, indexes, generations, cleanups, common = set(), set(), set(), set(), set(), None
     qualities, durations, digests = [], [], []
+    runtime_binding: tuple[str, str, str] | None = None
     portable_requirements = None
     for row in observations:
         if type(row) is not dict or row.get("schema") != "hub-nomic-recipe-observation/1":
@@ -196,7 +197,7 @@ def review_nomic_observations(
         generations.add(receipt.process_generation)
         cleanups.add(receipt.cleanup_receipt_id)
         comparison_runtime = (receipt.runtime_fingerprint, receipt.host_fingerprint, receipt.cpu_capabilities_sha256)
-        if len(qualities) and comparison_runtime != runtime_binding:
+        if runtime_binding is not None and comparison_runtime != runtime_binding:
             raise ValueError("recipe_nomic_runtime_comparison_mismatch")
         runtime_binding = comparison_runtime
         qualities.append(quality)
