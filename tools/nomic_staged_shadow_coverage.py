@@ -23,9 +23,7 @@ from local_ai_hub.nomic_shadow_finalizer import (
 )
 from local_ai_hub.nomic_shadow_producer import _IDENTITY_META_KEY, _route
 from local_ai_hub.rag_storage import _require_nomic_index_leaves_ordinary, rag_index_fingerprint
-from tools.nomic_shadow_coverage import (
-    _SourceChunker, _meta, _standalone_candidate_coverage, _verify_connections, _verify_partition,
-)
+from tools.nomic_shadow_coverage import _meta, _verify_connections
 
 
 def _sha(value: Any) -> str:
@@ -231,17 +229,8 @@ def _verify_closed_stage(
             identity = staged_result["identity"]
             terminal = staged_result["owner_terminal_receipt"]
             binding = staged_result["artifact_binding"]
-            # Compare the complete global roster, including original payloads.
-            # Receipt hashes alone cannot detect a changed raw body or title.
-            from itertools import zip_longest
-
-            source_rows_sql = """SELECT workspace,path,root_path_sha256,source_id,generation,
-                raw_content_sha256,indexed_input_sha256,raw_content,title,metadata_json,
-                content_bytes,updated_at_ns FROM rag_original_sources ORDER BY workspace,path"""
-            missing = object()
-            if any(left != right for left, right in zip_longest(
-                    old.execute(source_rows_sql), new.execute(source_rows_sql), fillvalue=missing)):
-                raise ValueError("Nomic staged original source payload or roster differs")
+            # The common verifier compares both original payload rosters and
+            # replays the standalone chunks after checking the stage binding.
             rows = old.execute("""SELECT workspace,path,root_path_sha256,source_id,generation,
                 raw_content_sha256,indexed_input_sha256,content_bytes,updated_at_ns
                 FROM rag_original_sources ORDER BY workspace,source_id""").fetchall()
@@ -297,26 +286,8 @@ def _verify_closed_stage(
                 candidate_fingerprint=identity["identity_sha256"], space=identity["embedding_space_id"],
                 document_route=lambda language: _route(identity, language),
                 candidate_config=build_config, workspace_roots=workspace_roots, scan_full_projects=True,
+                standalone_snapshot=source_snapshot,
             )
-            standalone = _standalone_candidate_coverage(old, new, source_snapshot)
-            if standalone.get("status") not in ("verified", "verified_zero"):
-                raise ValueError("Nomic staged standalone source coverage differs")
-            # Hashes on chunks alone do not prove their text came from the
-            # original submission. Reconstruct the exact indexed input and
-            # replay the permitted deterministic partition for each document.
-            chunker = _SourceChunker(build_config)
-            for ws, path, title, metadata_json in old.execute(
-                    "SELECT workspace,path,title,metadata_json FROM rag_original_sources"):
-                raw = source_snapshot[(ws, path)]
-                if type(raw) is bytes:
-                    raw = raw.decode("utf-8")
-                metadata = json.loads(metadata_json)
-                parts = [f"Title: {title}"]
-                if metadata:
-                    parts.append(f"Metadata: {metadata_json}")
-                parts.append(f"Content:\n{raw.strip()}")
-                seeds = chunker._text_chunks("\n".join(parts), size=1000, overlap=100)
-                _verify_partition(new, chunker, ws, path, seeds)
     except (sqlite3.Error, TypeError, KeyError, RecursionError, json.JSONDecodeError) as exc:
         raise ValueError("Nomic staged coverage evidence is unreadable") from exc
     for path in (retained, stage):
@@ -325,7 +296,7 @@ def _verify_closed_stage(
         raise ValueError("Nomic staged or retained index changed during verification")
     if _file_sha(stage) != binding.get("artifact_sha256"):
         raise ValueError("Nomic staged artifact changed during verification")
-    return {**report, "standalone_candidate_coverage": standalone,
+    return {**report,
             "source_roster_sha256": roster, "build_fingerprint": build,
             "artifact_sha256": binding["artifact_sha256"], "candidate_only": True,
             "production_authorized": False, "activation_allowed": False,

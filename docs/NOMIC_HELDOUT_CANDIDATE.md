@@ -406,6 +406,14 @@ candidate map together. Supply `workspace_roots=` to bind those receipts to
 trusted directories. With only the indexed strings, chunk replay can succeed
 while the original submissions remain unverified.
 
+When using `scan_full_projects=True` with trusted roots, you can supply
+`standalone_snapshot` without `source_snapshot`. The directory scan checks
+project sources. The verifier then rebuilds standalone inputs from the raw
+bodies and matching titles and metadata, and replays their chunk partitions.
+The closed-stage verifier uses this same check. Inspect
+`full_scan_project_files` and `standalone_candidate_coverage` for this mode.
+`source_chunks_verified` refers only to the explicit indexed snapshot.
+
 Matching database records cannot establish that the source files are current
 or that a particular vector came from the stored text. Verify the live source
 inventory and independently reviewed retrieval results before cutover. Keep

@@ -81,10 +81,11 @@ def test_public_snapshot_verification_binds_both_read_only_databases(tmp_path, m
     from local_ai_hub.nomic_shadow_finalizer import _root_digest
     from tools import nomic_shadow_coverage as coverage
 
-    root = tmp_path.resolve()
-    legacy = {"server": {"state_dir": str(root)}}
+    root = tmp_path.resolve() / "project"
+    root.mkdir()
+    legacy = {"server": {"state_dir": str(tmp_path)}}
     proposed = {**legacy, "candidate": True}
-    paths = (root / "rag.sqlite3", root / coverage.nomic_cpu_index_filename(CANDIDATE))
+    paths = (tmp_path / "rag.sqlite3", tmp_path / coverage.nomic_cpu_index_filename(CANDIDATE))
     with closing(_db(False, "cpu")) as old, closing(_db(True, "cpu")) as new:
         _install(old, new, "cpu", "a" * 64 if wrong_root else _root_digest(root))
         for db, path in zip((old, new), paths):
@@ -119,7 +120,30 @@ def test_public_snapshot_verification_binds_both_read_only_databases(tmp_path, m
         assert report["activation_allowed"] is report["retrieval_quality_verified"] is False
         with pytest.raises(ValueError):
             verify({KEY: RAW.strip()})
+
+        # Quiescent full project scans can replay the indexed form directly
+        # from retained metadata and independently supplied original bytes.
+        def scan():
+            return coverage.verify_nomic_shadow_coverage(
+                legacy, proposed, standalone_snapshot={KEY: RAW.encode()},
+                workspace_roots={WORKSPACE: str(root)}, scan_full_projects=True)
+
+        scanned = scan()
+        assert scanned["full_scan_project_files"] == 0
+        assert scanned["standalone_source_inventory"]["payload_status"] == "matched"
+        assert scanned["standalone_candidate_coverage"]["status"] == "verified"
+        assert scanned["activation_allowed"] is False
     assert [p.read_bytes() for p in paths] == before
+
+    if not wrong_root:
+        # Even a self-consistent fragment hash cannot replace the original
+        # partition. Corrupt the disposable candidate after the read-only check.
+        replacement = "unrelated fragment"
+        with closing(sqlite3.connect(paths[1])) as db:
+            db.execute("UPDATE chunks SET text=?,content_hash=?", (replacement, _fragment_hash(replacement)))
+            db.commit()
+        with pytest.raises(ValueError, match="source"):
+            scan()
 
 
 @pytest.mark.parametrize("fault", ["missing", "extra", "whitespace", "indexed", "candidate_raw"])

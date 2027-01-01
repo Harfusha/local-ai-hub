@@ -638,8 +638,8 @@ def _standalone_candidate_coverage(
 
 def _require_original_payloads(old: sqlite3.Connection, new: sqlite3.Connection,
                                originals: Mapping[tuple[str, str], bytes | str],
-                               indexed: Mapping[tuple[str, str], bytes | str],
-                               roots: dict[str, Path]) -> None:
+                               indexed: Mapping[tuple[str, str], bytes | str] | None,
+                               roots: dict[str, Path], config: dict[str, Any]) -> None:
     """Bind the untrimmed submissions separately from the rendered chunk inputs."""
     from local_ai_hub.nomic_shadow_finalizer import _root_digest
 
@@ -651,6 +651,7 @@ def _require_original_payloads(old: sqlite3.Connection, new: sqlite3.Connection,
         # Validate both retained copies. Matching metadata alone cannot detect
         # a stale raw body or a candidate whose title has changed.
         seen = set()
+        chunker = _SourceChunker(config)
         for before, after in zip_longest(old.execute(sql), new.execute(sql)):
             if (before is None or after is None or before != after
                     or any(type(a) is not type(b) for a, b in zip(before, after))):
@@ -659,13 +660,30 @@ def _require_original_payloads(old: sqlite3.Connection, new: sqlite3.Connection,
             raw = originals.get(key)
             if type(raw) is bytes:
                 raw = raw.decode("utf-8")
-            rendered = indexed.get(key)
             if (key in seen or type(raw) is not str or raw != before[7]
                     or hashlib.sha256(raw.encode("utf-8")).hexdigest() != before[5]
-                    or type(rendered) is not str
-                    or hashlib.sha256(rendered.encode("utf-8")).hexdigest() != before[6]
                     or roots and (key[0] not in roots or _root_digest(roots[key[0]]) != before[2])):
                 raise ValueError("Nomic original source or indexed input differs")
+            if indexed is None:
+                # The full directory scan covers project files only. Rebuild
+                # each standalone seed from its exact original and fields.
+                title, metadata_json = before[8:10]
+                if type(title) is not str or type(metadata_json) is not str:
+                    raise ValueError("Nomic standalone source fields invalid")
+                metadata = json.loads(metadata_json)
+                if type(metadata) is not dict:
+                    raise ValueError("Nomic standalone source metadata invalid")
+                parts = [f"Title: {title}"]
+                if metadata:
+                    parts.append(f"Metadata: {metadata_json}")
+                parts.append(f"Content:\n{raw.strip()}")
+                rendered = "\n".join(parts)
+                seeds = chunker._text_chunks(rendered, size=1000, overlap=100)
+                _verify_partition(new, chunker, key[0], key[1], seeds)
+            else:
+                rendered = indexed.get(key)
+            if type(rendered) is not str or hashlib.sha256(rendered.encode("utf-8")).hexdigest() != before[6]:
+                raise ValueError("Nomic indexed source input differs")
             seen.add(key)
         if len(seen) != len(originals) or seen != set(originals):
             raise ValueError("Nomic standalone source roster differs")
@@ -837,9 +855,10 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
     # source_snapshot stores the indexed string for standalone documents.
     # Only an independent raw snapshot can establish the original submission.
     if standalone_snapshot is not None:
-        if not isinstance(standalone_snapshot, Mapping) or not isinstance(source_snapshot, Mapping):
-            raise ValueError("Nomic standalone verification needs raw and indexed source snapshots")
-        _require_original_payloads(old, new, standalone_snapshot, source_snapshot, verified_roots)
+        if (not isinstance(standalone_snapshot, Mapping) or candidate_config is None
+                or not (isinstance(source_snapshot, Mapping) or source_snapshot is None and scan_full_projects)):
+            raise ValueError("Nomic standalone verification needs indexed sources or a full project scan")
+        _require_original_payloads(old, new, standalone_snapshot, source_snapshot, verified_roots, candidate_config)
     standalone_inventory = _standalone_source_inventory(old, standalone_snapshot)
     standalone_coverage = _standalone_candidate_coverage(old, new, standalone_snapshot)
     if standalone_snapshot is not None and standalone_coverage["status"] not in ("verified", "verified_zero"):

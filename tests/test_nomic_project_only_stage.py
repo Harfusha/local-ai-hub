@@ -218,6 +218,8 @@ def test_admin_to_closed_stage_preserves_real_owner_receipt(tmp_path, monkeypatc
     recorded = verify_recorded_nomic_shadow_coverage(
         config, operator_summary=wire, device=device, stage_name=Path(staged[0]["index_path"]).name,
         workspace_roots={"project-only": str(root)}, source_snapshot={})
+    assert recorded["standalone_source_inventory"]["payload_status"] == "matched"
+    assert recorded["standalone_candidate_coverage"]["status"] == "verified_zero"
     assert recorded["candidate_only"] is True
     assert recorded["coverage_verified"] is True
     assert recorded["production_authorized"] is False
