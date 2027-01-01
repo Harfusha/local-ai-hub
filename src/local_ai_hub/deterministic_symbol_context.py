@@ -36,18 +36,31 @@ def build_symbol_context(
             return "", False
 
         blocks = ["\nHIERARCHICAL SYMBOLS & SIGNATURES:"]
+        # Include the caller's joining newline, then admit only complete rows.
+        # An oversized parent cannot lend context to otherwise orphaned children.
+        used = used_chars + 1 + len(blocks[0])
+        truncated = False
         for symbol in symbols:
             signature = symbol.get("signature") or f"{symbol.get('kind')} {symbol.get('name')}"
-            blocks.append(
+            parent = (
                 f"- [{symbol.get('kind')}] {symbol.get('name_path')} "
                 f"({symbol.get('path')}:{symbol.get('line')}) -> {signature}"
             )
+            if used + 1 + len(parent) > max_chars:
+                truncated = True
+                continue
+            blocks.append(parent)
+            used += 1 + len(parent)
             for child in symbol.get("children", [])[:4]:
-                blocks.append(f"    * {child.get('signature') or child.get('name')} (L{child.get('line')})")
+                child_row = f"    * {child.get('signature') or child.get('name')} (L{child.get('line')})"
+                if used + 1 + len(child_row) > max_chars:
+                    truncated = True
+                    continue
+                blocks.append(child_row)
+                used += 1 + len(child_row)
 
-        rendered = "\n".join(blocks)
-        if used_chars + 1 + len(rendered) <= max_chars:
-            return rendered, False
+        if len(blocks) > 1:
+            return "\n".join(blocks), truncated
         return "", True
     except Exception:
         return "", False
