@@ -76,7 +76,15 @@ def test_qualified_private_publish_stages_only_redacted_allowlisted_files(tmp_pa
         "schema_version": 2,
         "recommendation": "shadow_candidate",
         "activation": "not_performed",
-        "provenance": {"evidence_class": "operator-reviewed-local"},
+        "provenance": {
+            "training_run_sha256": training_sha,
+            "candidate_artifact_bundle_sha256": artifact_bundle_sha256(files),
+            "baseline_report_sha256": "c" * 64,
+            "candidate_report_sha256": "e" * 64,
+            "base_model": local_base,
+            "base_revision": "a" * 40,
+            "evidence_class": "operator-reviewed-local",
+        },
         "dataset": {"sha256": "d" * 64},
         "baseline": {"metrics": {"accuracy": 0.5}},
         "candidate": {
@@ -134,9 +142,32 @@ def test_qualified_private_publish_stages_only_redacted_allowlisted_files(tmp_pa
     monkeypatch.setitem(sys.modules, "huggingface_hub", hf_module)
     monkeypatch.setattr(publish_hf, "resolve_hf_token", lambda token: "stub-token")
 
+    approval_path = run_dir / "publish_approval.json"
+    approval["unreviewed_extra"] = "reject"
+    approval_path.write_text(json.dumps(approval), encoding="utf-8")
+    with pytest.raises(ValueError, match="fields do not match"):
+        publish_run_to_hf(run_dir, "org/candidate", dry_run=True)
+    assert captured == {}
+    approval.pop("unreviewed_extra")
+    approval_path.write_text(json.dumps(approval), encoding="utf-8")
+
     with pytest.raises(ValueError, match="publication approval visibility must be public"):
         publish_run_to_hf(run_dir, "org/candidate", private=False, dry_run=True)
     assert captured == {}
+
+    original_card = publish_hf.generate_model_card
+    original_weights = (artifact_dir / "adapter_model.safetensors").read_bytes()
+
+    def mutate_after_review(*args, **kwargs):
+        (artifact_dir / "adapter_model.safetensors").write_bytes(b"changed after approval")
+        return original_card(*args, **kwargs)
+
+    monkeypatch.setattr(publish_hf, "generate_model_card", mutate_after_review)
+    with pytest.raises(ValueError, match="changed after approval"):
+        publish_run_to_hf(run_dir, "org/candidate")
+    assert captured == {}
+    (artifact_dir / "adapter_model.safetensors").write_bytes(original_weights)
+    monkeypatch.setattr(publish_hf, "generate_model_card", original_card)
 
     result = publish_run_to_hf(run_dir, "org/candidate")
 

@@ -16,7 +16,6 @@ import logging
 import math
 import os
 import re
-import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -69,6 +68,12 @@ def _load_publish_approval(
         raise ValueError(f"cannot read publication identity or approval: {exc}") from exc
     if not isinstance(training, dict) or not isinstance(qualification, dict) or not isinstance(approval, dict):
         raise ValueError("training receipt, qualification manifest, and publication approval must be JSON objects")
+    if set(approval) != {
+        "schema_version", "approved", "training_run_sha256", "qualification_sha256",
+        "qualification_id", "visibility", "repo_id", "base_model", "base_revision",
+        "public_base_model", "license", "artifact_sha256",
+    }:
+        raise ValueError("publication approval fields do not match the reviewed contract")
     if approval.get("schema_version") != 1 or approval.get("approved") is not True:
         raise ValueError("publication approval must use schema_version 1 and approved=true")
     if approval.get("training_run_sha256") != _sha256(training_path):
@@ -76,7 +81,7 @@ def _load_publish_approval(
     if qualification_path.is_symlink() or approval.get("qualification_sha256") != _sha256(qualification_path):
         raise ValueError("publication approval qualification_sha256 must match the exact local qualification manifest")
     if (
-        qualification.get("schema_version") not in {1, 2}
+        qualification.get("schema_version") != 2
         or qualification.get("recommendation") != "shadow_candidate"
         or qualification.get("activation") != "not_performed"
     ):
@@ -144,6 +149,21 @@ def _load_publish_approval(
         raise ValueError("qualification manifest does not bind the exact training receipt")
     if qualification.get("base_model") != base_model or qualification.get("base_revision") != base_revision:
         raise ValueError("qualification manifest base identity does not match training receipt")
+    provenance = qualification.get("provenance")
+    provenance_keys = {
+        "training_run_sha256", "candidate_artifact_bundle_sha256", "baseline_report_sha256",
+        "candidate_report_sha256", "base_model", "base_revision", "evidence_class",
+    }
+    if (not isinstance(provenance, dict) or set(provenance) != provenance_keys
+            or provenance.get("training_run_sha256") != _sha256(training_path)
+            or provenance.get("candidate_artifact_bundle_sha256") != bundle_digest
+            or provenance.get("base_model") != base_model
+            or provenance.get("base_revision") != base_revision
+            or provenance.get("evidence_class") not in {"operator-reviewed-local", "synthetic-fixture", "unverified"}
+            or any(not isinstance(provenance.get(key), str)
+                   or re.fullmatch(r"[a-fA-F0-9]{64}", provenance[key]) is None
+                   for key in ("baseline_report_sha256", "candidate_report_sha256"))):
+        raise ValueError("qualification manifest provenance does not bind exact inputs")
     approval["license"] = license_id
     return training, approval, qualification
 
@@ -433,20 +453,28 @@ def publish_run_to_hf(
 
     with tempfile.TemporaryDirectory(prefix="local-ai-hub-publish-") as temporary_dir:
         stage = Path(temporary_dir)
-        for source in artifact_dir.iterdir():
-            if source.is_file() and source.name in PUBLISH_ARTIFACT_ALLOWLIST:
-                destination = stage / source.name
-                if source.suffix == ".json":
-                    try:
-                        metadata = json.loads(source.read_text(encoding="utf-8"))
-                    except (OSError, json.JSONDecodeError) as exc:
-                        raise ValueError(f"allowlisted artifact metadata is invalid: {source.name}") from exc
-                    destination.write_text(
-                        json.dumps(_redact_model_metadata(metadata, approval["public_base_model"]), indent=2, ensure_ascii=False) + "\n",
-                        encoding="utf-8",
-                    )
-                else:
-                    shutil.copy2(source, destination)
+        sources = [source for source in artifact_dir.iterdir()
+                   if source.is_file() and source.name in PUBLISH_ARTIFACT_ALLOWLIST]
+        if {source.name for source in sources} != set(approval["artifact_sha256"]):
+            raise ValueError("allowlisted artifacts changed after approval")
+        for source in sources:
+            if source.is_symlink():
+                raise ValueError("allowlisted model artifacts must not be symlinks")
+            source_bytes = source.read_bytes()
+            if hashlib.sha256(source_bytes).hexdigest() != approval["artifact_sha256"].get(source.name):
+                raise ValueError(f"allowlisted artifact changed after approval: {source.name}")
+            destination = stage / source.name
+            if source.suffix == ".json":
+                try:
+                    metadata = json.loads(source_bytes.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise ValueError(f"allowlisted artifact metadata is invalid: {source.name}") from exc
+                destination.write_text(
+                    json.dumps(_redact_model_metadata(metadata, approval["public_base_model"]), indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+            else:
+                destination.write_bytes(source_bytes)
         (stage / "README.md").write_text(card, encoding="utf-8")
         public_record["artifact_sha256"] = artifact_sha256_map(stage)
         (stage / "training_run.public.json").write_text(json.dumps(public_record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
