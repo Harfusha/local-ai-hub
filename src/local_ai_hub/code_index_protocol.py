@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 from .cache import MemoryLRUCache
 from .code_index_compact_graph import CompactCodeGraph
+from .code_index_parse_blobs import ParseBlobLRU
 from .sqlite_support import SQLiteChangeObserver
 
 
@@ -34,7 +35,7 @@ class CodeIndexProtocol(Protocol):
     _parse_diagnostic: threading.local
     _query_cache_generation_key: str
     _status_cache: dict[str, Any]
-    _parse_blob_l1: MemoryLRUCache
+    _parse_blob_l1: ParseBlobLRU
     _query_l1: MemoryLRUCache
     _symbol_l1: MemoryLRUCache
     _impact_result_l1: MemoryLRUCache

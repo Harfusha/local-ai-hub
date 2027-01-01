@@ -1,8 +1,11 @@
 import json
 import sqlite3
 import threading
+from pathlib import Path
 
+from local_ai_hub.code_index import CodeIndex
 from local_ai_hub.code_index_parse_blobs import ParseBlobLRU, load_parse_blobs
+from local_ai_hub.code_index_protocol import CodeIndexProtocol
 
 
 class FakeCodeIndex:
@@ -27,6 +30,22 @@ class CountingConnection:
 
     def close(self):
         self.connection.close()
+
+
+def test_code_index_exposes_bounded_parse_cache(tmp_path: Path) -> None:
+    actual = CodeIndex({"server": {"state_dir": str(tmp_path)}}, None)
+    try:
+        index: CodeIndexProtocol = actual
+        cache = index._parse_blob_l1
+        assert isinstance(cache, ParseBlobLRU)
+        cache.set("small", ([], [], []))
+        retained = cache.retained_bytes
+        assert 0 < retained <= cache.max_bytes
+        cache.set("oversized", b"x" * (cache.max_entry_bytes + 1))
+        assert cache.get("oversized") is None
+        assert cache.retained_bytes == retained
+    finally:
+        actual.close()
 
 
 def test_parse_lru_bounds_bytes_and_entries_and_preserves_types():

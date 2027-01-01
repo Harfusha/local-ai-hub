@@ -69,6 +69,11 @@ space there. Standalone documents and other roots can share that workspace.
 The result leaves project coverage and source ownership unverified even
 when all sampled vectors score successfully.
 
+Each code index keeps a separate in-memory cache of parsed files with
+a 32 MiB retention budget and a 2 MiB limit per entry. A result above
+the entry limit can still be indexed without being kept in that cache.
+Process memory also includes the parser, SQLite and other caches.
+
 The native Windows IOCP watcher can receive file events without the
 optional watchdog package. Other watcher configurations use watchdog
 handlers. After the watcher stops, the Hub clears its active coverage
