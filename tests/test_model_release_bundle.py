@@ -166,8 +166,8 @@ class BundleTests(unittest.TestCase):
         data, digest = raw(self.doc if doc is None else doc)
         return bundle.load_model_release_bundle(data, expected_sha256=digest)
 
-    def test_release_manifest_accepts_selected_embedding_and_vision_roles(self):
-        for role in ("embedding", "vision"):
+    def test_release_manifest_accepts_selected_embedding_vision_and_max_roles(self):
+        for role in ("embedding", "vision", "max"):
             with self.subTest(role=role):
                 doc = deepcopy(self.doc)
                 doc["presets"][0]["role"] = role
@@ -212,12 +212,14 @@ class BundleTests(unittest.TestCase):
                 "expected_runtime_revision": REVISION, "observed_execution": self.observed,
                 "observed_owner_identity": OWNER} | changes))
 
-    def test_pinned_release_members_stage_into_shared_cas_without_activation(self):
+    def test_max_release_members_stage_into_shared_cas_without_activation(self):
         import tempfile
 
         from local_ai_hub.managed_artifact_store import ManagedArtifactStore
 
-        data, digest = raw(self.doc)
+        doc = deepcopy(self.doc)
+        doc["presets"][0]["role"] = "max"
+        data, digest = raw(doc)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / FILENAME

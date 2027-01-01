@@ -31,7 +31,7 @@ _MAX_MEMBERS = 64
 _MAX_PRESETS = 64
 _ROLES = frozenset({
     "preprocessing", "embedding", "vision", "primary", "background_code", "draft_code", "fast_code",
-    "heavy_code", "reasoning", "general", "opencode",
+    "heavy_code", "reasoning", "general", "opencode", "max",
 })
 _WINDOWS_RESERVED = frozenset({"CON", "PRN", "AUX", "NUL",
                               *(f"COM{i}" for i in range(1, 10)),
