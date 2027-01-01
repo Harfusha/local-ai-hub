@@ -1266,33 +1266,18 @@ def test_laya_split_rejects_duplicate_input_and_project_leakage(tmp_path: Path) 
     assert {"d"} in groups
 
 
-def test_laya_paired_benchmark_reports_decision_purpose_deltas(tmp_path: Path, monkeypatch) -> None:
+def test_laya_neural_benchmark_entrypoints_are_retired(monkeypatch) -> None:
     from tools.model_training import laya_backend
 
-    train = tmp_path / "train.jsonl"
-    evaluation = tmp_path / "eval.jsonl"
-    manifest_path = tmp_path / "run.json"
-    for path in (train, evaluation, manifest_path):
-        path.write_text("fixture", encoding="utf-8")
-    model = tmp_path / "checkpoint"
-    model.mkdir()
-    (model / "rl_agent_config.json").write_text("{}", encoding="utf-8")
-    config = {"train_file": train, "evaluation_file": evaluation, "_manifest_path": manifest_path,
-              "base_model": "base", "base_revision": "fixture", "benchmark": {"device": "cpu"}}
-    monkeypatch.setattr(laya_backend, "validate_laya_dataset_pair", lambda *_: {})
-    monkeypatch.setattr(laya_backend, "_require_laya", lambda *_: None)
-    monkeypatch.setattr(laya_backend, "_resolve_base_checkpoint", lambda *_, **__: model)
-    identity = {"dataset_sha256": "dataset", "questions_sha256": "questions", "laya_version": "version"}
-    def measurement(accuracy):
-        overall = {"accuracy": accuracy}
-        return {"report": {"overall": overall, "config": identity, "slices": {"qid": {
-                    "model_route": {"accuracy": accuracy}, "retrieval_strategy": {"accuracy": 0.5}}}},
-                "overall": overall, "config": identity}
-    measured = iter([measurement(0.25), measurement(0.75)])
-    monkeypatch.setattr(laya_backend, "_load_evaluation_report", lambda *_, **__: next(measured))
-    baseline = tmp_path / "baseline.json"
-    laya_backend.benchmark_laya_from_config(config, checkpoint_path=None, output_path=baseline)
-    paired = laya_backend.benchmark_laya_from_config(config, checkpoint_path=model,
-                 baseline_report_path=baseline, output_path=tmp_path / "paired.json")
-    assert paired["summary"]["by_purpose"]["model_route"]["delta"] == {"accuracy": 0.5}
-    assert paired["summary"]["by_purpose"]["retrieval_strategy"]["delta"] == {"accuracy": 0.0}
+    config = {"train_file": "unused", "evaluation_file": "unused"}
+    with pytest.raises(RuntimeError, match="benchmark inference retired"):
+        laya_backend._load_evaluation_report(config, Path("unused"), device="cuda")
+
+    def unexpected_inference(*_args, **_kwargs):
+        raise AssertionError("retired neural Decision benchmark must not infer")
+
+    monkeypatch.setattr(laya_backend, "_load_evaluation_report", unexpected_inference)
+    with pytest.raises(RuntimeError, match="benchmarking retired"):
+        laya_backend.benchmark_laya_from_config(
+            config, checkpoint_path=None, output_path="unused-report.json",
+        )

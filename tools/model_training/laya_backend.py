@@ -663,6 +663,7 @@ def train_laya_from_config(config: dict[str, Any], *, allow_model_download: bool
 
 
 def _load_evaluation_report(config: dict[str, Any], checkpoint: Path, *, device: str) -> dict[str, Any]:
+    raise RuntimeError("neural Laya Decision benchmark inference retired")
     laya = _require_laya(device)
     try:
         from laya.evals import Dataset, evaluate
@@ -722,6 +723,7 @@ def benchmark_laya_from_config(
     baseline_report_path: Path | str | None = None,
     allow_model_download: bool = False,
 ) -> dict[str, Any]:
+    raise RuntimeError("neural Laya Decision benchmarking retired; use classical Decision qualification")
     dataset_summary = validate_laya_dataset_pair(config["train_file"], config["evaluation_file"])
     benchmark = dict(config.get("benchmark", {}))
     device = benchmark.get("device", config.get("training", {}).get("device", "cuda"))
