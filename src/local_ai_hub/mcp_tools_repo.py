@@ -1332,7 +1332,7 @@ def _local_ai_repo_impl(
     if action == "file_info":
         return services_module._compact(_post("/api/repo/file_info", {"root": root, "path": path or ""}), "repository")
     if action == "source":
-        from .source_slice import read_source_query_slice, read_source_slice
+        from .source_slice import read_source_query_slice, read_source_slice, source_page_char_limit
         eff_start = start_line if start_line > 1 else line_start
         eff_end = end_line if end_line > 0 else line_end
         target_root = source_root
@@ -1341,7 +1341,14 @@ def _local_ai_repo_impl(
             return services_module.contract_error("source continuation requires the original line range")
         if query and eff_start <= 1 and eff_end <= 0:
             # The explicit response character bound is not a line-range
-            # selector. Keep the requested literal-centered source lookup.
+            # selector. Center using the same actual source projection cap,
+            # or compaction could remove a match that the raw page contains.
+            # Invalid explicit limits still reach the source validator.
+            if type(char_limit) is int and 1 <= char_limit <= 50_000:
+                requested, _, _, _ = services_module._response_budget(
+                    "artifact", services_module._CURRENT_RESPONSE_OPTIONS.get(),
+                )
+                char_limit = min(char_limit, source_page_char_limit(requested, services_module.MAX_TEXT))
             slice_res = read_source_query_slice(target_root, path or "", query=query, max_chars=char_limit,
                                                 expected_file_sha256=expected_file_sha256)
         else:

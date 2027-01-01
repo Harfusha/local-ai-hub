@@ -206,12 +206,12 @@ def _compact(
         task_kind == "artifact" and isinstance(raw_value, dict)
         and raw_value.get("action") == "source" and isinstance(raw_value.get("text"), str)
     ):
-        from .source_slice import source_page_prefix
+        from .source_slice import source_page_char_limit, source_page_prefix
 
         exact_source_page = raw_value
         exact_source_text = raw_value["text"]
         requested, _profile, _reuse_key, _enabled = services_module._response_budget(task_kind, options)
-        page_limit = min(services_module.MAX_TEXT, max(1, requested // 4))
+        page_limit = source_page_char_limit(requested, services_module.MAX_TEXT)
         if len(raw_value["text"]) > page_limit:
             raw_value = {**raw_value, **source_page_prefix(exact_source_page, page_limit), "partial": True}
     artifact_page = (

@@ -13,7 +13,8 @@ MAX_SOURCE_BYTES = 4 * 1024 * 1024
 MAX_SOURCE_LINES = 200
 SOURCE_SLICE_FIELDS = (
     "action", "path", "relative_path", "file_sha256", "line_start", "line_end",
-    "requested_line_start", "requested_line_end", "total_lines", "query_match", "text", "truncated", "complete", "offset", "next_offset",
+    "requested_line_start", "requested_line_end", "total_lines", "query_match", "query_match_span",
+    "text", "truncated", "complete", "offset", "next_offset",
 )
 
 _LINE_BREAK = re.compile(r"\r\n|[\r\n]")
@@ -31,6 +32,18 @@ def _line_break_count(content: str, start: int, end: int) -> int:
     if end < len(content) and content[end - 1] == "\r" and content[end] == "\n":
         count -= 1
     return count
+
+
+def source_page_char_limit(requested_tokens: int, max_text_chars: int) -> int:
+    """Existing exact source projection cap, shared with literal selection."""
+    return min(max_text_chars, max(1, requested_tokens // 4))
+
+
+def _query_match_visible(span: Any, offset: int, length: int) -> bool:
+    # Match coordinates are half-open offsets relative to the requested range.
+    return (isinstance(span, list) and len(span) == 2
+            and all(type(value) is int for value in span)
+            and offset <= span[0] < span[1] <= offset + length)
 
 
 def source_page_prefix(page: dict[str, Any], length: int) -> dict[str, Any]:
@@ -52,6 +65,11 @@ def source_page_prefix(page: dict[str, Any], length: int) -> dict[str, Any]:
             truncated=True,
             complete=False,
         )
+        if "query_match" in result:
+            # A clipped prefix cannot claim a full literal unless its exact
+            # span still fits. Do not retain an unverifiable legacy True.
+            result["query_match"] = (result["query_match"] is True and
+                                     _query_match_visible(result.get("query_match_span"), page["offset"], length))
     return result
 
 
@@ -363,9 +381,30 @@ def read_source_slice(
                                  max_chars=max_chars, offset=offset)
 
 
+def _casefold_match_span(line: str, needle: str) -> tuple[int, int] | None:
+    """Map the existing casefold literal search back to exact source characters."""
+    folded = line.casefold()
+    start = folded.find(needle)
+    if start < 0:
+        return None
+    end = start + len(needle)
+    if len(folded) == len(line):
+        return start, end
+    # Unicode casefold can expand a character (for example ß into ss).
+    # Resolve only the matching span, without a per-character offset array.
+    raw_start, position = 0, 0
+    for raw_end, char in enumerate(line, 1):
+        position += len(char.casefold())
+        if position <= start:
+            raw_start = raw_end
+        if position >= end:
+            return raw_start, raw_end
+    return None
+
+
 def read_source_query_slice(workspace: str | Path | AuthorizedSourceRoot, path: str, *, query: str, max_chars: int = 4000,
                             expected_file_sha256: str = "") -> dict[str, Any]:
-    """Select an exact source window around a literal query when available."""
+    """Select an exact source window, displaying the full literal when it fits."""
     document = read_source_document(workspace, path, expected_file_sha256)
     if document.get("success") is not True:
         return document
@@ -375,24 +414,37 @@ def read_source_query_slice(workspace: str | Path | AuthorizedSourceRoot, path: 
     from collections import deque
     previous: deque[tuple[int, int]] = deque(maxlen=20)
     match_line = None
+    match_span = None
     if needle:
         with io.StringIO(document["_content"], newline="") as stream:
             for number, line in enumerate(stream, 1):
-                if needle in line.casefold():
+                match_span = _casefold_match_span(line, needle)
+                if match_span is not None:
                     match_line = number
                     break
                 previous.append((number, len(line)))
     start = match_line or 1
+    preceding_chars = 0
     if match_line is not None:
         remaining_context = max_chars // 2 if type(max_chars) is int and max_chars > 0 else 0
         for number, length in reversed(previous):
             if length > remaining_context:
                 break
             start = number
+            preceding_chars += length
             remaining_context -= length
-    result = slice_source_document(document, line_start=start, requested_end=start + 79, max_chars=max_chars)
+    span = ([preceding_chars + match_span[0], preceding_chars + match_span[1]]
+            if match_span is not None else None)
+    # Keep ordinary short results exactly as before. If the literal would
+    # disappear beyond the page cap, use the existing range-relative cursor
+    # to begin at the actual match. The omitted prefix is explicit in offset.
+    offset = span[0] if span is not None and type(max_chars) is int and span[1] > max_chars else 0
+    result = slice_source_document(document, line_start=start, requested_end=start + 79,
+                                   max_chars=max_chars, offset=offset)
     if result.get("success") is True:
-        result["query_match"] = match_line is not None
+        if span is not None:
+            result["query_match_span"] = span
+        result["query_match"] = _query_match_visible(span, result["offset"], len(result["text"]))
     return result
 
 
