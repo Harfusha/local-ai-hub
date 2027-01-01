@@ -176,6 +176,7 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
             hardware=hardware,
             preferred_version=(payload.get("qualified_recipe_version") if payload.get("role") != "preprocessing" else None),
         )
+    incompatible_recipes = []
     if payload.get("candidate_catalog") == "selected_stock_models" and payload.get("role") == "preprocessing":
         if isinstance(effective_config, dict):
             from .recipe_preprocessing_publication import qualified_preprocessing_candidates
@@ -183,6 +184,7 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
             candidates = qualified_preprocessing_candidates(
                 configured_state_dir(effective_config, create=False), candidates, hardware,
                 trusted_public_keys=trusted_keys, preferred_version=payload.get("qualified_recipe_version"),
+                incompatible_recipes=incompatible_recipes,
             )
         elif payload.get("qualified_recipe_version") is not None:
             raise ValueError("recipe_qualified_version_state_unavailable")
@@ -209,6 +211,9 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
         attempted_experiment_ids=attempted_experiment_ids,
         schedule_candidate_id=payload.get("schedule_candidate_id"),
     )
+    if incompatible_recipes and isinstance(result.get("fallback_guidance"), dict):
+        from .recipe_preprocessing_publication import attach_incompatible_recipes
+        attach_incompatible_recipes(result, incompatible_recipes)
     if "tuning_policy" in payload:
         from .recipe_autotuning import plan_discovery_tuning
         from .recipe_candidate_store import RecipeCandidateStore

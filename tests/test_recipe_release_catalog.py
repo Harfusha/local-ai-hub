@@ -52,6 +52,39 @@ def signed_stock(state, *, variant=False):
     return {"schema": "hub-signed-recipe-bundle/1", "record": record, "signature": signature}
 
 
+def test_incompatible_signed_recipe_remains_visible_to_cli_and_api(tmp_path, monkeypatch):
+    from importlib import resources
+    from local_ai_hub import state_paths
+    from local_ai_hub.http_routes_post import build_recipe_discovery_response
+    from tools.recipe_discovery import _read_input
+
+    bundle = signed_stock(tmp_path / "source")
+    package = tmp_path / "package"
+    package.mkdir()
+    build_recipe_release_catalog([bundle], (bundle["signature"]["public_key"],), package / "data")
+    monkeypatch.setattr(resources, "files", lambda _: package)
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda *a, **k: tmp_path / "state")
+    hardware = {"capabilities": {"cpu": True, "avx2": False},
+                "static_capabilities": {"os": "windows", "architecture": "amd64",
+                    "cpu_isa_flags": [], "logical_cpu_threads": 8,
+                    "installed_physical_ram_bytes": 16 * 1024**3},
+                "sample_provenance": {"cpu_isa": {"available": True}}}
+    payload = {"role": "preprocessing", "candidate_catalog": "selected_stock_models", "hardware": hardware}
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps(payload), encoding="utf-8")
+    cli = _read_input(str(request), state_dir=str(tmp_path / "state"))
+    api = build_recipe_discovery_response(payload, config={})
+    for result in (cli, api):
+        assert result["baseline"] is None
+        nearest = result["fallback_guidance"]["nearest_qualified_recipes"][0]
+        assert nearest["qualified_version"] == bundle["record"]["version"]
+        assert nearest["qualification_evidence"] == "signed_verified"
+        assert nearest["differences"] == ["qualified_capabilities_mismatch"]
+        assert nearest["compatible_on_this_host"] is False
+        assert nearest["activation_authorized"] is False
+        assert result["discovery_next_steps"]["model_preference_source"] == "verified_qualified_recipes"
+
+
 def test_release_catalog_is_trusted_on_fresh_install(tmp_path, monkeypatch):
     bundle = signed_stock(tmp_path / "source")
     key = bundle["signature"]["public_key"]

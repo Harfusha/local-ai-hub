@@ -64,9 +64,18 @@ def _project(record: dict, base: dict, hardware: dict | None) -> dict | None:
     return projected
 
 
+def attach_incompatible_recipes(result: dict, recipes: list[dict]) -> None:
+    guidance = result.get("fallback_guidance")
+    if not isinstance(guidance, dict) or not recipes:
+        return
+    signed = sorted(recipes, key=lambda row: (len(row["differences"]), row["candidate_id"], row["qualified_version"]))
+    guidance["nearest_qualified_recipes"] = (signed + guidance.get("nearest_qualified_recipes", []))[:5]
+
+
 def qualified_preprocessing_candidates(state: Path, candidates: list[dict], hardware: dict, *,
                                        trusted_public_keys: tuple[str, ...] = (),
-                                       preferred_version: str | None = None) -> list[dict]:
+                                       preferred_version: str | None = None,
+                                       incompatible_recipes: list[dict] | None = None) -> list[dict]:
     """Use only signed, compatible catalog variants; leave ambiguous workloads unselected."""
     if preferred_version is not None and (not isinstance(preferred_version, str) or not _SHA.fullmatch(preferred_version)):
         raise ValueError("recipe_qualified_version_invalid")
@@ -81,9 +90,27 @@ def qualified_preprocessing_candidates(state: Path, candidates: list[dict], hard
     result = []
     selected = False
     for base in candidates:
-        matches = [projected for row in records
-                   if preferred_version is None or row.get("version") == preferred_version
-                   if (projected := _project(row, base, hardware)) is not None]
+        matches = []
+        for row in records:
+            if preferred_version is not None and row.get("version") != preferred_version:
+                continue
+            projected = _project(row, base, None)
+            if projected is None:
+                continue
+            failures = _qualified_portable_failures(projected, hardware)
+            if failures:
+                if incompatible_recipes is not None:
+                    incompatible_recipes.append({
+                        "candidate_id": base["id"], "model_id": base.get("model_id"),
+                        "backend_id": base.get("backend_id"), "recipe": projected["recipe"],
+                        "differences": failures, "resource_gaps": [],
+                        "qualification_evidence": "signed_verified",
+                        "qualified_version": projected["qualification_evidence"],
+                        "portable_requirements": projected["qualified_portable_requirements"],
+                        "compatible_on_this_host": False, "activation_authorized": False,
+                    })
+                continue
+            matches.append(projected)
         if len({item["qualified_measurement"]["comparison_key"] for item in matches}) > 1:
             matches = []
         if matches:

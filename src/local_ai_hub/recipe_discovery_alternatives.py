@@ -203,10 +203,12 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             preferred_model_ids = tuple(dict.fromkeys(
                 row["model_id"] for row in nearest if isinstance(row, Mapping)
                 and type(row.get("model_id")) is str and row["model_id"].strip()
-                and row.get("qualification_evidence") == "candidate_declared"
+                and row.get("qualification_evidence") in ("candidate_declared", "signed_verified")
             ))
         if preferred_model_ids:
-            preference_source = "declared_qualified_recipes"
+            preference_source = ("verified_qualified_recipes" if any(
+                isinstance(row, Mapping) and row.get("qualification_evidence") == "signed_verified"
+                for row in nearest) else "declared_qualified_recipes")
     rejected = {row["candidate_id"]: row.get("reasons", []) for row in plan.get("rejected_candidates", [])}
     guidance = plan.get("fallback_guidance")
     fingerprints = {}

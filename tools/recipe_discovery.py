@@ -54,12 +54,13 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         candidates = value.get("candidates")
         if not isinstance(candidates, list) or not all(isinstance(item, dict) for item in candidates):
             raise ValueError("candidates must be a list of JSON objects")
+    incompatible_recipes = []
     if candidate_catalog == "selected_stock_models" and role.strip() == "preprocessing":
         if state_dir is not None:
             from local_ai_hub.recipe_preprocessing_publication import qualified_preprocessing_candidates
             candidates = qualified_preprocessing_candidates(
                 Path(state_dir), candidates, hardware, trusted_public_keys=trusted_public_keys,
-                preferred_version=value.get("qualified_recipe_version"),
+                preferred_version=value.get("qualified_recipe_version"), incompatible_recipes=incompatible_recipes,
             )
         elif value.get("qualified_recipe_version") is not None:
             raise ValueError("recipe_qualified_version_state_unavailable")
@@ -99,6 +100,9 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         attempted_experiment_ids=attempted_experiment_ids,
         schedule_candidate_id=value.get("schedule_candidate_id"),
     )
+    if incompatible_recipes and isinstance(result.get("fallback_guidance"), dict):
+        from local_ai_hub.recipe_preprocessing_publication import attach_incompatible_recipes
+        attach_incompatible_recipes(result, incompatible_recipes)
     if "tuning_policy" in value:
         from local_ai_hub.recipe_autotuning import plan_discovery_tuning
         from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
