@@ -92,6 +92,16 @@ def test_global_patterns_and_graft_follow_rule_order(tmp_path):
     assert _names(tmp_path) == PUBLIC | {"assets-public/public.css"}
 
 
+def test_package_resource_survives_data_directory_exclusion(tmp_path):
+    _fixture(tmp_path, RULES + "recursive-include src/local_ai_hub/data *.json\nprune data\n")
+    resource = "src/local_ai_hub/data/fp4_model_support.json"
+    for name in (resource, "src/local_ai_hub/data/cache.bin", "data/local.json"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+    assert _names(tmp_path) == PUBLIC | {resource}
+
+
 def test_literal_private_docs_absent_from_real_sdist_and_wheel(tmp_path):
     toolchain = _isolated_toolchain()
     if any(toolchain[name] is None for name in ("setuptools", "wheel", "pip")):

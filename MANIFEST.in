@@ -17,6 +17,7 @@ include requirements-laya-openvino.txt
 include install.ps1
 include install.sh
 recursive-include tools *.py *.js *.cjs *.ps1 *.json
+include tools/nomic_vocab_only_safe.cpp
 recursive-include plugins *.json *.py *.md *.mdc *.yaml *.yml *.js *.cjs
 include src/local_ai_hub/repo_plan/repo-plan.v1.schema.json
 recursive-include src/local_ai_hub/grammars *.gbnf

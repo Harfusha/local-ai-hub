@@ -35,6 +35,14 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _check_input_counts(total: int, tests: int) -> None:
+    # The sdist also ships the test suite. Bound it separately from the
+    # application and keep the aggregate byte limit in _snapshot.
+    assert 0 < total and 0 <= tests <= 4096 and 0 <= total - tests <= 4096, (
+        "packaging input count exceeds smoke bound"
+    )
+
+
 def _inputs(root: Path) -> list[Path]:
     """Select packaging inputs from existing MANIFEST rules, never Git HEAD."""
     try:
@@ -85,8 +93,11 @@ def _inputs(root: Path) -> list[Path]:
     result = []
     for path in sorted(paths):
         relative = path.relative_to(root)
-        if (EXCLUDED.intersection(relative.parts)
-                or path.suffix in {".pyc", ".pyo"}
+        excluded = EXCLUDED.intersection(relative.parts)
+        if (relative.parts[:3] == ("src", "local_ai_hub", "data")
+                and relative.suffix == ".json" and relative.parts[3:-1] in ((), ("qualified_recipes",))):
+            excluded.discard("data")
+        if (excluded or path.suffix in {".pyc", ".pyo"}
                 or any(part.endswith(".egg-info") for part in relative.parts)):
             continue
         # Reject link/junction escapes instead of copying host/runtime material.
@@ -97,7 +108,7 @@ def _inputs(root: Path) -> list[Path]:
         assert path.resolve().is_relative_to(root), str(path)
         if path.is_file():
             result.append(path)
-    assert 0 < len(result) <= 4096, "packaging input count exceeds smoke bound"
+    _check_input_counts(len(result), sum(path.is_relative_to(root / "tests") for path in result))
     return result
 
 
@@ -244,7 +255,7 @@ assert pathlib.Path(sdk.config["_defaults_path"]) == package / "defaults.toml"
 assert pathlib.Path(sdk.config["server"]["state_dir"]) == scratch / "state"
 schemas = schema_wire_payload(generator.generate_mcp_tool_schemas(sdk.config))
 expected = {"local_ai_status", "local_ai_repo", "local_ai_coord", "local_ai_artifact",
-            "local_ai_rag", "local_ai_task", "local_ai_work"}
+            "local_ai_rag", "local_ai_task", "local_ai_work", "local_ai_recipe_candidates"}
 assert set(schemas) == expected, sorted(schemas)
 for name, schema in schemas.items():
     assert schema["name"] == name and schema["parameters"]["type"] == "object"
@@ -426,6 +437,12 @@ class PackagedSDKSmoke(unittest.TestCase):
 
         self.assertEqual(receipt["status"], "skipped")
         self.assertIsNone(receipt["toolchain"]["setuptools"])
+
+    def test_input_count_budget_preserves_both_limits(self) -> None:
+        _check_input_counts(4096 + 4096, 4096)
+        for total, tests in ((0, 0), (4097, 0), (4098, 4097), (8193, 4096)):
+            with self.subTest(total=total, tests=tests), self.assertRaises(AssertionError):
+                _check_input_counts(total, tests)
 
     def test_schema_wire_retains_metadata_and_rejects_invalid_values(self) -> None:
         namespace = {"json": json}
