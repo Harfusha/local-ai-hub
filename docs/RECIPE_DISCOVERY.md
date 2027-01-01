@@ -244,8 +244,15 @@ unchanged. Set `recipe_discovery.models_root` or
 `LOCAL_AI_HUB_MODELS_ROOT` to an absolute central model directory. Windows
 defaults to `C:/AI/models`. The content store lives under that directory.
 No compatible signed recipe means no staging for that role. Setup does not
-run native smoke or activate the staged recipe. Use the reviewed preparation
-flow for those separate steps.
+run native smoke or activate the staged recipe by default. To authorize the
+fresh-setup CPU preprocessing smoke and pending settings write, set
+`recipe_discovery.prepare_on_setup = true` and an integer
+`recipe_discovery.setup_memory_limit_mib` (512–32768). Setup submits a
+one-shot local intent after Hub readiness. The Hub checks the current resource
+slot and exact plan and configuration revisions. Only the qualified
+`gemma-cpu-short-4k` CPU path supports this step. An uncertain result must
+not be retried automatically. Runtime adoption remains subject to the worker's
+normal batch-boundary checks. Other roles use the reviewed preparation flow.
 
 ## Stage a qualified stock pack
 

@@ -7352,6 +7352,14 @@ def install_managed_runtime(
             activation_error = exc
             service_ok = False
             return False, f"candidate service activation failed: {str(exc) or type(exc).__name__}"
+        if cfg.get("_setup_qualified_stock") and qualified_stock_report.get("status") == "staged_pending_smoke":
+            from local_ai_hub.recipe_stock_setup import prepare_fresh_preprocessing
+            try:
+                qualified_stock_report["preprocessing_preparation"] = prepare_fresh_preprocessing(
+                    cfg["_setup_qualified_stock"], qualified_stock_report, cfg, install_dir / "config.toml")
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                qualified_stock_report["preprocessing_preparation"] = {
+                    "status": "outcome_unknown", "do_not_retry": True}
         return True, detail
 
     def restore_runtime_before_rollback() -> tuple[bool, str]:
@@ -7830,7 +7838,7 @@ def install_managed_runtime(
     if native_preprocessing_report.get("unavailable"):
         manual_actions.append("Native preprocessing model unavailable: " + ", ".join(native_preprocessing_report["unavailable"]))
     if qualified_stock_report["status"] == "staged_pending_smoke":
-        manual_actions.append("Qualified stock recipes are staged. Review native smoke and activation in Recipe discovery.")
+        manual_actions.append("Review staged stock recipes and activation status in Model inventory and Recipe discovery.")
     if basalt_provision_report["status"] == "unavailable":
         manual_actions.append("Optional Basalt provisioning incomplete; native CUDA routing was not changed: " + basalt_provision_report["error"])
     if not args.skip_token_economy:

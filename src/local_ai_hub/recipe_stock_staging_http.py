@@ -19,8 +19,9 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
     from .state_paths import configured_state_dir
 
     headers = handler.headers
+    client = headers.get("X-LocalAI-Client")
     if (getattr(handler, "_authorization_actor", None) != "local" or not handler._loopback_client()
-            or headers.get("X-LocalAI-Client") != "desktop"
+            or client not in ("desktop", "setup")
             or any(headers.get(k) for k in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"))):
         return _hold("qualified_staging_local_operator_required", 403)
     from .selected_stock_packs import RECIPE_MANIFESTS
@@ -85,7 +86,14 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
         mode = load_operational_mode(state)
         if mode.degraded or mode.mode not in ("active", "preprocessing"):
             return _hold("qualified_staging_mode_unavailable")
-        if preparing and (paths[1] != Path("C:/AI/models") or paths[2] != state / "runtime"):
+        if client == "setup":
+            from .recipe_stock_setup import claim_setup_preparation
+            if (not preparing or payload["role"] != "preprocessing" or not configure
+                    or payload["authorize_downloads"] is not False
+                    or not claim_setup_preparation(state, app.config, payload)):
+                return _hold("qualified_setup_preparation_not_authorized", 403)
+        if preparing and (paths[2] != state / "runtime"
+                          or (client == "desktop" and paths[1] != Path("C:/AI/models"))):
             return _hold("qualified_preparation_request_invalid", 400)
         jobs = app.async_jobs
         token = jobs.try_begin_exclusive_resource_release()
@@ -95,7 +103,8 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
             return _hold("qualified_staging_resource_busy")
         if jobs.inference_actions_active() is not False or load_operational_mode(state) != mode:
             return _hold("qualified_staging_resource_busy")
-        keys = app.config.get("recipe_discovery", {}).get("trusted_public_keys", [])
+        configured_keys = app.config.get("recipe_discovery", {}).get("trusted_public_keys", [])
+        keys = tuple(k for k in configured_keys if isinstance(k, str)) if isinstance(configured_keys, (list, tuple)) else ()
         if preparing:
             status, stats = app.scheduler.status(), jobs.stats()
             counts = stats.get("counts") if type(stats) is dict else None
@@ -140,7 +149,7 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
             artifact_store_root=paths[0], model_root=paths[1], runtime_root=paths[2],
             staging_authorized=True, downloads_authorized=payload["authorize_downloads"],
             artifact_paths=payload.get("artifact_paths"), selection_policy=payload.get("selection_policy"),
-            trusted_public_keys=tuple(k for k in keys if isinstance(k, str)) if isinstance(keys, list) else (),
+            trusted_public_keys=keys,
         )
         return {"success": True, **result}
     except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError, OverflowError):

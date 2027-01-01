@@ -63,6 +63,25 @@ def test_preparation_requires_separate_smoke_consent_and_idle_resources(tmp_path
     assert result["error_code"] == "qualified_staging_resource_busy" and releases == ["c" * 32]
 
 
+def test_setup_client_cannot_prepare_without_exact_intent(tmp_path, monkeypatch):
+    from local_ai_hub import http_server, operational_mode, state_paths
+
+    handler, payload = request(tmp_path)
+    handler.headers["X-LocalAI-Client"] = "setup"
+    payload.update(action="prepare_qualified_stock_recipe", role="preprocessing", authorize_smoke=True,
+                   memory_limit_mib=1024, authorize_settings_write=True, expected_config_revision="c" * 64,
+                   runtime_root=str(tmp_path / "runtime"))
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={
+        "recipe_discovery": {"prepare_on_setup": True, "setup_memory_limit_mib": 1024}}))
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda *_a, **_kw: tmp_path)
+    monkeypatch.setattr(operational_mode, "load_operational_mode",
+                        lambda _: SimpleNamespace(mode="active", degraded=False))
+    result = handle_qualified_stock_staging(handler, payload)
+    assert result["status_code"] == 403
+    assert result["error_code"] == "qualified_setup_preparation_not_authorized"
+    assert not (tmp_path / "recipe-setup-intents").exists()
+
+
 def test_staging_rejects_nonlocal_and_unjournaled_requests(tmp_path):
     handler, payload = request(tmp_path)
     handler.headers["Origin"] = "https://example.org"

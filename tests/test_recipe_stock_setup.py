@@ -46,6 +46,45 @@ def test_setup_stages_only_compatible_signed_roles(tmp_path, monkeypatch):
     assert result["runtime_active"] is False and result["smoke_performed"] is False
 
 
+def test_setup_preparation_is_explicit_and_single_use(tmp_path, monkeypatch):
+    from local_ai_hub import config as hub_config
+    import http.client
+    import json
+
+    state, root = tmp_path / "state", tmp_path / "models"
+    state.mkdir()
+    config = {"server": {"port": 11435}, "recipe_discovery": {
+        "prepare_on_setup": True, "setup_memory_limit_mib": 1024}}
+    report = {"roles": {"preprocessing": {"status": "staged_pending_smoke",
+              "profile_id": "gemma-cpu-short-4k", "backend": "cpu", "plan_sha256": "a" * 64}}}
+    monkeypatch.setattr(hub_config, "runtime_override_revision", lambda _: "b" * 64)
+    calls = []
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            assert (host, port) == ("127.0.0.1", 11435)
+        def request(self, method, route, raw, headers):
+            payload = json.loads(raw)
+            calls.append(payload)
+            assert headers["X-LocalAI-Client"] == "setup"
+            assert not setup.claim_setup_preparation(state, {}, payload)
+            assert not setup.claim_setup_preparation(state, config, {**payload, "memory_limit_mib": 2048})
+            assert setup.claim_setup_preparation(state, config, payload)
+            assert not setup.claim_setup_preparation(state, config, payload)
+        def getresponse(self):
+            return self
+        def read(self, _limit):
+            return b'{"success":true,"status":"settings_pending_activation"}'
+        def close(self):
+            pass
+
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    result = setup.prepare_fresh_preprocessing({"state": state, "models_root": root}, report, config, tmp_path / "config.toml")
+    assert result["status"] == "settings_pending_activation" and result["success"]
+    assert len(calls) == 1 and calls[0]["authorize_downloads"] is False
+    assert setup.prepare_fresh_preprocessing({}, report, {}, tmp_path / "config.toml")["status"] == "not_selected"
+
+
 def test_existing_stock_paths_require_exact_digest(tmp_path, monkeypatch):
     import hashlib
     from types import SimpleNamespace
