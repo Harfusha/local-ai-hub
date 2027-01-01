@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub.classical_decisions import LinearDecisionModel
-from local_ai_hub.tfidf_decisions import decision_text
+from local_ai_hub.tfidf_decisions import decision_text, terms, vectorize
 from tools.model_training.train_decision_classical import train_manifest, write_artifact
 from tools.model_training.train_decision_tfidf import train
 from tools.model_training.select_decision_candidate import select
@@ -18,6 +18,13 @@ def test_text_uses_only_request_context():
     assert decision_text({"task_input": "request", "context_excerpt": "context",
                           "model_response": "target", "tool_output_excerpt": "result"}) == "request\ncontext"
     assert decision_text(None) == ""
+
+
+def test_tfidf_features_casefold_bigrams_and_l2_normalization():
+    assert terms("Alpha Beta") == ["alpha", "beta", "alpha:beta"]
+    vector = vectorize("Alpha Beta Alpha", {"alpha": 1.0, "beta": 1.0, "alpha:beta": 1.0})
+    assert vector
+    assert sum(value * value for value in vector.values()) == pytest.approx(1.0)
 
 
 def test_text_capture_requires_separate_opt_in(tmp_path, monkeypatch):
