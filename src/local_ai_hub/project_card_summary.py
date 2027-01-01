@@ -45,7 +45,11 @@ def build_project_card_summary(
         languages_text = ", ".join(str(item.get("language", item)) if isinstance(item, dict) else str(item) for item in languages[:10])
     else:
         languages_text = str(languages or "")
-    architecture = f"Deterministic project map: {repo_map.get('files', 0)} indexed source files"
+    file_count = repo_map.get("files")
+    file_count_label = (f"{file_count} indexed source files"
+                        if type(file_count) is int and file_count >= 0
+                        else "indexed source file count unavailable")
+    architecture = f"Deterministic project map: {file_count_label}"
     if languages_text:
         architecture += f"; languages: {languages_text}"
     if hot_paths:

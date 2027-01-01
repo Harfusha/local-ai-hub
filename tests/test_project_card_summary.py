@@ -61,6 +61,22 @@ def test_project_card_summary_prefers_modules_and_accepts_language_shapes():
     assert result["confidence"] == 0.8
 
 
+def test_project_card_summary_distinguishes_unknown_and_measured_file_count():
+    for repo_map in ({}, {"files": None}, {"files": False}, {"files": -1},
+                     {"files": "12"}, {"files": 1.5}):
+        result = build_project_card_summary(
+            {"languages": ["Python"]}, repo_map, [], {}, {}, {}, {}, {}, {}, {}, {},
+        )
+        assert result["card"]["architecture"] == (
+            "Deterministic project map: indexed source file count unavailable; languages: Python"
+        )
+    for count in (0, 12):
+        result = build_project_card_summary(
+            {}, {"files": count}, [], {}, {}, {}, {}, {}, {}, {}, {},
+        )
+        assert result["card"]["architecture"] == f"Deterministic project map: {count} indexed source files"
+
+
 def test_deterministic_engine_project_card_preserves_query_order_and_delegates(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
