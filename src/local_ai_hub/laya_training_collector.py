@@ -763,6 +763,15 @@ class LayaTrainingCollector:
             return {
                 "enabled": self.enabled,
                 "mode": self.mode if self.enabled else "off",
+                # Configuration readiness only. Each request still requires a verified scope.
+                "retrieval_capture_gate": (
+                    "disabled" if not self.enabled else
+                    "personal_mode_required" if self.mode != "personal" else
+                    "authorized_scope_required" if not self.personal_roots else
+                    "stopped" if self._stop_event.is_set() else
+                    "store_unavailable" if self._retrieval_store is None else
+                    "scope_configured"
+                ),
                 "metadata_observations": dict(self._metadata_counts),
                 "authorized_personal_roots_count": len(self.personal_roots),
                 "authorized_personal_code_roots_count": sum(len(v) for v in self._personal_code_routes.values()),

@@ -4,6 +4,29 @@ from pathlib import Path
 from src.local_ai_hub.laya_training_collector import LayaTrainingCollector
 
 
+def test_retrieval_capture_gate_reports_configuration_without_exposing_roots(tmp_path):
+    def collector(enabled, mode, scoped=False):
+        return LayaTrainingCollector(
+            tmp_path / "laya.jsonl", tmp_path / "dpo.jsonl", tmp_path / "triplet.jsonl",
+            enabled=enabled, mode=mode,
+            personal_roots=[str(tmp_path)] if scoped else [],
+            personal_code_roots=[str(tmp_path / "src")] if scoped else [],
+        )
+
+    assert collector(False, "personal").get_stats()["retrieval_capture_gate"] == "disabled"
+    assert collector(True, "metadata").get_stats()["retrieval_capture_gate"] == "personal_mode_required"
+    assert collector(True, "personal").get_stats()["retrieval_capture_gate"] == "authorized_scope_required"
+    (tmp_path / "src").mkdir()
+    scoped = collector(True, "personal", True)
+    assert scoped.get_stats()["retrieval_capture_gate"] == "store_unavailable"
+    scoped._retrieval_store = object()
+    stats = scoped.get_stats()
+    assert stats["retrieval_capture_gate"] == "scope_configured"
+    assert str(tmp_path) not in stats["retrieval_capture_gate"]
+    scoped._stop_event.set()
+    assert scoped.get_stats()["retrieval_capture_gate"] == "stopped"
+
+
 def _source_row(root, relative):
     p = root / relative
     p.parent.mkdir(parents=True, exist_ok=True)
