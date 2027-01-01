@@ -157,8 +157,8 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
     hardware = payload.get("hardware")
     detected_hardware = None
     if hardware is None:
-        from .recipe_discovery_hardware import detect_recipe_discovery_hardware
-        detected_hardware = detect_recipe_discovery_hardware()
+        from .physical_memory import detect_local_recipe_hardware
+        detected_hardware = detect_local_recipe_hardware()
         hardware = detected_hardware
     if not isinstance(hardware, dict):
         raise ValueError("hardware must be an object when supplied")

@@ -22,6 +22,29 @@ def test_macos_sysctl_requires_exact_size(monkeypatch):
     assert _macos_installed_memory() is None
 
 
+def test_cli_and_api_local_discovery_use_firmware_sampler(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from local_ai_hub import physical_memory, recipe_discovery_hardware
+    from local_ai_hub.http_routes_post import build_recipe_discovery_response
+    from tools.recipe_discovery import _read_input
+
+    monkeypatch.setattr(physical_memory, "sys", SimpleNamespace(platform="darwin"))
+    calls = []
+
+    def detector(**kwargs):
+        calls.append(kwargs.get("installed_ram_sampler"))
+        return {"capabilities": {}}
+
+    monkeypatch.setattr(recipe_discovery_hardware, "detect_recipe_discovery_hardware", detector)
+    source = tmp_path / "request.json"
+    payload = {"role": "fast_code", "candidates": []}
+    source.write_text(json.dumps(payload), encoding="utf-8")
+    _read_input(str(source))
+    build_recipe_discovery_response(payload, config={})
+    assert calls == [physical_memory.posix_installed_memory_bytes] * 2
+
+
 def test_stock_local_plan_uses_posix_firmware_sampler(tmp_path, monkeypatch):
     import pytest
     from types import SimpleNamespace

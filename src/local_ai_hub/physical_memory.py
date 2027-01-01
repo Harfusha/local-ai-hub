@@ -78,3 +78,12 @@ def posix_installed_memory_bytes() -> int | None:
     if sys.platform == "darwin":
         return _macos_installed_memory()
     return None
+
+
+def detect_local_recipe_hardware(**kwargs):
+    """Use firmware memory for local discovery without altering supplied snapshots."""
+    from .recipe_discovery_hardware import detect_recipe_discovery_hardware
+
+    if "installed_ram_sampler" not in kwargs and (sys.platform.startswith("linux") or sys.platform == "darwin"):
+        kwargs["installed_ram_sampler"] = posix_installed_memory_bytes
+    return detect_recipe_discovery_hardware(**kwargs)

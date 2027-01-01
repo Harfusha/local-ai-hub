@@ -27,8 +27,8 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
     detected_hardware = None
     if hardware is None:
         if hardware_detector is None:
-            from local_ai_hub.recipe_discovery_hardware import detect_recipe_discovery_hardware
-            hardware_detector = detect_recipe_discovery_hardware
+            from local_ai_hub.physical_memory import detect_local_recipe_hardware
+            hardware_detector = detect_local_recipe_hardware
         detected_hardware = hardware_detector()
         hardware = detected_hardware
     elif not isinstance(hardware, dict):
