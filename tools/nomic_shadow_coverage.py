@@ -481,6 +481,42 @@ def _standalone_final_candidate_coverage(
         valid += 1
     if matched != set(expected) or candidate_keys != {(ws, path) for ws, path in document_keys}:
         return {"status": "mismatch", "source_count": source_count, "candidate_count": valid}
+
+    # Standalone-map coverage is one part of a complete candidate. The same
+    # final DB must retain the exact project-owner roster and contain only its
+    # owned project rows plus the standalone rows mapped above.
+    try:
+        legacy_owners = legacy.execute(
+            "SELECT workspace,root,path FROM project_file_owners ORDER BY workspace,root,path"
+        ).fetchall()
+        candidate_owners = candidate.execute(
+            "SELECT workspace,root,path FROM project_file_owners ORDER BY workspace,root,path"
+        ).fetchall()
+        project_pairs = {(workspace, path) for workspace, _root, path in legacy_owners}
+        expected_file_pairs = sorted(candidate_keys | project_pairs)
+        legacy_document_pairs = legacy.execute(
+            "SELECT workspace,path FROM rag_documents ORDER BY workspace,path"
+        ).fetchall()
+        expected_document_pairs = sorted(candidate_keys | set(legacy_document_pairs))
+        file_pairs = candidate.execute(
+            "SELECT workspace,path FROM files ORDER BY workspace,path"
+        ).fetchall()
+        document_pairs = candidate.execute(
+            "SELECT workspace,path FROM rag_documents ORDER BY workspace,path"
+        ).fetchall()
+        chunk_pairs = candidate.execute(
+            "SELECT DISTINCT workspace,path FROM chunks ORDER BY workspace,path"
+        ).fetchall()
+        expected_file_pair_set = set(expected_file_pairs)
+        if (candidate_owners != legacy_owners
+                or file_pairs != expected_file_pairs
+                or document_pairs != expected_document_pairs
+                or any(pair not in expected_file_pair_set for pair in chunk_pairs)
+                or not _direct_chunk_roster_matches(candidate, expected_file_pairs)):
+            return {"status": "mismatch", "source_count": source_count, "candidate_count": valid}
+    except sqlite3.Error:
+        return {"status": "unknown_candidate_rows_unreadable", "source_count": source_count,
+                "candidate_count": None}
     return {"status": "verified" if valid else "verified_zero",
             "source_count": source_count, "candidate_count": valid}
 

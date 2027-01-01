@@ -134,6 +134,29 @@ def test_final_source_map_accepts_original_standalone_path():
         assert full["activation_allowed"] is False
 
 
+def test_final_source_map_rejects_unmapped_document_in_other_workspace():
+    with closing(_db(False)) as old, closing(_db(True)) as new:
+        source_snapshot = _install_final_standalone_map(old, new)
+        workspace, path = "residual-workspace", "extra.py"
+        source_hash = "3" * 40
+        route_id = RAGIndexMixin._document_route_id(_route("en"))
+        content_hash = stable_hash({"content_hash": source_hash, "language": "en", "route_id": route_id})
+        new.execute("INSERT INTO project_file_owners VALUES(?,?,?)",
+                    (workspace, "synthetic-other-root", path))
+        new.execute("INSERT INTO files VALUES(?,?,?,?,?,?,?)",
+                    (workspace, path, content_hash, source_hash, "en", route_id, 1))
+        new.execute("INSERT INTO rag_documents VALUES(?,?,?,?,?)",
+                    (workspace, path, _fragment_hash("extra document"), "en", route_id))
+        new.execute("INSERT INTO chunks VALUES(?,?,?,?,?,?,?)",
+                    (workspace, path, 0, stable_hash({"chunk_hash": _fragment_hash("extra document"),
+                                                     "language": "en", "route_id": route_id}),
+                     "extra document", SPACE, UNIT))
+        new.commit()
+
+        result = nomic_shadow_coverage._standalone_candidate_coverage(old, new, source_snapshot)
+        assert result == {"status": "mismatch", "source_count": 1, "candidate_count": 1}
+
+
 def test_final_source_map_accepts_standalone_alongside_project_owned_documents():
     with closing(_db(False)) as old, closing(_db(True)) as new:
         source_snapshot = _install_final_standalone_map(old, new)
