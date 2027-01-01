@@ -182,6 +182,18 @@ roster. A verified zero skips standalone replay and creates the empty source
 table only in the private stage. A missing retained source table leaves the
 inventory unknown and blocks the build.
 
+The producer reserves a fresh staging file and rejects a store selecting the
+retained database before opening it. Every nonblank chunk must fit the
+512-token budget and the split must reconstruct the input. Each embedding
+batch must match the captured owner session and contain one finite,
+unit-length 256-dimensional vector per input. Partial results, device drift
+and fallback responses invalidate the candidate.
+
+The native CUDA startup receipt uses `CUDA0`. The owner records `cuda:0` in
+the terminal receipt and the candidate identity. CPU uses `cpu` throughout.
+Both the finalizer and the offline verifier require the exact terminal device,
+process identity, positive terminal timestamp and confirmed cleanup.
+
 The finalizer checks the complete inventory before indexing and again under
 all workspace locks after indexing, including workspaces with zero standalone
 sources. It matches each receipt once by source ID and compares every field

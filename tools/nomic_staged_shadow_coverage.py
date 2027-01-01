@@ -17,7 +17,9 @@ from typing import Any
 
 from local_ai_hub.cache import stable_hash
 from local_ai_hub.nomic_retrieval_config import declared_nomic_device
-from local_ai_hub.nomic_shadow_finalizer import _source_identity, candidate_build_fingerprint
+from local_ai_hub.nomic_shadow_finalizer import (
+    _source_identity, _terminal_matches_owner, candidate_build_fingerprint,
+)
 from local_ai_hub.nomic_shadow_producer import _IDENTITY_META_KEY, _route
 from local_ai_hub.rag_storage import _require_nomic_index_leaves_ordinary, rag_index_fingerprint
 from tools.nomic_shadow_coverage import (
@@ -105,16 +107,7 @@ def verify_staged_nomic_shadow_coverage(
     device = identity.get("device")
     if device not in ("cpu", "cuda:0"):
         raise ValueError("Nomic staged device invalid")
-    if (terminal.get("schema") != "hub-nomic-shadow-terminal-owner-receipt/1"
-            or terminal.get("session_id") != identity.get("owner_session_id")
-            or terminal.get("startup_receipt_sha256") != identity.get("owner_startup_receipt_sha256")
-            or terminal.get("runtime_fingerprint") != identity.get("runtime_fingerprint")
-            or terminal.get("model_digest") != identity.get("model_sha256")
-            or terminal.get("device") != ("cpu" if device == "cpu" else "CUDA0")
-            or terminal.get("cleanup_confirmed") is not True
-            or type(terminal.get("terminal_ns")) is not int or terminal["terminal_ns"] < 1
-            or type(terminal.get("native_process_identity")) not in (list, tuple)
-            or list(terminal["native_process_identity"]) != identity.get("native_process_identity")):
+    if not _terminal_matches_owner(terminal, identity):
         raise ValueError("Nomic staged terminal owner differs")
     path_value = staged_result.get("index_path")
     if type(path_value) is not str:

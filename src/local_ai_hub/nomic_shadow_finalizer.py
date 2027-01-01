@@ -240,6 +240,26 @@ def _final_source_roster_digest(store: Any, workspace: str) -> str:
     })
 
 
+def _terminal_matches_owner(terminal: dict[str, Any], identity: dict[str, Any]) -> bool:
+    # CUDA0 is the native startup label. The owner emits the normalized route
+    # device in its terminal receipt, just as in the verified embedding space.
+    process = terminal.get("native_process_identity")
+    expected = identity.get("native_process_identity")
+    return (identity.get("device") in ("cpu", "cuda:0")
+            and terminal.get("device") == identity["device"]
+            and terminal.get("schema") == "hub-nomic-shadow-terminal-owner-receipt/1"
+            and terminal.get("session_id") == identity.get("owner_session_id")
+            and terminal.get("startup_receipt_sha256") == identity.get("owner_startup_receipt_sha256")
+            and terminal.get("runtime_fingerprint") == identity.get("runtime_fingerprint")
+            and terminal.get("model_digest") == identity.get("model_sha256")
+            and terminal.get("cleanup_confirmed") is True
+            and type(terminal.get("terminal_ns")) is int and terminal["terminal_ns"] > 0
+            and type(process) in (list, tuple) and type(expected) in (list, tuple)
+            and len(process) == len(expected) == 2
+            and all(type(value) is int and value > 0 for value in (*process, *expected))
+            and tuple(process) == tuple(expected))
+
+
 def bind_verified_nomic_terminal_receipt(index_path: str | Path, terminal_receipt: Any,
                                          verified_owner_identity: dict[str, Any]) -> dict[str, Any]:
     """Bind verified cleanup evidence and final source roster to a staging artifact.
@@ -258,17 +278,7 @@ def bind_verified_nomic_terminal_receipt(index_path: str | Path, terminal_receip
         terminal_receipt = asdict(terminal_receipt)
     if type(terminal_receipt) is not dict:
         raise ValueError("Nomic final candidate terminal receipt invalid")
-    device = "cpu" if verified_owner_identity.get("device") == "cpu" else "CUDA0"
-    if (terminal_receipt.get("schema") != "hub-nomic-shadow-terminal-owner-receipt/1"
-            or terminal_receipt.get("session_id") != verified_owner_identity.get("owner_session_id")
-            or terminal_receipt.get("startup_receipt_sha256") != verified_owner_identity.get(
-                "owner_startup_receipt_sha256")
-            or terminal_receipt.get("runtime_fingerprint") != verified_owner_identity.get("runtime_fingerprint")
-            or terminal_receipt.get("model_digest") != verified_owner_identity.get("model_sha256")
-            or terminal_receipt.get("device") != device
-            or tuple(terminal_receipt.get("native_process_identity", ())) != tuple(
-                verified_owner_identity.get("native_process_identity", ()))
-            or terminal_receipt.get("cleanup_confirmed") is not True):
+    if not _terminal_matches_owner(terminal_receipt, verified_owner_identity):
         raise ValueError("Nomic final candidate terminal receipt does not match verified owner")
     try:
         canonical = json.dumps(terminal_receipt, sort_keys=True, separators=(",", ":"),
