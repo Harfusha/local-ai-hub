@@ -104,6 +104,7 @@ def test_grounded_capture_review_and_preprocessing_export(tmp_path, monkeypatch,
         pipeline.transition(rid, "candidate", {"fixture": "synthetic"})
         pipeline.transition(rid, "approved", {
             "reviewer": "synthetic-reviewer", "reason": "Synthetic fixture",
+            "human_approved": True, "decision": "human_approved",
             "label": "compact" if index % 2 == 0 else "standard",
         })
     decision = pipeline.build_manifest(task_type="context_budget")

@@ -56,7 +56,7 @@ def test_shared_orchestrator_runs_bound_synthetic_adapter(tmp_path):
     orchestrator.register(trainer, orchestrator_adapter(fixture))
     recipe = {"trainer": trainer, "role": "embedding", "seed": 17}
     orchestrator.enqueue("portable-smoke", recipe, fixture["sha256"])
-    receipt = orchestrator.run("portable-smoke")
+    receipt = orchestrator.run("portable-smoke", admit=lambda _: True)
     assert receipt["state"] == "complete"
     assert receipt["dataset_manifest_sha256"] == fixture["sha256"]
     assert receipt["qualification"] == "not_qualified"
