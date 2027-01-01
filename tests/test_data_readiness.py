@@ -9,9 +9,9 @@ from tools.model_training.data_readiness import readiness
 def test_readiness_counts_approved_groups_without_exposing_samples(tmp_path):
     database = tmp_path / "pipeline.sqlite3"
     with closing(sqlite3.connect(database)) as db, db:
-        db.execute("CREATE TABLE examples(record_id TEXT, stage TEXT, task_types TEXT, group_id TEXT)")
+        db.execute("CREATE TABLE examples(record_id TEXT, stage TEXT, task_types TEXT, group_id TEXT, sample_json TEXT DEFAULT '{}')")
         db.execute("CREATE TABLE example_events(seq INTEGER PRIMARY KEY, record_id TEXT, stage TEXT, event_json TEXT)")
-        db.executemany("INSERT INTO examples VALUES (?, ?, ?, ?)", [
+        db.executemany("INSERT INTO examples(record_id, stage, task_types, group_id) VALUES (?, ?, ?, ?)", [
             ("one", "approved", '["embedding"]', "a"),
             ("two", "approved", '["embedding"]', "a"),
             ("three", "raw", '["embedding", "decision"]', "b"),
@@ -94,3 +94,29 @@ def test_readiness_cli_rejects_explicit_non_object_targets(capsys, monkeypatch, 
     captured = capsys.readouterr()
     assert not captured.out
     assert "--targets must contain a JSON object" in captured.err
+
+
+def test_decision_review_counts_bind_specific_category(tmp_path):
+    from local_ai_hub.model_pipeline import ModelPipelineStore
+
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    for index, category in enumerate(("context_budget", "model_route")):
+        row = store.record({
+            "task_types": ["decision", "context_budget", "model_route"],
+            "role": category, "input": {"features": {"size": index + 1}},
+            "contract_version": "fixture-v1", "group_id": f"fixture-group-{index}",
+            "provenance": {"source": "synthetic-fixture"},
+        }, capture_authorized=True)
+        for stage, event in (
+            ("normalized", {"fixture": True}),
+            ("candidate", {"task": "decision", "teacher_verified": True}),
+            ("approved", {"reviewer": "fixture", "reason": "checked", "label": "compact"}),
+        ):
+            store.transition(row["record_id"], stage, event)
+
+    result = readiness(store.path, {"decision": 3, "context_budget": 2, "model_route": 2})
+    assert result["roles"]["decision"]["approved_groups"] == 2
+    for category in ("context_budget", "model_route"):
+        assert result["roles"][category]["approved_groups"] == 1
+        assert result["roles"][category]["groups_by_stage"]["approved"] == 1
+        assert result["roles"][category]["missing_groups"] == 1

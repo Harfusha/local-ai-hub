@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import sqlite3
 
+from .laya_decisions import DecisionCategory
+
 TRAINING_ROLES = ("decision", "embedding", "preprocessing")
 
 
@@ -30,6 +32,7 @@ def role_review_counts(database: Path, roles=TRAINING_ROLES) -> dict:
                json_type(a.event_json, '$.approved_proposal'),
                json_extract(a.event_json, '$.approved_proposal.task'),
                json_type(a.event_json, '$.human_approved') = 'true',
+               json_extract(e.sample_json, '$.role'),
                (json_type(a.event_json, '$.reviewer') = 'text'
                 AND length(trim(json_extract(a.event_json, '$.reviewer'))) > 0
                 AND json_type(a.event_json, '$.reason') = 'text'
@@ -43,16 +46,24 @@ def role_review_counts(database: Path, roles=TRAINING_ROLES) -> dict:
         LEFT JOIN example_events a ON a.seq=la.seq
     """
     with closing(sqlite3.connect(uri, uri=True)) as db:
-        for stage, tasks, group, task, verified, proposal_type, chosen_task, human, reviewed in db.execute(query):
+        decision_roles = {category.value for category in DecisionCategory}
+        for stage, tasks, group, task, verified, proposal_type, chosen_task, human, sample_role, reviewed in db.execute(query):
             bound_task = chosen_task if proposal_type not in (None, "null") else task
             bound = verified and reviewed and (proposal_type in (None, "null") or human)
-            for role in set(json.loads(tasks)) & counts.keys():
+            task_roles = set(json.loads(tasks))
+            category = sample_role if sample_role in decision_roles and sample_role in task_roles else None
+            if category:
+                task_roles.add("decision")
+            for role in task_roles & counts.keys():
+                if role in decision_roles and role != category:
+                    continue
                 entry = counts[role]
                 entry["stages"][stage] = entry["stages"].get(stage, 0) + 1
                 if type(group) is str and group.strip():
                     entry["groups_by_stage"].setdefault(stage, set()).add(group)
                 if stage == "approved":
-                    if bound and bound_task == role:
+                    expected_task = "decision" if role == category else role
+                    if bound and bound_task == expected_task:
                         entry["approved_groups"].add(group)
                     else:
                         entry["unbound_approved_examples"] += 1

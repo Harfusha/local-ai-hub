@@ -11,7 +11,8 @@ def test_pipeline_status_reports_real_empty_store_counts(tmp_path):
     result = app._model_training_pipeline_status()
     review = result.pop("role_review")
     assert review["status"] == "available" and review["qualification"] == "not_assessed"
-    assert all(role == {"stages": {}, "approved_groups": 0, "unbound_approved_examples": 0}
+    assert all(role == {"stages": {}, "groups_by_stage": {}, "approved_groups": 0,
+                        "unbound_approved_examples": 0}
                for role in review["roles"].values())
     assert result == {
         "storage_status": "available",
