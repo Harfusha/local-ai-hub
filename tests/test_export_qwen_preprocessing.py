@@ -23,8 +23,10 @@ def inputs(tmp_path):
     (sidecars / "tokenizer.json").write_text("{}", encoding="utf-8")
     run = tmp_path / "run.json"
     run.write_text(json.dumps({"task_type": "preprocessing_sft", "data_class": "synthetic-fixture",
+        "base_model": str(base),
         "preprocessing_target": {
         "model_family": "qwen3.5-4b", "base_model_revision": "a" * 40, "deployment_quantization": "Q4_K_M",
+        "base_snapshot_sha256": base_snapshot_digest(base),
         "sidecars": [{"name": "tokenizer.json", "sha256": sha256_file(sidecars / "tokenizer.json")}]}}), encoding="utf-8")
     adapter_hashes = artifact_sha256_map(adapter)
     receipt = adapter / "training_run.json"

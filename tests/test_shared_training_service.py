@@ -288,7 +288,9 @@ def test_shared_dispatch_pins_approved_data_and_gpu_admission(job, tmp_path, mon
         output = store / "output"
         output.mkdir()
         (output / "adapter_model.safetensors").write_bytes(b"synthetic adapter")
+        (output / "adapter_config.json").write_text("{}", encoding="utf-8")
         receipt = {"schema": "local-ai-hub-finetune-run-v1", "task_type": "preprocessing_sft",
+                   "base_model": str(store / "base"), "adapter_path": str(output),
                    "run_manifest_sha256": input_pins["manifest"], "base_revision": "a" * 40,
                    "train_sha256": input_pins["train"], "evaluation_sha256": input_pins["evaluation"],
                    "adapter_sha256": artifact_sha256_map(output)}
@@ -339,7 +341,9 @@ def test_qwen_reused_job_revalidates_inputs_and_adapter(job, tmp_path):
     output = store / "output"
     output.mkdir()
     (output / "adapter_model.safetensors").write_bytes(b"synthetic adapter")
+    (output / "adapter_config.json").write_text("{}", encoding="utf-8")
     receipt = {"schema": "local-ai-hub-finetune-run-v1", "task_type": "preprocessing_sft",
+               "base_model": str(store / "base"), "adapter_path": str(output),
                "run_manifest_sha256": pins["manifest"], "base_revision": "a" * 40,
                "train_sha256": pins["train"], "evaluation_sha256": pins["evaluation"],
                "adapter_sha256": artifact_sha256_map(output)}
@@ -361,3 +365,14 @@ def test_qwen_reused_job_revalidates_inputs_and_adapter(job, tmp_path):
     (output / "training_run.json").write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="receipt differs"):
         restarted.run("fixture")
+
+
+def test_qwen_does_not_complete_with_unverifiable_training_result(job, tmp_path, monkeypatch):
+    store, manifest, approved, _ = job
+    monkeypatch.setattr("tools.model_training.train.train_from_manifest", lambda *a, **k: {"invalid": True})
+    service = SharedTrainingService(tmp_path / "jobs.sqlite", admit=lambda _: True, model_store=store)
+    enqueue_shared_preprocessing(service.orchestrator, "fixture", target="qwen", manifest=manifest,
+                                 approved=approved, model_store=store)
+    with pytest.raises(ValueError, match="receipt identity changed"):
+        service.run("fixture")
+    assert service.orchestrator.store.get_job("fixture")["state"] == "failed"

@@ -193,6 +193,11 @@ def verify_completed_qwen_job(job: dict, model_store: Path) -> None:
             or receipt.get("task_type") != "preprocessing_sft"
             or receipt.get("run_manifest_sha256") != pins["manifest"]
             or receipt.get("base_revision") != config.get("revision")
+            or receipt.get("resolved_model_revision") not in (None, config.get("revision"))
+            or not isinstance(receipt.get("base_model"), str)
+            or Path(receipt["base_model"]).resolve() != Path(config["base_model"]).resolve()
+            or not isinstance(receipt.get("adapter_path"), str)
+            or Path(receipt["adapter_path"]).resolve() != output
             or receipt.get("train_sha256") != pins["train"]
             or receipt.get("evaluation_sha256") != pins["evaluation"]):
         raise ValueError("completed Qwen receipt identity changed")
@@ -200,7 +205,9 @@ def verify_completed_qwen_job(job: dict, model_store: Path) -> None:
         raw = stream.read(2 * 1024 * 1024 + 1)
     if len(raw) > 2 * 1024 * 1024 or json.loads(raw) != receipt:
         raise ValueError("persisted Qwen receipt differs")
-    if artifact_sha256_map(output) != receipt.get("adapter_sha256"):
+    adapter_files = artifact_sha256_map(output)
+    if (not {"adapter_model.safetensors", "adapter_config.json"} <= set(adapter_files)
+            or adapter_files != receipt.get("adapter_sha256")):
         raise ValueError("completed Qwen adapter differs")
 
 
@@ -254,7 +261,9 @@ class SharedTrainingService:
             receipt = train_from_manifest(manifest, allow_model_download=False, gpu_admission_check=check, input_pins=pins,
                 resume_from=Path(resume) if resume else None, approved_manifest_path=approved,
                 epoch_callback=epoch_control(job))
-            return {"run_manifest_sha256": digest, "training_receipt": receipt, "qualified": False, "activated": False}
+            result = {"run_manifest_sha256": digest, "training_receipt": receipt, "qualified": False, "activated": False}
+            verify_completed_qwen_job({**job, "checkpoint": result}, model_store)
+            return result
 
         self.orchestrator.register(QWEN_TRAINER, qwen)
 
