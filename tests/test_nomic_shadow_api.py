@@ -83,9 +83,9 @@ class ShadowApiTests(unittest.TestCase):
         result, calls = self._call_admin(request, {
             "success": True, "candidate_only": True, "production_authorized": False,
             "qualified": False, "activation_allowed": False, "owner_receipt_verified": True,
-            "source_count": 2, "candidate_identity_sha256": "b" * 64,
-            "owner_receipt_sha256": "c" * 64, "index_path": "private/path.sqlite3",
-            "raw_receipts": [{"raw_content": "private text"}],
+            "source_count": 2, "identity": {"identity_sha256": "b" * 64},
+            "artifact_binding": {"terminal_receipt_sha256": "c" * 64, "artifact_sha256": "d" * 64},
+            "index_path": "private/path.sqlite3", "raw_receipts": [{"raw_content": "private text"}],
         })
         self.assertEqual(len(calls), 1)
         args, kwargs = calls[0]
@@ -97,8 +97,23 @@ class ShadowApiTests(unittest.TestCase):
         self.assertFalse(result["activation_allowed"])
         self.assertFalse(result["qualified"])
         self.assertEqual(result["source_count"], 2)
+        self.assertEqual(result["candidate_identity_sha256"], "b" * 64)
+        self.assertEqual(result["owner_receipt_sha256"], "c" * 64)
+        self.assertEqual(result["artifact_sha256"], "d" * 64)
         self.assertNotIn("index_path", result)
         self.assertNotIn("raw_receipts", result)
+
+    def test_success_without_bound_artifact_receipts_is_unconfirmed(self):
+        result, calls = self._call_admin(payload(), {
+            "success": True, "candidate_only": True, "production_authorized": False,
+            "qualified": False, "activation_allowed": False, "owner_receipt_verified": True,
+            "identity": {"identity_sha256": "b" * 64},
+            "artifact_binding": {"terminal_receipt_sha256": "c" * 64},
+        })
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(result["success"])
+        self.assertTrue(result["outcome_unknown"])
+        self.assertTrue(result["cleanup_unconfirmed"])
 
     def test_dispatched_hold_does_not_claim_not_sent_and_keeps_safe_receipt(self):
         result, calls = self._call_admin(payload(), {

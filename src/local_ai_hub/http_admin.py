@@ -1087,18 +1087,25 @@ class HTTPAdminMixin:
                     or result.get("qualified") is not False or result.get("activation_allowed") is not False
                     or result.get("owner_receipt_verified") is not True):
                 return held("nomic_shadow_result_unconfirmed", 503, unknown=True)
+            identity = result.get("identity")
+            binding = result.get("artifact_binding")
+            if type(identity) is not dict or type(binding) is not dict:
+                return held("nomic_shadow_result_unconfirmed", 503, unknown=True)
+            receipts = {"candidate_identity_sha256": identity.get("identity_sha256"),
+                        "owner_receipt_sha256": binding.get("terminal_receipt_sha256"),
+                        "artifact_sha256": binding.get("artifact_sha256")}
+            if any(type(value) is not str or re.fullmatch(r"[a-f0-9]{64}", value) is None
+                   for value in receipts.values()):
+                return held("nomic_shadow_result_unconfirmed", 503, unknown=True)
             safe: dict[str, Any] = {
                 "success": True, "status": "candidate_index_prepared_unqualified",
                 "candidate_only": True, "production_authorized": False,
                 "qualified": False, "activation_allowed": False, "terminal": True, "retryable": False,
+                **receipts,
             }
             source_count = result.get("source_count")
             if type(source_count) is int and source_count >= 0:
                 safe["source_count"] = source_count
-            for key in ("candidate_identity_sha256", "owner_receipt_sha256"):
-                value = result.get(key)
-                if type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value):
-                    safe[key] = value
             return safe
 
         try:
