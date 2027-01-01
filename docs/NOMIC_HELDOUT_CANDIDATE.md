@@ -283,6 +283,12 @@ body, title and metadata against the original. It preserves the original
 generation and timestamp only after rechecking the retained source under its
 workspace lock. Partial or degraded replay prevents publication.
 
+The finalizer checks the complete staging database in one transaction
+before recording the roster digest. Each standalone item must keep its
+original workspace and path. An extra source row, a changed payload, or a
+chunk outside the declared file range rejects the stage. These checks do
+not replace the independent coverage scan after the owner has closed.
+
 A successful response is an allowlisted metadata summary with status
 `candidate_index_prepared_unqualified`. It may include standalone
 `source_count` and candidate/owner receipt digests. It omits database paths,

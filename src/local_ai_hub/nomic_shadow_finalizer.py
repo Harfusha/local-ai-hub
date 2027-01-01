@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, closing
 import hashlib
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
@@ -157,91 +158,105 @@ def _source_identity(owner_identity: dict[str, Any], rows: list[dict[str, Any]])
     return result
 
 
-def _assert_roster(old_store: Any, new_store: Any, workspace: str | list[str],
-                   snapshots: list[dict[str, Any]],
-                   all_snapshots: list[dict[str, Any]] | None = None,
-                   source_workspace: str | None = None) -> None:
-    if not callable(getattr(old_store, "_connect", None)) or not callable(getattr(new_store, "_connect", None)):
-        raise ValueError("Nomic final index authoritative roster unavailable")
-    needed = {"rag_documents", "project_file_owners", "files", "chunks", "rag_original_sources"}
-    workspaces = [workspace] if type(workspace) is str else workspace
-    if (type(workspaces) is not list or not workspaces
-            or any(type(value) is not str or not value for value in workspaces)
-            or len(workspaces) != len(set(workspaces))):
-        raise ValueError("Nomic final index workspace roster invalid")
+def _assert_standalone_roster(con: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
+    """Compare both complete stage tables, including the destination workspace."""
+    with ExitStack() as cursors:
+        mappings = cursors.enter_context(closing(con.execute("""
+            SELECT m.candidate_workspace,m.candidate_path,m.original_workspace,m.root_path_sha256,
+                   m.source_id,m.generation,m.raw_content_sha256,m.indexed_input_sha256,
+                   m.content_bytes,m.updated_at_ns,m.candidate_content_hash,
+                   (SELECT COUNT(*) FROM files WHERE workspace=m.candidate_workspace AND path=m.candidate_path),
+                   (SELECT COUNT(*) FROM rag_documents WHERE workspace=m.candidate_workspace AND path=m.candidate_path),
+                   (SELECT COUNT(*) FROM project_file_owners WHERE workspace=m.candidate_workspace AND path=m.candidate_path)
+              FROM nomic_shadow_final_source_map m ORDER BY m.candidate_workspace,m.candidate_path
+        """)))
+        originals = cursors.enter_context(closing(con.execute("""
+            SELECT workspace,path,root_path_sha256,source_id,generation,raw_content_sha256,
+                   indexed_input_sha256,content_bytes,updated_at_ns,raw_content,title,metadata_json
+              FROM rag_original_sources ORDER BY workspace,path
+        """)))
+        for row in sorted(rows, key=lambda r: (r["receipt"]["workspace"], r["path"])):
+            receipt = row["receipt"]
+            key = (receipt["workspace"], row["path"])
+            version = (receipt["root_path_sha256"], receipt["source_id"], receipt["generation"],
+                       receipt["raw_content_sha256"], receipt["indexed_input_sha256"],
+                       receipt["content_bytes"], receipt["updated_at_ns"])
+            expected_map = (*key, receipt["workspace"], *version, receipt["indexed_input_sha256"], 1, 1, 0)
+            if tuple(next(mappings, ())) != expected_map:
+                raise ValueError("Nomic final index source map or standalone ownership differs")
+            expected_original = (*key, *version, row["raw_content"], row["title"], row["metadata_json"])
+            if tuple(next(originals, ())) != expected_original:
+                raise ValueError("Nomic final index standalone receipt or payload differs")
+        if next(mappings, None) is not None or next(originals, None) is not None:
+            raise ValueError("Nomic final index has extra standalone rows")
+
+
+def _assert_roster(entries: list[dict[str, Any]], new: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
+    """Check global stage invariants once under the full set of source locks."""
+    workspaces = [entry["workspace"] for entry in entries]
     placeholders = ",".join("?" for _ in workspaces)
-    with closing(old_store._connect()) as old, closing(new_store._connect()) as new:
-        for con in (old, new):
-            tables = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if not needed.issubset(tables):
-                raise ValueError("Nomic final index roster schema incomplete")
-        for table in sorted(needed):
-            if new.execute(
-                    f'SELECT 1 FROM "{table}" WHERE workspace IS NULL OR workspace NOT IN ({placeholders}) LIMIT 1',
-                    workspaces).fetchone():
-                raise ValueError("Nomic final index contains rows outside bound workspace")
-        for bound_workspace in ([source_workspace] if source_workspace is not None else workspaces):
-          for query in (
-            "SELECT workspace,path,content_hash,COALESCE(language,'und') FROM rag_documents WHERE workspace=? ORDER BY workspace,path",
-            "SELECT workspace,root,path FROM project_file_owners WHERE workspace=? ORDER BY workspace,root,path",
-            "SELECT workspace,path,source_hash,COALESCE(language,'und') FROM files WHERE workspace=? ORDER BY workspace,path",
-          ):
-            if [tuple(r) for r in old.execute(query, (bound_workspace,))] != [tuple(r) for r in new.execute(query, (bound_workspace,))]:
-                raise ValueError("Nomic final index conventional source roster differs")
-          for ws, path, declared in new.execute(
-                  "SELECT workspace,path,chunk_count FROM files WHERE workspace=? ORDER BY path", (bound_workspace,)):
-              actual = new.execute("SELECT COUNT(*) FROM chunks WHERE workspace=? AND path=?", (ws, path)).fetchone()[0]
-              if type(declared) is not int or declared < 0 or actual != declared:
-                  raise ValueError("Nomic final index chunk roster incomplete")
-          if new.execute("""SELECT 1 FROM chunks c LEFT JOIN files f
-                         ON f.workspace=c.workspace AND f.path=c.path
-                         WHERE c.workspace=? AND f.path IS NULL LIMIT 1""", (bound_workspace,)).fetchone():
-              raise ValueError("Nomic final index has unmapped chunks")
-        mapping_rows = [tuple(r) for r in new.execute(f"""
-            SELECT candidate_path,original_workspace,root_path_sha256,source_id,generation,
-                   raw_content_sha256,indexed_input_sha256,content_bytes,updated_at_ns,
-                   candidate_content_hash
-              FROM nomic_shadow_final_source_map WHERE candidate_workspace IN ({placeholders})
-              ORDER BY candidate_workspace,candidate_path
-        """, workspaces)]
-        expected = sorted(((r["path"], r["receipt"]["workspace"], r["receipt"]["root_path_sha256"],
-                           r["receipt"]["source_id"], r["receipt"]["generation"],
-                           r["receipt"]["raw_content_sha256"], r["receipt"]["indexed_input_sha256"],
-                           r["receipt"]["content_bytes"], r["receipt"]["updated_at_ns"],
-                           r["receipt"]["indexed_input_sha256"])
-                           for r in (snapshots if all_snapshots is None else all_snapshots)),
-                          key=lambda row: (row[1], row[0]))
-        if mapping_rows != expected or new.execute(
-                "SELECT COUNT(*) FROM nomic_shadow_final_source_map"
-        ).fetchone()[0] != len(expected):
-            raise ValueError("Nomic final index source map incomplete or extra")
-        for row in snapshots:
-            bound_workspace = row["receipt"]["workspace"]
-            counts = new.execute("""
-                SELECT (SELECT COUNT(*) FROM files WHERE workspace=? AND path=?),
-                       (SELECT COUNT(*) FROM rag_documents WHERE workspace=? AND path=?),
-                       (SELECT COUNT(*) FROM project_file_owners WHERE workspace=? AND path=?)
-            """, (bound_workspace, row["path"]) * 3).fetchone()
-            if counts != (1, 1, 0):
-                raise ValueError("Nomic final standalone source rows are incomplete or misowned")
+    needed = {"rag_documents", "project_file_owners", "files", "chunks", "rag_original_sources"}
+
+    def begin_snapshot(con: sqlite3.Connection) -> None:
+        con.execute("BEGIN")
+        tables = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not needed.issubset(tables):
+            raise ValueError("Nomic final index roster schema incomplete")
+
+    begin_snapshot(new)
+    for table in sorted(needed):
+        if new.execute(
+                f'SELECT 1 FROM "{table}" WHERE workspace IS NULL OR workspace NOT IN ({placeholders}) LIMIT 1',
+                workspaces).fetchone():
+            raise ValueError("Nomic final index contains rows outside bound workspace")
+    for entry in entries:
+        workspace = entry["workspace"]
+        with closing(entry["source_store"]._connect()) as old:
+            begin_snapshot(old)
+            for query in (
+                "SELECT workspace,path,content_hash,COALESCE(language,'und') FROM rag_documents WHERE workspace=? ORDER BY path",
+                "SELECT workspace,root,path FROM project_file_owners WHERE workspace=? ORDER BY root,path",
+                "SELECT workspace,path,source_hash,COALESCE(language,'und') FROM files WHERE workspace=? ORDER BY path",
+            ):
+                with (closing(old.execute(query, (workspace,))) as before,
+                      closing(new.execute(query, (workspace,))) as after):
+                    if any(a != b for a, b in zip_longest(map(tuple, before), map(tuple, after))):
+                        raise ValueError("Nomic final index conventional source roster differs")
+    if new.execute("""
+            SELECT 1 FROM files f WHERE typeof(f.chunk_count) != 'integer' OR f.chunk_count < 0
+               OR f.chunk_count != (SELECT COUNT(*) FROM chunks c
+                                     WHERE c.workspace=f.workspace AND c.path=f.path) LIMIT 1
+    """).fetchone():
+        raise ValueError("Nomic final index chunk roster incomplete")
+    if new.execute("""
+            SELECT 1 FROM chunks c LEFT JOIN files f ON f.workspace=c.workspace AND f.path=c.path
+             WHERE f.path IS NULL OR typeof(c.chunk_no) != 'integer'
+                OR c.chunk_no < 0 OR c.chunk_no >= f.chunk_count LIMIT 1
+    """).fetchone():
+        raise ValueError("Nomic final index has unmapped chunks")
+    _assert_standalone_roster(new, rows)
 
 
 def _final_source_roster_digest(store: Any, workspace: str) -> str:
     """Digest the full conventional source roster, separate from vector identity."""
     with closing(store._connect()) as con:
-        project_owners = [tuple(row) for row in con.execute(
-            "SELECT workspace,root,path FROM project_file_owners WHERE workspace=? ORDER BY workspace,root,path",
-            (workspace,),
-        )]
-        files = [tuple(row) for row in con.execute(
-            "SELECT workspace,path,source_hash,COALESCE(language,'und'),chunk_count "
-            "FROM files WHERE workspace=? ORDER BY workspace,path", (workspace,),
-        )]
-        standalone = [tuple(row) for row in con.execute("""
-            SELECT workspace,path,root_path_sha256,source_id,generation,raw_content_sha256,
-                   indexed_input_sha256,content_bytes,updated_at_ns
-              FROM rag_original_sources WHERE workspace=? ORDER BY workspace,path
-        """, (workspace,))]
+        return _roster_digest_on_connection(con, workspace)
+
+
+def _roster_digest_on_connection(con: sqlite3.Connection, workspace: str) -> str:
+    project_owners = [tuple(row) for row in con.execute(
+        "SELECT workspace,root,path FROM project_file_owners WHERE workspace=? ORDER BY workspace,root,path",
+        (workspace,),
+    )]
+    files = [tuple(row) for row in con.execute(
+        "SELECT workspace,path,source_hash,COALESCE(language,'und'),chunk_count "
+        "FROM files WHERE workspace=? ORDER BY workspace,path", (workspace,),
+    )]
+    standalone = [tuple(row) for row in con.execute("""
+        SELECT workspace,path,root_path_sha256,source_id,generation,raw_content_sha256,
+               indexed_input_sha256,content_bytes,updated_at_ns
+          FROM rag_original_sources WHERE workspace=? ORDER BY workspace,path
+    """, (workspace,))]
     return stable_hash({
         "schema": "hub-nomic-final-source-roster/1",
         "project_owners": project_owners,
@@ -609,17 +624,16 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                             (_IDENTITY_META_KEY, json.dumps(identity, sort_keys=True, separators=(",", ":"))))
                 con.commit()
             _assert_db_identity(stage, identity)
-            workspaces = [entry["workspace"] for entry in entries]
-            for entry in entries:
-                _assert_roster(entry["source_store"], store, workspaces, entry["rows"], all_rows,
-                               source_workspace=entry["workspace"])
-            per_workspace = [(entry["workspace"], _final_source_roster_digest(store, entry["workspace"]))
-                             for entry in entries]
-            source_roster_sha256 = stable_hash({"schema": "hub-nomic-final-source-roster-set/1",
-                                                "workspaces": per_workspace})
-            inventory = {"workspace_count": len(entries), "standalone_receipt_count": len(all_rows),
-                         "standalone_inventory_verified": True}
-            with closing(sqlite3.connect(stage)) as con:
+            # Validation, roster digests and evidence publication share one
+            # private SQLite snapshot. No model work occurs inside this transaction.
+            with closing(store._connect()) as con:
+                _assert_roster(entries, con, all_rows)
+                per_workspace = [(entry["workspace"], _roster_digest_on_connection(con, entry["workspace"]))
+                                 for entry in entries]
+                source_roster_sha256 = stable_hash({"schema": "hub-nomic-final-source-roster-set/1",
+                                                    "workspaces": per_workspace})
+                inventory = {"workspace_count": len(entries), "standalone_receipt_count": len(all_rows),
+                             "standalone_inventory_verified": True}
                 con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
                             (_INVENTORY_KEY, json.dumps(inventory, sort_keys=True, separators=(",", ":"))))
                 con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
