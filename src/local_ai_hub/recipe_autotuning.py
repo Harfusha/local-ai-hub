@@ -6,10 +6,13 @@ import math
 from statistics import median
 from typing import Any
 
-from .recipe_candidate_store import RecipeCandidateStore, canonical_experiment_identity
+from .recipe_candidate_store import RecipeCandidateStore, _resolve_experiment_role, canonical_experiment_identity
 from .recipe_metrics import aggregate_optional, dominates
 
 _KNOBS = frozenset({"context_length", "threads", "threads_batch", "batch_size", "ubatch_size", "parallel"})
+_EMBEDDING_KNOBS = frozenset({"embedding_batch_size", "embedding_parallelism", "dimensions", "pooling", "transfer_compression"})
+_EMBEDDING_SPACE_KNOBS = frozenset({"dimensions", "pooling", "transfer_compression"})
+_RETRIEVAL_METRICS = frozenset({"recall_at_k", "ndcg_at_k", "mean_reciprocal_rank"})
 _CATEGORICAL_KNOBS = {
     "flash_attention": frozenset({"on", "off", "auto"}),
     "cache_type_k": frozenset({"f16", "q8_0", "q4_0"}),
@@ -38,6 +41,9 @@ def plan_recipe_tuning(
     if not isinstance(recipe, dict) or baseline_spec.get("config", {}) not in ({}, recipe):
         raise ValueError("recipe_tuning_baseline_required")
     baseline = {**baseline_spec, "config": dict(recipe)}
+    embedding = _resolve_experiment_role(candidate, baseline) == "embedding"
+    method = baseline.get("methodology", {})
+    retrieval_metric = method.get("retrieval_quality_metric") if isinstance(method, dict) else None
 
     def evidence(spec: dict) -> dict:
         identity = canonical_experiment_identity(candidate, spec)
@@ -58,7 +64,11 @@ def plan_recipe_tuning(
                 or max(durations) / min(durations) > maximum_duration_ratio):
             return {"id": identity, "status": "quality_or_stability_failed"}
         return {"id": identity, "status": "verified_stable", "quality": min(qualities),
-                "duration_ms": median(durations), **aggregate_optional(rows)}
+                "duration_ms": median(durations), **aggregate_optional(rows),
+                "embedding_space_review_required": embedding and any(
+                    key in _EMBEDDING_SPACE_KNOBS and value != recipe.get(key)
+                    for key, value in spec.get("config", {}).items()
+                )}
 
     def spec_for(overrides: dict) -> dict:
         return {**baseline, "config": dict(overrides)}
@@ -66,6 +76,16 @@ def plan_recipe_tuning(
     def valid(overrides: dict) -> bool:
         config = {**recipe, **overrides}
         def valid_value(key: str, value: Any) -> bool:
+            if key in _EMBEDDING_KNOBS:
+                if not embedding:
+                    return False
+                if key in _EMBEDDING_SPACE_KNOBS and (type(retrieval_metric) is not str or retrieval_metric not in _RETRIEVAL_METRICS):
+                    return False
+                if key == "pooling":
+                    return type(value) is str and value in {"mean", "cls", "last"}
+                if key == "transfer_compression":
+                    return type(value) is str and value in {"none", "fp16", "int8"}
+                return type(value) is int and value > 0
             if key in _CATEGORICAL_KNOBS:
                 return type(value) is str and value in _CATEGORICAL_KNOBS[key]
             return key in _KNOBS and type(value) is int and value > 0
@@ -109,7 +129,11 @@ def plan_recipe_tuning(
         if proof["status"] == "unseen" and len(proposals) < max_proposals:
             proposals.append({"kind": kind, "experiment_id": proof["id"], "components": components,
                               "scheduler_input": {"candidate": candidate, "spec": spec},
-                              "execution_authorized": False})
+                              "execution_authorized": False,
+                              "embedding_space_review_required": embedding and any(
+                                  key in _EMBEDDING_SPACE_KNOBS and value != recipe.get(key)
+                                  for key, value in spec.get("config", {}).items()
+                              )})
 
     if base["status"] != "verified_stable":
         propose("baseline", baseline, base, [])
@@ -120,7 +144,7 @@ def plan_recipe_tuning(
     if (not isinstance(declared, (list, tuple)) or any(type(key) is not str for key in declared)
             or not isinstance(options, (list, tuple)) or len(options) > 64):
         raise ValueError("recipe_tuning_options_invalid")
-    supported = set(declared) & (_KNOBS | _CATEGORICAL_KNOBS.keys())
+    supported = set(declared) & (_KNOBS | _CATEGORICAL_KNOBS.keys() | (_EMBEDDING_KNOBS if embedding else frozenset()))
     singles = []
     seen = {base["id"]}
     def option_rank(option: Any) -> float:

@@ -3,6 +3,50 @@ import pytest
 from local_ai_hub.recipe_autotuning import plan_recipe_tuning
 from local_ai_hub.recipe_candidate_store import RecipeCandidateStore, TrustedRecipeEvidence, canonical_experiment_identity
 
+def test_embedding_tuning_requires_declared_runtime_and_retrieval_quality(tmp_path):
+    candidate, spec = inputs()
+    candidate["recipe"].update(dimensions=768, pooling="mean", transfer_compression="none")
+    candidate["runtime_supported_parameters"] += [
+        "embedding_batch_size", "embedding_parallelism", "dimensions", "pooling", "transfer_compression",
+    ]
+    candidate["experiment_options"] = [
+        {"parameters": {"embedding_batch_size": 16}},
+        {"parameters": {"embedding_parallelism": 2}},
+        {"parameters": {"dimensions": 512}},
+        {"parameters": {"pooling": "cls"}},
+        {"parameters": {"transfer_compression": "int8"}},
+        {"parameters": {"dimensions": True}},
+        {"parameters": {"pooling": "invented"}},
+        {"parameters": {"transfer_compression": "unknown"}},
+    ]
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100)
+    without = plan(store, candidate, spec)["proposals"]
+    assert [p["scheduler_input"]["spec"]["config"] for p in without] == [
+        {"embedding_batch_size": 16}, {"embedding_parallelism": 2},
+    ]
+    spec["methodology"]["retrieval_quality_metric"] = "recall_at_k"
+    record(store, candidate, spec, {}, duration=100)
+    proposals = plan(store, candidate, spec, max_proposals=8)["proposals"]
+    assert len(proposals) == 5
+    assert [p["embedding_space_review_required"] for p in proposals] == [False, False, True, True, True]
+    assert all(p["execution_authorized"] is False for p in proposals)
+    record(store, candidate, spec, {"dimensions": 512}, duration=70)
+    frontier = plan(store, candidate, spec)["pareto_frontier"]
+    assert any(p["embedding_space_review_required"] for p in frontier)
+
+
+@pytest.mark.parametrize("metric", [None, [], "latency_ms"])
+def test_embedding_space_changes_reject_missing_or_invalid_retrieval_metric(tmp_path, metric):
+    candidate, spec = inputs()
+    spec["methodology"]["retrieval_quality_metric"] = metric
+    candidate["runtime_supported_parameters"] += ["dimensions"]
+    candidate["experiment_options"] = [{"parameters": {"dimensions": 512}}]
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100)
+    assert plan(store, candidate, spec)["proposals"] == []
+
+
 
 def inputs():
     candidate = {"id": "test", "qualification_status": "candidate", "role": "embedding",
