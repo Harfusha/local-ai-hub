@@ -1,4 +1,4 @@
-"""Explicit, locally signed repeated CPU preprocessing qualification campaigns.
+"""Explicit, locally signed repeated CPU and CUDA preprocessing qualification campaigns.
 
 Each repetition starts and cleans up its own paired native run. Claims survive
 failure. Reading or reviewing a campaign never runs a model or activates a route.
@@ -38,9 +38,10 @@ def preprocessing_campaign_identity(arms: dict, *, cases: list, output_schema: d
     if any(baseline.get(key) != candidate.get(key) for key in
            ("id", "model_identity", "runtime_identity", "capability_predicates", "recipe")):
         raise ValueError("recipe_campaign_candidate_mismatch")
-    if (baseline.get("id") != "gemma-cpu-short-4k"
+    from .recipe_cuda_preprocessing_owner import _PROFILES
+    if (baseline.get("id") not in {"gemma-cpu-short-4k", *_PROFILES}
             or arms["baseline"].get("spec", {}).get("config") != baseline.get("recipe")):
-        raise ValueError("recipe_campaign_cpu_baseline_required")
+        raise ValueError("recipe_campaign_baseline_required")
     if type(repetitions) is not int or not 3 <= repetitions <= 5:
         raise ValueError("recipe_campaign_repetitions_invalid")
     comparison = preprocessing_comparison_identity(
@@ -73,7 +74,7 @@ def _write_receipt(state: Path, root: Path, index: int, body: dict) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _observed_portable_requirements(hardware_sha256: str) -> dict:
+def _observed_portable_requirements(hardware_sha256: str, *, cuda: bool = False) -> dict:
     from .hardware import detect_hardware
     from .model_capability_matrix import host_fingerprint
     from .recipe_discovery_hardware import detect_recipe_discovery_hardware
@@ -91,16 +92,25 @@ def _observed_portable_requirements(hardware_sha256: str) -> dict:
             or type(cores) is not int or cores <= 0 or type(ram) is not int or ram <= 0):
         raise ValueError("recipe_campaign_portable_capabilities_unreported")
     # Conservative envelope: the full observed host capabilities. No inferred minima.
-    return {"os": "windows", "architecture": "amd64", "isa_features": sorted(set(flags)),
-            "minimum_logical_cores": cores, "minimum_physical_ram_bytes": ram}
+    result = {"os": "windows", "architecture": "amd64", "isa_features": sorted(set(flags)),
+              "minimum_logical_cores": cores, "minimum_physical_ram_bytes": ram}
+    if cuda:
+        from .recipe_qualification_gate import cuda_portable_facts
+        device = cuda_portable_facts(snapshot)
+        if device is None:
+            raise ValueError("recipe_campaign_cuda_capabilities_unreported")
+        result["cuda_device"] = device
+    return result
 
 
 def run_preprocessing_campaign(state: Path, owner: Any, arms: dict, *, cases: list, output_schema: dict,
                                hardware_sha256: str, repetitions: int, authorized_campaign_id: str) -> dict:
-    """Run a bounded campaign only through the native CPU owner with explicit identity consent."""
+    """Run a bounded campaign through the matching native owner with explicit identity consent."""
     from .recipe_cpu_preprocessing_owner import CpuPreprocessingOwner
+    from .recipe_cuda_preprocessing_owner import CudaPreprocessingOwner, _PROFILES
 
-    if type(owner) is not CpuPreprocessingOwner:
+    cuda = arms.get("baseline", {}).get("candidate", {}).get("id") in _PROFILES
+    if type(owner) is not (CudaPreprocessingOwner if cuda else CpuPreprocessingOwner):
         raise ValueError("recipe_campaign_native_owner_required")
     arms, cases, output_schema = deepcopy((arms, cases, output_schema))
     inputs = dict(cases=cases, output_schema=output_schema, hardware_sha256=hardware_sha256)
@@ -108,7 +118,10 @@ def run_preprocessing_campaign(state: Path, owner: Any, arms: dict, *, cases: li
     if campaign_id != authorized_campaign_id:
         raise ValueError("recipe_campaign_authorization_required")
     comparison = preprocessing_comparison_identity(arms, **inputs)
-    portable = _observed_portable_requirements(hardware_sha256)
+    portable = (_observed_portable_requirements(hardware_sha256, cuda=True) if cuda
+                else _observed_portable_requirements(hardware_sha256))
+    if cuda and owner.portable_device_matches(portable["cuda_device"]) is not True:
+        raise ValueError("recipe_campaign_cuda_identity_mismatch")
     ids = {arm: canonical_experiment_identity(value["candidate"], value["spec"]) for arm, value in arms.items()}
     root = _directory(state, campaign_id, create=True)
     store = RecipeCandidateStore(state)
@@ -124,12 +137,17 @@ def run_preprocessing_campaign(state: Path, owner: Any, arms: dict, *, cases: li
             )
             if result.get("cleanup_confirmed") is not True:
                 raise ValueError("recipe_campaign_cleanup_unconfirmed")
+            if cuda and owner.portable_device_matches(portable["cuda_device"]) is not True:
+                raise ValueError("recipe_campaign_cuda_identity_mismatch")
             measurements = {}
             for arm in ("baseline", "candidate"):
                 measurement = result["measurements"][arm]
                 rows = result["evaluation"]["cases"][arm]
                 if measurement.get("experiment_id") != ids[arm] or len(rows) != len(cases):
                     raise ValueError("recipe_campaign_measurement_mismatch")
+                if cuda and (type(measurement.get("peak_vram_bytes")) is not int
+                             or measurement["peak_vram_bytes"] <= 0):
+                    raise ValueError("recipe_campaign_cuda_placement_unconfirmed")
                 measurements[arm] = {
                     **measurement,
                     "completed": all(row.get("complete") is True and row.get("schema_pass") is True for row in rows),
@@ -179,7 +197,11 @@ def _campaign_evidence(state: Path, arms: dict, *, cases: list, output_schema: d
             key.verify(base64.b64decode(envelope["signature"], validate=True), _raw(body))
         except (KeyError, TypeError, ValueError, InvalidSignature) as exc:
             raise ValueError("recipe_campaign_receipt_verification_failed") from exc
-        if not isinstance(body.get("portable_requirements"), dict):
+        from .recipe_qualification_gate import valid_portable_requirements
+        from .recipe_cuda_preprocessing_owner import _PROFILES
+        requirements = body.get("portable_requirements")
+        cuda = arms["baseline"]["candidate"].get("id") in _PROFILES
+        if not valid_portable_requirements(requirements) or ("cuda_device" in requirements) != cuda:
             raise ValueError("recipe_campaign_portable_capabilities_missing")
         if portable is not None and portable != body["portable_requirements"]:
             raise ValueError("recipe_campaign_portable_capabilities_mismatch")
@@ -192,10 +214,17 @@ def _campaign_evidence(state: Path, arms: dict, *, cases: list, output_schema: d
             model, runtime = candidate["model_identity"], candidate["runtime_identity"]
             if measurement.get("experiment_id") != ids[arm]:
                 raise ValueError("recipe_campaign_measurement_mismatch")
+            if "cuda_device" in portable and (type(measurement.get("peak_vram_bytes")) is not int
+                                               or measurement["peak_vram_bytes"] <= 0):
+                raise ValueError("recipe_campaign_cuda_placement_unconfirmed")
             receipt = _sha([digest, arm])
             rows[arm].append({
                 **{k: measurement.get(k) for k in ("quality_score", "duration_ms", "completed",
-                    "peak_memory_mib", "peak_vram_mib", "ttft_ms", "throughput_per_second")},
+                    "ttft_ms", "throughput_per_second")},
+                "peak_memory_mib": (measurement["peak_ram_bytes"] / 1024**2
+                    if type(measurement.get("peak_ram_bytes")) is int and measurement["peak_ram_bytes"] > 0 else None),
+                "peak_vram_mib": (measurement["peak_vram_bytes"] / 1024**2
+                    if type(measurement.get("peak_vram_bytes")) is int and measurement["peak_vram_bytes"] > 0 else None),
                 "measurement_id": receipt, "receipt_sha256": receipt, "experiment_id": ids[arm],
                 "candidate_id": candidate["id"], "model_id": model["id"], "model_revision": model["revision"],
                 "model_sha256": model["sha256"], "runtime_id": runtime["id"], "runtime_version": runtime["version"],

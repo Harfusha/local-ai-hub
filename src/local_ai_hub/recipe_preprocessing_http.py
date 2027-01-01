@@ -1,4 +1,4 @@
-"""Local operator-only entry point for bounded CPU recipe comparisons."""
+"""Local operator-only entry point for bounded CPU and CUDA recipe comparisons."""
 from __future__ import annotations
 
 import base64
@@ -68,7 +68,7 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
         required |= {"gpu_identity", "gpu_limit_mib"}
     if embedding:
         required = (required - {"cases", "output_schema"}) | {"dataset_json", "quality_floor"}
-    allowed = (required,) if embedding or cuda else (required, required | campaign_fields)
+    allowed = (required,) if embedding else (required, required | campaign_fields)
     if (type(payload) is not dict or set(payload) not in allowed
             or payload.get("action") not in ("evaluate_cpu_preprocessing_recipes", "evaluate_cpu_embedding_recipes",
                                              "evaluate_cuda_preprocessing_recipes")
@@ -221,9 +221,16 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
                     authority_current=current,
                 )
                 dispatched = True
-                result = run_recorded_preprocessing_comparison(
-                    state, owner, arms, **inputs, authorized_comparison_id=comparison,
-                )
+                if "campaign_id" in payload:
+                    from .recipe_preprocessing_campaign import run_preprocessing_campaign
+                    result = run_preprocessing_campaign(
+                        state, owner, arms, **inputs, repetitions=payload["repetitions"],
+                        authorized_campaign_id=payload["campaign_id"],
+                    )
+                else:
+                    result = run_recorded_preprocessing_comparison(
+                        state, owner, arms, **inputs, authorized_comparison_id=comparison,
+                    )
             elif "campaign_id" in payload:
                 owner = CpuPreprocessingOwner(
                     scheduler=scheduler, stages={i: stage for i in ids}, authorized_ids=frozenset(ids),

@@ -210,11 +210,40 @@ def evaluate_recipe_qualification(
     }
 
 
+def cuda_portable_facts(hardware: Mapping[str, Any]) -> dict | None:
+    """Require one explicitly dedicated CUDA device; never combine facts across GPUs."""
+    caps = hardware.get("capabilities")
+    inventory = hardware.get("static_inventory")
+    accelerators = inventory.get("accelerators") if isinstance(inventory, Mapping) else None
+    gpus = accelerators.get("gpus") if isinstance(accelerators, Mapping) else None
+    if not isinstance(caps, Mapping) or caps.get("cuda") is not True or not isinstance(gpus, list):
+        return None
+    if any(not isinstance(row, Mapping) or not row.get("backend") for row in gpus):
+        return None
+    devices = [row for row in gpus if row["backend"] == "cuda"]
+    if len(devices) != 1:
+        return None
+    device = devices[0]
+    cap, memory = device.get("compute_capability"), device.get("reported_memory_mib")
+    if (device.get("vendor") != "nvidia" or device.get("integrated") is not False
+            or device.get("shared_memory") is not False or type(cap) not in (int, float)
+            or not math.isfinite(cap) or not 1 <= cap < 100
+            or abs(cap * 10 - round(cap * 10)) > 1e-6 or type(memory) is not int or memory <= 0):
+        return None
+    return {"compute_capability": round(cap * 10), "minimum_dedicated_vram_mib": memory}
+
+
 def valid_portable_requirements(value: Any) -> bool:
-    if not isinstance(value, Mapping) or set(value) != {
-        "os", "architecture", "isa_features", "minimum_logical_cores", "minimum_physical_ram_bytes",
-    }:
+    base = {"os", "architecture", "isa_features", "minimum_logical_cores", "minimum_physical_ram_bytes"}
+    if not isinstance(value, Mapping) or set(value) not in (base, base | {"cuda_device"}):
         return False
+    if "cuda_device" in value:
+        device = value["cuda_device"]
+        if (not isinstance(device, Mapping) or set(device) != {"compute_capability", "minimum_dedicated_vram_mib"}
+                or type(device["compute_capability"]) is not int or not 10 <= device["compute_capability"] < 1000
+                or type(device["minimum_dedicated_vram_mib"]) is not int
+                or device["minimum_dedicated_vram_mib"] <= 0):
+            return False
     flags = value["isa_features"]
     return (type(value["os"]) is str and type(value["architecture"]) is str
             and value["os"] in {"windows", "linux", "darwin"} and value["architecture"] in {"amd64", "arm64"}

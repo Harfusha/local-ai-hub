@@ -330,6 +330,17 @@ def _qualified_portable_failures(candidate: Mapping[str, Any], hardware: Mapping
         return ["qualified_capabilities_unreported"]
     if not set(required_flags).issubset({flag.casefold() for flag in flags}):
         return ["qualified_capabilities_mismatch"]
+    if "cuda_device" in requirements:
+        from .recipe_qualification_gate import cuda_portable_facts, valid_portable_requirements
+        if not valid_portable_requirements(requirements):
+            return ["qualified_capabilities_unreported"]
+        observed = cuda_portable_facts(hardware)
+        if observed is None:
+            return ["qualified_capabilities_unreported"]
+        required = requirements["cuda_device"]
+        if (observed["compute_capability"] != required["compute_capability"]
+                or observed["minimum_dedicated_vram_mib"] < required["minimum_dedicated_vram_mib"]):
+            return ["qualified_capabilities_mismatch"]
     return []
 
 

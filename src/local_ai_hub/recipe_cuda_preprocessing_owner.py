@@ -111,6 +111,36 @@ class CudaPreprocessingOwner(CpuPreprocessingOwner):
         self.gpu_identity, self.gpu_limit_bytes = gpu_identity, gpu_limit_bytes
         self._gpu_sample = None
 
+    def portable_device_matches(self, facts):
+        """Bind portable inventory facts to the same live device used by the lease."""
+        if os.name != "nt" or type(self.gpu_identity) is not str or not _SHA.fullmatch(self.gpu_identity):
+            return False
+        try:
+            smi = shutil.which("nvidia-smi")
+            if not smi and os.path.exists(r"C:\Windows\System32\nvidia-smi.exe"):
+                smi = r"C:\Windows\System32\nvidia-smi.exe"
+            if not smi:
+                return False
+            result = subprocess.run(
+                [smi, "--query-gpu=gpu_uuid,compute_cap,memory.total",
+                 "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3,
+                check=True, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            matches = []
+            for row in csv.reader(result.stdout.splitlines()):
+                if len(row) != 3:
+                    return False
+                uuid, cap, memory = (part.strip() for part in row)
+                if gpu_capacity_identity(uuid) == self.gpu_identity:
+                    value = float(cap)
+                    if not value.is_integer() and abs(value * 10 - round(value * 10)) > 1e-6:
+                        return False
+                    matches.append({"compute_capability": round(value * 10),
+                                    "minimum_dedicated_vram_mib": int(memory)})
+            return len(matches) == 1 and matches[0] == facts
+        except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
+            return False
+
     def _profile_allowed(self, candidate, spec):
         return candidate.get("source_profile_id") in _PROFILES and spec.get("role") == "preprocessing"
 
