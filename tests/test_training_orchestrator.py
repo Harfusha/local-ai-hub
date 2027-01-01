@@ -4,6 +4,8 @@ import pytest
 
 from local_ai_hub.classical_decisions import LinearDecisionModel
 from local_ai_hub.model_pipeline import ModelPipelineStore
+from local_ai_hub.teacher_adjudication import adjudicate_review
+from local_ai_hub.teacher_review_queue import prepare_review, review_status, run_review
 from local_ai_hub.training_orchestrator import TrainingOrchestrator
 from tools.model_training.train_decision_classical import train_manifest, write_artifact, write_report
 
@@ -77,9 +79,15 @@ def test_synthetic_teacher_to_review_manifest_train_and_receipt(tmp_path):
         result = store.submit_teacher_response(queued["queue_id"], "fixture-teacher",
                                                claimed["revision"], proposal)
         assert result["status"] == "verified"
-        store.transition(record["record_id"], "approved", {
-            "reviewer": "fixture-reviewer", "reason": "synthetic acceptance only", "label": label,
-        })
+        review = prepare_review(store, queued["queue_id"], "synthetic-reviewer", "fixture-r2")
+        assert run_review(store, review, lambda _task, _prompt: proposal)["status"] == "agreement"
+        revision = review_status(store, queued["queue_id"])[0]["revision"]
+        approved = adjudicate_review(
+            store, queued["queue_id"], "synthetic-reviewer", "fixture-r2", review["primary_sha256"],
+            expected_revision=revision, decision="primary", reviewer="fixture-reviewer",
+            reason="synthetic acceptance only", human_confirmed=True,
+        )
+        assert approved["stage"] == "approved"
 
     manifest = store.build_manifest(task_type="context_budget")
     artifact_path = tmp_path / "candidate.json"

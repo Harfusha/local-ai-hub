@@ -14,6 +14,7 @@ def _seal(manifest):
 
 from file_card_fixture import CONTRACT, file_card_response
 from local_ai_hub.preprocess import FILE_CARD_GENERATION_SCHEMA
+from local_ai_hub.teacher_independent_review import _digest
 from tools.model_training.artifact_identity import sha256_file
 from tools.model_training.epoch_checkpoint import base_snapshot_digest
 from tools.model_training.pipeline_export import write_preprocessing_sft_dataset
@@ -30,6 +31,20 @@ def job(tmp_path):
     for split in ("train", "dev", "test"):
         source = f"Synthetic {split} module defines a field."
         card = file_card_response(source)
+        proposal = {
+            "schema_version": 1,
+            "example_id": split,
+            "task": "preprocessing",
+            "input": {"source": source, "contract_version": CONTRACT},
+            "raw_output": "synthetic raw output",
+            "ideal_output": card["ideal_output"],
+            "label": card["label"],
+            "reason": "Synthetic source checked.",
+            "confidence": 0.9,
+            "teacher": {"model": "fixture-teacher", "revision": "fixture-r1"},
+            "evidence": card["evidence"],
+        }
+        proposal_sha256 = _digest(proposal)
         examples.append({"record_id": split, "group_id": split, "split": split,
             "sample": {"input": {"source": source, "contract_version": CONTRACT},
                        "contract_version": CONTRACT, "model_version": "fixture",
@@ -41,11 +56,13 @@ def job(tmp_path):
                 "teacher": {"model": "fixture-teacher", "revision": "fixture-r1"}, "confidence": .9,
                 **card},
                 {"stage": "approved", "reviewer": "fixture", "reason": "Synthetic source checked.",
-                 "label": card["ideal_output"]}]})
+                 "label": card["ideal_output"], "decision": "primary", "human_approved": True,
+                 "approved_proposal": proposal,
+                 "review_receipt": {"status": "agreement", "proposal_sha256": [proposal_sha256, proposal_sha256]}}]})
     approved = tmp_path / "approved.json"
     approved.write_text(json.dumps(_seal({"task_type": "preprocessing", "examples": examples})), encoding="utf-8")
     splits = tmp_path / "splits"
-    write_preprocessing_sft_dataset(json.loads(approved.read_text()), splits)
+    write_preprocessing_sft_dataset(json.loads(approved.read_text()), splits, data_class="synthetic-fixture")
     manifest = tmp_path / "run.json"
     manifest.write_text(json.dumps({"schema_version": 1, "name": "fixture", "task_type": "preprocessing_sft",
         "base_model": str(base), "revision": "a" * 40, "train_file": str(splits / "train.jsonl"),

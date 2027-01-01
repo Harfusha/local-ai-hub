@@ -26,7 +26,7 @@ def fixture(tmp_path, target="qwen35_4b_q4_dflash2"):
     approved_path = tmp_path / "approved.json"
     approved_path.write_text(json.dumps(approved), encoding="utf-8")
     data = tmp_path / "data"
-    write_preprocessing_sft_dataset(approved, data)
+    write_preprocessing_sft_dataset(approved, data, data_class="synthetic-fixture")
     store = tmp_path / "models"
     base = store / "base"
     base.mkdir(parents=True)
