@@ -442,6 +442,21 @@ def _stage_posix_executable(source: Path, destination: Path, size: int, digest: 
         temporary_path.unlink(missing_ok=True)
 
 
+def _posix_runtime_executable(pack: PortableStockPack, profile_id: str,
+                              capability: Mapping[str, Any]) -> PackMember | None:
+    if capability.get("platform") not in {"linux", "macos"}:
+        return None
+    target = portable_capability_for_profile(profile_id)
+    if any(capability.get(key) != target[key] for key in ("platform", "architecture", "runtime_revision")):
+        raise PortablePackError("portable_runtime_platform_mismatch")
+    runtime_id = stock.RECIPE_MANIFESTS[profile_id].runtime_id
+    digest = stock.RUNTIME_MANIFESTS[runtime_id].executable_sha256
+    matches = [member for member in pack.members if member.kind == "runtime" and member.sha256 == digest]
+    if len(matches) != 1:
+        raise PortablePackError("portable_runtime_executable_ambiguous")
+    return matches[0]
+
+
 def stage_portable_stock_pack(
     raw: bytes, *, expected_sha256: str, profile_id: str,
     actual_capability: Mapping[str, Any], source_locations: Mapping[str, str],
@@ -467,19 +482,10 @@ def stage_portable_stock_pack(
             raise PortablePackError("portable_destination_invalid")
         roots[kind] = root.resolve()
 
-    capability = json.loads(raw)["capability"]
-    executable_digest = None
-    if capability.get("platform") in {"linux", "macos"}:
-        if os.name != "posix":
-            raise PortablePackError("portable_runtime_host_platform_unsupported")
-        target = portable_capability_for_profile(profile_id)
-        if any(capability.get(key) != target[key] for key in ("platform", "architecture", "runtime_revision")):
-            raise PortablePackError("portable_runtime_platform_mismatch")
-        runtime_id = stock.RECIPE_MANIFESTS[profile_id].runtime_id
-        runtime_manifest = stock.RUNTIME_MANIFESTS[runtime_id]
-        executable_digest = runtime_manifest.executable_sha256
-        if sum(member.kind == "runtime" and member.sha256 == executable_digest for member in pack.members) != 1:
-            raise PortablePackError("portable_runtime_executable_ambiguous")
+    executable = _posix_runtime_executable(pack, profile_id, json.loads(raw)["capability"])
+    if executable is not None and os.name != "posix":
+        raise PortablePackError("portable_runtime_host_platform_unsupported")
+    executable_digest = executable.sha256 if executable is not None else None
 
     staged: list[StagedMember] = []
     created_paths: list[tuple[Path, int, str]] = []
@@ -1105,6 +1111,8 @@ def install_managed_stock_pack_from_store(
         and f"runtime:{member.name}" not in remote_urls
     ]
     capacity_identities = [(member.name, member.sha256, member.size_bytes) for member in pack.members]
+    executable = _posix_runtime_executable(pack, profile_id, manifest_value["capability"])
+    executable_bytes = executable.size_bytes if executable is not None else 0
     if runtime_members:
         # Resolve the runtime manifest by the canonical recipe's runtime ID.
         runtime_id = stock.RECIPE_MANIFESTS[profile_id].runtime_id
@@ -1127,7 +1135,7 @@ def install_managed_stock_pack_from_store(
                 raise PortablePackError("managed_runtime_source_invalid")
             capacity_identities.append((source.get("filename"), source.get("sha256"), source.get("size_bytes")))
         artifact_store.preflight_capacity(
-            capacity_identities, temporary_bytes=sum(member.size_bytes for member in runtime_members),
+            capacity_identities, temporary_bytes=sum(member.size_bytes for member in runtime_members) + executable_bytes,
         )
         try:
             local_paths.update(import_runtime_members_from_archives(
@@ -1138,7 +1146,7 @@ def install_managed_stock_pack_from_store(
         except Exception as exc:
             raise PortablePackError(f"managed_runtime_source_prepare_failed:{type(exc).__name__}") from exc
     else:
-        artifact_store.preflight_capacity(capacity_identities)
+        artifact_store.preflight_capacity(capacity_identities, temporary_bytes=executable_bytes)
     if set(local_paths) | set(remote_urls) != required_keys:
         raise PortablePackError("managed_artifact_source_roster_mismatch")
     source_locations: dict[str, str] = {}

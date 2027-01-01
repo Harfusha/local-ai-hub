@@ -424,3 +424,47 @@ def test_managed_install_checks_owner_before_staging(tmp_path, monkeypatch):
         )
 
     assert stage_calls == []
+
+
+@pytest.mark.parametrize("archive_required", [False, True])
+def test_posix_staging_space_includes_private_executable_before_fetch(tmp_path, monkeypatch, archive_required):
+    from types import SimpleNamespace
+
+    digest = hashlib.sha256(b"runtime").hexdigest()
+    member = install.PackMember("runtime", "llama-server", 7, digest)
+    capability = {"platform": "linux", "architecture": "x86_64", "runtime_revision": "a" * 40}
+    raw = json.dumps({
+        "capability": capability, "external_distribution_allowed": True,
+        "profile": {"activation_allowed": True, "production_qualified": True},
+        "artifact_provenance": [],
+    }).encode()
+    pack = install.PortableStockPack("b" * 64, "test-profile", "c" * 64, (member,), {}, raw)
+    monkeypatch.setattr(install, "_read_manifest", lambda *_args: pack)
+    monkeypatch.setattr(install, "_capability_matches", lambda *_args: True)
+    monkeypatch.setattr(install, "portable_capability_for_profile", lambda *_args: capability)
+    monkeypatch.setitem(install.stock.RECIPE_MANIFESTS, "test-profile", SimpleNamespace(runtime_id="test"))
+    source = {"filename": "runtime.tar.gz", "sha256": "d" * 64, "size_bytes": 20}
+    runtime = SimpleNamespace(executable_sha256=digest, distribution_manifest=lambda: {
+        "platform": "linux-amd64", "sources": [source],
+    })
+    monkeypatch.setitem(install.stock.RUNTIME_MANIFESTS, "test", runtime)
+    store = ManagedArtifactStore(tmp_path / "store")
+    checks = []
+
+    def preflight(identities, *, temporary_bytes):
+        checks.append((identities, temporary_bytes))
+        raise RuntimeError("stop before fetch")
+
+    monkeypatch.setattr(store, "preflight_capacity", preflight)
+    with pytest.raises(RuntimeError, match="stop before fetch"):
+        install.install_managed_stock_pack_from_store(
+            raw, expected_sha256=hashlib.sha256(raw).hexdigest(), profile_id="test-profile",
+            actual_capability=capability, artifact_store=store,
+            artifact_paths={} if archive_required else {"runtime:llama-server": "unused"},
+            model_root=str(tmp_path / "models"), runtime_root=str(tmp_path / "runtime"),
+            prior_active_revision=None, owner_idle=lambda: True, smoke=lambda *_: {},
+            register=lambda *_: {}, unregister=lambda *_: True, activate=lambda *_: "active",
+            restore_active=lambda *_: True,
+        )
+    assert len(checks) == 1
+    assert checks[0][1] == (14 if archive_required else 7)
