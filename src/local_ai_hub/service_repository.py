@@ -3409,7 +3409,10 @@ class ServiceRepositoryMixin:
             "callees": callee_items,
             "callee_count": len(callee_items),
             "depth": depth,
-            "partial": not (callers_ok and callees_ok and coverage_complete and freshness_status not in {"not_checked", "not_reported", "mixed"}) or truncated or stale,
+            "partial": (not (callers_ok and callees_ok and coverage_complete)
+                        or freshness_status in {"not_checked", "not_reported", "mixed"}
+                        or any(isinstance(item, dict) and item.get("complete") is False for item in freshness)
+                        or truncated or stale),
             "coverage": {
                 "complete": coverage_complete,
                 "reason": coverage_reason,

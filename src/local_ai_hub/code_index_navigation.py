@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from .code_index_compact_graph import CompactCodeGraph
+from .code_index_edge_freshness import annotate_edges, edge_metadata
 from .code_index_constants import _PARSER_ANALYZER_VERSION
 from .code_index_scoring import _escape_like_literal, _root_archive_path_sql
 from .code_index_spans import _edge_endpoint_name
@@ -185,6 +186,7 @@ class CodeIndexNavigationMixin:
                         f"%/{escaped_sym}", f"%::{escaped_sym}", *import_args, result_limit + 1, offset,
                     ),
                 ).fetchall()
+                metadata = edge_metadata(con, resolved, rows[:result_limit])
                 con.set_progress_handler(None, 0)
         except sqlite3.DatabaseError as exc:
             busy = is_busy_error(exc)
@@ -239,6 +241,7 @@ class CodeIndexNavigationMixin:
                     caller["resolution"] = "import_candidate"
             if any(row["dst"] == name for row in rows) or not rows:
                 result["coverage"].update(complete=False, resolution="qualified_symbol_scope_not_resolved")
+        annotate_edges(result, resolved, callers, metadata)
         if not truncated and (offset == 0 or callers):
             result["total_matches"] = offset + len(callers)
         if truncated:
@@ -277,6 +280,7 @@ class CodeIndexNavigationMixin:
                         f"%/{escaped_sym}", f"%::{escaped_sym}", result_limit + 1, offset,
                     ),
                 ).fetchall()
+                metadata = edge_metadata(con, resolved, rows[:result_limit])
                 con.set_progress_handler(None, 0)
         except sqlite3.DatabaseError as exc:
             busy = is_busy_error(exc)
@@ -324,6 +328,7 @@ class CodeIndexNavigationMixin:
         result["coverage"]["index_available"] = index_available
         if eviction_coverage is not None:
             result["coverage"].update(eviction_coverage)
+        annotate_edges(result, resolved, callees, metadata)
         if not truncated and (offset == 0 or callees):
             result["total_matches"] = offset + len(callees)
         if truncated:

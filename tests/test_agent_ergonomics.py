@@ -1009,28 +1009,28 @@ def test_rag_search_compress_and_brief_status(tmp_path: Path):
 # 1. callers/callees use query=
 # ---------------------------------------------------------------------------
 
-def test_callers_uses_query():
+def test_callers_uses_query(tmp_path):
     with patch("local_ai_hub.mcp_server.CLIENT") as mc:
         mc.post.return_value = {"success": True, "callers": []}
-        res = _local_ai_repo_impl(action="callers", root="/repo", query="MyClass.method")
+        res = _local_ai_repo_impl(action="callers", root=str(tmp_path), query="MyClass.method")
         assert res.get("success") is True, f"callers with query failed: {res}"
         payload = mc.post.call_args[0][1]
         assert payload["symbol"] == "MyClass.method"
 
 
-def test_callees_uses_query():
+def test_callees_uses_query(tmp_path):
     with patch("local_ai_hub.mcp_server.CLIENT") as mc:
         mc.post.return_value = {"success": True, "callees": []}
-        res = _local_ai_repo_impl(action="callees", root="/repo", query="utils.parse")
+        res = _local_ai_repo_impl(action="callees", root=str(tmp_path), query="utils.parse")
         assert res.get("success") is True, f"callees with query failed: {res}"
         payload = mc.post.call_args[0][1]
         assert payload["symbol"] == "utils.parse"
 
 
-def test_implementations_uses_query():
+def test_implementations_uses_query(tmp_path):
     with patch("local_ai_hub.mcp_server.CLIENT") as mc:
         mc.post.return_value = {"success": True, "implementations": []}
-        res = _local_ai_repo_impl(action="implementations", root="/repo", query="IParser")
+        res = _local_ai_repo_impl(action="implementations", root=str(tmp_path), query="IParser")
         assert res.get("success") is True, f"implementations with query failed: {res}"
         payload = mc.post.call_args[0][1]
         assert payload["symbol"] == "IParser"

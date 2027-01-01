@@ -398,11 +398,8 @@ class ServiceCoordinationMixin:
         bounds_error = pagination_bounds_error(limit, offset)
         if bounds_error:
             return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": bounds_error}
-        return self._repo_cached(
-            "ci:find_implementations", root,
-            {"symbol": symbol, "path": path, "limit": limit, "offset": offset, "index_generation": self._code_index_generation()},
-            lambda: self.code_index.find_implementations(root, symbol, path=path, limit=limit, offset=offset),
-        )
+        # Even with an unchanged index generation the source can change between calls.
+        return self.code_index.find_implementations(root, symbol, path=path, limit=limit, offset=offset)
 
     def code_find_referencing_symbols(
         self, root: str, symbol: str, path: str | None = None, limit: int = 100, offset: int = 0,

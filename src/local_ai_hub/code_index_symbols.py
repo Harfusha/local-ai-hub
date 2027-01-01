@@ -13,6 +13,8 @@ from typing import Any, Iterable
 
 from .cache import stable_hash
 from .code_index_compact_graph import CompactCodeGraph
+from .code_index_constants import _PARSER_ANALYZER_VERSION
+from .code_index_edge_freshness import annotate_edges, edge_metadata
 from .code_index_scoring import _root_archive_path_sql
 from .json_utils import dumps as json_dumps
 from .process_utils import canonical_root
@@ -28,6 +30,38 @@ def _literal_like(value: str) -> str:
     return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
 
+def _checked_source(
+    index: CodeIndexProtocol, target: Path, metadata: sqlite3.Row | None, *, graph_root: str | None = None,
+) -> tuple[Path, Any] | dict[str, Any]:
+    try:
+        current = target.stat() if target.is_file() else None
+    except OSError:
+        current = None
+    if metadata is None or current is None or (metadata[0], metadata[1]) != (current.st_mtime_ns, current.st_size):
+        return {"success": False, "status_code": 409, "stale": metadata is not None, "terminal": True, "retryable": False,
+                "error_code": "indexed_source_unavailable_or_stale", "reindex_scheduled": False}
+    if graph_root is not None:
+        if metadata["analyzer_version"] != _PARSER_ANALYZER_VERSION:
+            return {"success": False, "status_code": 409, "stale": True, "terminal": True, "retryable": False,
+                    "error_code": "indexed_source_unavailable_or_stale", "reindex_scheduled": False}
+        api, context = index._project_config_context(graph_root)
+        settings = context.settings if context is not None else None
+        if api is not None and settings is not None and (
+            not api.phase_is_allowed(settings, "call_graph")
+            or not api.path_is_allowed(graph_root, target, settings, phase="call_graph", size_bytes=current.st_size)
+        ):
+            return {"success": False, "terminal": True, "retryable": False,
+                    "error_code": "project_path_excluded"}
+    try:
+        digest, _ = index.repo_tools._read_snapshot(target, force=True, max_bytes=index.repo_tools.max_file_bytes)
+    except (OSError, FileTooLargeError):
+        digest = None
+    if not digest or digest != metadata[2]:
+        return {"success": False, "status_code": 409, "stale": True, "terminal": True, "retryable": False,
+                "error_code": "indexed_source_unavailable_or_stale", "reindex_scheduled": False}
+    return target, current
+
+
 class CodeIndexSymbolMixin:
     def _indexed_file_snapshot(self: CodeIndexProtocol, root: str, path: str) -> tuple[Path, Any] | dict[str, Any]:
         base = Path(root).resolve()
@@ -38,21 +72,7 @@ class CodeIndexSymbolMixin:
         with self._lock, closing(self._connect()) as con:
             metadata = con.execute("SELECT mtime_ns,size_bytes,content_hash FROM files WHERE root=? AND path=?",
                                    (root, path)).fetchone()
-        try:
-            current = target.stat() if target.is_file() else None
-        except OSError:
-            current = None
-        if metadata is None or current is None or (metadata[0], metadata[1]) != (current.st_mtime_ns, current.st_size):
-            return {"success": False, "status_code": 409, "stale": metadata is not None, "terminal": True, "retryable": False,
-                    "error_code": "indexed_source_unavailable_or_stale", "reindex_scheduled": False}
-        try:
-            digest, _ = self.repo_tools._read_snapshot(target, force=True, max_bytes=self.repo_tools.max_file_bytes)
-        except (OSError, FileTooLargeError):
-            digest = None
-        if not digest or digest != metadata[2]:
-            return {"success": False, "status_code": 409, "stale": True, "terminal": True, "retryable": False,
-                    "error_code": "indexed_source_unavailable_or_stale", "reindex_scheduled": False}
-        return target, current
+        return _checked_source(self, target, metadata)
 
     def indexed_skeleton(self: CodeIndexProtocol, root: str, path: str) -> dict[str, Any]:
         """Render an authorized, stat-current symbol outline without reading source."""
@@ -369,17 +389,32 @@ class CodeIndexSymbolMixin:
         eviction_coverage = self._eviction_coverage(resolved_root)
         where = f"root=? AND {_root_archive_path_sql('path')} AND (lower(dst)=lower(?) OR dst LIKE ? ESCAPE '!') AND kind IN ('inherits', 'implements')"
         args: list[Any] = [resolved_root, symbol_name, f"%{_literal_like(symbol_name)}%"]
-        if path:
+        if path is not None and not isinstance(path, str):
+            return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
+                    "error_code": "invalid_source_path", "implementations": []}
+        scoped_path = path.replace("\\", "/") if path else None
+        if scoped_path:
+            base = Path(resolved_root).resolve()
+            try:
+                if Path(scoped_path).anchor or ".." in Path(scoped_path).parts:
+                    raise ValueError("relative project path required")
+                target = (base / scoped_path).resolve()
+                target.relative_to(base)
+            except (OSError, RuntimeError, ValueError):
+                return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
+                        "error_code": "path_outside_root", "implementations": []}
             where += " AND path=?"
-            args.append(path.replace("\\", "/").strip("/"))
+            args.append(scoped_path)
         try:
             with self._lock, closing(self._connect()) as con:
                 deadline = time.monotonic() + 1.0
                 con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+                con.execute("BEGIN")
                 edges = con.execute(
                     f"SELECT src, dst, kind, path, line FROM compact_graph_edge_kinds WHERE {where} ORDER BY path, line, src, dst, kind LIMIT ? OFFSET ?",
                     (*args, limit + 1, offset),
                 ).fetchall()
+                metadata = edge_metadata(con, resolved_root, edges[:limit], path=scoped_path)
                 con.set_progress_handler(None, 0)
         except sqlite3.DatabaseError as exc:
             busy = is_busy_error(exc)
@@ -390,6 +425,15 @@ class CodeIndexSymbolMixin:
                 "coverage": {"complete": False, "returned": 0, "offset": offset, "limit": limit, "scope": "indexed_edges"},
                 "freshness": {"status": "not_checked"},
             }
+
+        if scoped_path:
+            snapshot = _checked_source(self, target, metadata.get(scoped_path), graph_root=resolved_root)
+            if isinstance(snapshot, dict):
+                return {**snapshot, "implementations": []}
+            if not self._file_stat_is_current(*snapshot):
+                return {"success": False, "status_code": 409, "stale": True, "terminal": True,
+                        "retryable": False, "error_code": "indexed_source_unavailable_or_stale",
+                        "implementations": [], "reindex_scheduled": False}
 
         implementations: list[dict[str, Any]] = []
         has_more = len(edges) > limit
@@ -419,6 +463,7 @@ class CodeIndexSymbolMixin:
             "coverage": {"complete": offset == 0 and not has_more, "returned": len(implementations), "limit": limit, "offset": offset, "scope": "indexed_edges"},
             "freshness": {"status": "not_checked"},
         }
+        annotate_edges(result, resolved_root, implementations, metadata)
         if not has_more and (offset == 0 or implementations):
             result["total_matches"] = offset + len(implementations)
         if has_more:

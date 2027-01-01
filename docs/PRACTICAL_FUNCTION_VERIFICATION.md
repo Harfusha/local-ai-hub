@@ -9266,6 +9266,34 @@ Direct MCP measurements under %USERPROFILE%/.local-ai-hub/docs/agent-evaluation/
 - Scoped declaration control. Both nonexistent and unindexed files lack index metadata and yield indexed_source_unavailable_or_stale (409, stale=false). An indexed file without the target yields declaration_not_found (404). A changed indexed file yields 409 with stale=true. Separately, find_implementations still returned the old inheritance edge after removing the base class until update_file. All six scoped and unscoped observations reported indexed_edges coverage and freshness not_checked.
 - Alpha search continuation req_0a4114c1da92 returned zero at offset 3 with rag_index_missing and incomplete coverage. The fourth snippet suggested by the earlier page remains unconfirmed.
 
+### Caller and implementation freshness follow-up
+
+With checkout `cb4dfdc1b`, lexical search found the definitions of
+`shadow_outcome_unconfirmed`, `migrate_document_batch` and
+`retained_roster_issue` first in all three queries. The connected caller
+index returned zero for the first symbol (request `req_bc6341bda4d1`).
+A disposable index of six current Python files found 3, 1 and 2 direct
+calls respectively. All six file and line pairs matched independent Python
+AST traversal of the same files. This comparison covers those files only.
+The connected index was left unchanged.
+
+Caller, callee and implementation pages now compare the size and modification
+time of up to 64 distinct source paths against metadata captured with the
+edges. A stale page keeps its indexed candidates and reports incomplete
+coverage. Empty pages carry `freshness_status=no_candidates`. They cannot
+establish that a current call site is absent. A matching stat cannot prove
+identical content. File-scoped implementation queries also check the source
+digest and project policy before returning a result. A missing or changed
+indexed file returns `indexed_source_unavailable_or_stale` with no matches.
+The service rechecks even when the index generation has not changed.
+
+Regression checks include `tests/unit/test_graph_edge_freshness.py` and
+`tests/unit/test_implementation_source_freshness.py`. The two modules cover
+21 cases including same-size edits with preserved timestamps, project
+exclusions, deleted files, unverified paths and reindexing. The graph,
+pagination and archive suite passed 71 tests. A further 10 focused MCP and
+T10 checks passed. These checks do not establish installed runtime behavior.
+
 ### Reference pagination follow-up
 
 GET and POST /api/code/find_referencing_symbols accept limit (default 100, range 1–200) and offset (default 0, nonnegative). Use next_offset when present and keep offset + limit at most 2048. Reduce the last page size to fit the window. If window_exhausted is true, narrow the request by reference file. Pages describe the current index and do not pin a generation across requests.
