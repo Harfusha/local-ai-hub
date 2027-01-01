@@ -33,9 +33,13 @@ hash only for the content version it originally checked. Each batch of
 preprocessing reference changes checks the project registration inside
 its write transaction. Removing and registering the same root again stops
 the old cleanup even if a path and its digest are identical. The RAG phase
-also rechecks registration after reading coverage, before pruning and
-before advancing to file cards. A watcher request alone leaves the
-completed registration intact. The next inventory consumes that request.
+rechecks registration after reading coverage, before pruning, before
+invalidating stale lexical entries and before advancing to lexical repair
+or file cards. A delayed cleanup preserves newly published search results.
+A changed project generation or completed inventory restarts the paged
+coverage audit at the first file. A watcher request alone keeps the page
+cursor and the completed registration intact. The next inventory consumes
+that request.
 
 The native Windows IOCP watcher can receive file events without the
 optional watchdog package. Other watcher configurations use watchdog

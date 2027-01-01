@@ -178,6 +178,35 @@ def test_inventory_requested_while_pruning_keeps_completed_audit(tmp_path, monke
         assert _row(prep, root)["phase"] == "inventory"
 
 
+def test_lexical_requeue_cannot_replace_inventory_after_sibling_publication(tmp_path, monkeypatch):
+    with _build(tmp_path, monkeypatch, extras=True) as (root, prep, rag, _embed):
+        key = str(root)
+        row = _row(prep, root)
+        progress = []
+
+        def partial(*_args, paths, expected_source_sha256, **_kwargs):
+            assert "stale.py" in paths and len(paths) > 1
+            published = [path for path in paths if path != "stale.py"]
+            return {
+                "success": True, "processed_paths": published,
+                "processed_source_sha256": {p: expected_source_sha256[p] for p in published},
+                "inventory_stale_paths": [], "read_uncertain_paths": ["stale.py"],
+            }
+
+        def replace_after_publication(root_key, count):
+            progress.append(count)
+            with closing(prep._connect()) as con, con:
+                con.execute("UPDATE projects SET generation=generation+1,phase='inventory' WHERE root=?",
+                            (root_key,))
+
+        monkeypatch.setattr(rag, "index_paths_step", partial)
+        monkeypatch.setattr(prep, "_record_progress", replace_after_publication)
+        result = prep._step_rag(row)
+        assert progress == [2]
+        assert _row(prep, root)["phase"] == "inventory"
+        assert result is False
+
+
 def test_reopened_rag_recovers_missing_chunks_after_idle(tmp_path, monkeypatch):
     with _build(tmp_path, monkeypatch) as (root, prep, rag, embed):
         workspace = _finish_rag(prep, root)

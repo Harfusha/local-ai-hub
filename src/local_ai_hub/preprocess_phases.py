@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import stat
-from typing import Any
+from typing import Any, Callable
 
 from .preprocess_indexes import _external_index_enabled
 from .preprocess_state import PreprocessState
@@ -19,9 +19,11 @@ _SNAPSHOT_GUARD = (
 
 
 class PreprocessPhaseMixin(PreprocessState):
-    def _invalidate_stale_source_refs(self, root: str, stale_paths: list[str],
-                                      pending_hashes: dict[str, str]) -> list[str]:
-        """Rehash only still-matching refs and remove their obsolete source rows."""
+    def _invalidate_stale_source_refs(
+        self, root: str, stale_paths: list[str], pending_hashes: dict[str, str],
+        current_registration: Callable[[sqlite3.Connection], bool] | None = None,
+    ) -> list[str] | None:
+        """Rehash matching refs, returning None if the registration was replaced."""
         from . import preprocess as services_module
         accepted: list[str] = []
         write_batch_size = services_module._MISSING_REF_WRITE_BATCH_SIZE
@@ -32,6 +34,8 @@ class PreprocessPhaseMixin(PreprocessState):
                 has_fts = "source_fts" in tables
                 has_index = "source_index" in tables
                 with services_module.write_transaction(con, max_duration_seconds=5.0, rollback_label="preprocessor stale unwatched refs"):
+                    if current_registration is not None and not current_registration(con):
+                        return None
                     stale_fts_paths: list[str] = []
                     for rel in stale_batch:
                         expected_hash = pending_hashes[rel]

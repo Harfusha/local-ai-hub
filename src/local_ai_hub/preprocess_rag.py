@@ -76,7 +76,7 @@ def redirect_pending_rag_hash(prep: PreprocessState, row: dict[str, Any]) -> boo
 
 class PreprocessRAGMixin(PreprocessState):
     _rag_sync_audit_cursors: dict[str, str]
-    _rag_audit_scopes: dict[str, tuple[str, float | None, str, str]]
+    _rag_audit_scopes: dict[str, tuple[str, float | None, str, str, int | None, int | None]]
     _rag_batch_limits: dict[str, int]
     _rag_batch_successes: dict[str, int]
 
@@ -269,7 +269,8 @@ class PreprocessRAGMixin(PreprocessState):
         # Equal coverage counters in different workspaces or index files do
         # not make an audit page or a previous prune reusable.
         scope = (workspace, row.get("registered_at"), str(getattr(active_rag, "db_path", "")),
-                 str(getattr(active_rag, "index_fingerprint", "")))
+                 str(getattr(active_rag, "index_fingerprint", "")),
+                 row.get("generation"), row.get("inventory_completed_generation"))
         with self._db_lock:
             if not hasattr(self, "_rag_audit_scopes"):
                 self._rag_audit_scopes = {}
@@ -293,9 +294,9 @@ class PreprocessRAGMixin(PreprocessState):
                  row["inventory_completed_generation"]),
             ).fetchone() is not None
 
-        def finish_audit() -> bool:
+        def advance_phase(phase: str) -> bool:
             if row.get("registered_at") is None:
-                self._set_project(root, phase="files")
+                self._set_project(root, phase=phase)
                 return True
             # A separate registry connection may have replaced this project
             # without touching the worker's in-memory audit scope.
@@ -303,8 +304,8 @@ class PreprocessRAGMixin(PreprocessState):
                 con.execute("BEGIN IMMEDIATE")
                 if not current_registration(con):
                     return False
-                con.execute("UPDATE projects SET phase='files',updated_at=? WHERE root=?",
-                            (services_module.time.time(), root))
+                con.execute("UPDATE projects SET phase=?,updated_at=? WHERE root=?",
+                            (phase, services_module.time.time(), root))
                 con.commit()
             self._invalidate_status_cache()
             return True
@@ -464,7 +465,7 @@ class PreprocessRAGMixin(PreprocessState):
                 with self._db_lock:
                     batch_limits.pop(root, None)
                     batch_successes.pop(root, None)
-                return finish_audit()
+                return advance_phase("files")
             with self._db_lock, services_module.closing(self._connect()) as con:
                 semantic_rows = con.execute(
                     """SELECT f.path,f.content_hash
@@ -538,7 +539,7 @@ class PreprocessRAGMixin(PreprocessState):
             staged=self._step_structural_rag_stage(root,workspace,limit=limit)
             if staged is not None:
                 return staged
-            return finish_audit()
+            return advance_phase("files")
         pending_hashes = {str(item["path"]): str(item["content_hash"]) for item in pending}
         # Deterministically well-described declarative files do not need a
         # semantic vector index. Mark them synchronized and remove stale
@@ -608,7 +609,8 @@ class PreprocessRAGMixin(PreprocessState):
                     continue
 
         if stale_paths:
-            self._invalidate_stale_source_refs(root, stale_paths, pending_hashes)
+            if self._invalidate_stale_source_refs(root, stale_paths, pending_hashes, current_registration) is None:
+                return False
             stale_set = set(stale_paths)
             paths = [p for p in paths if p not in stale_set]
             if not paths:
@@ -731,8 +733,7 @@ class PreprocessRAGMixin(PreprocessState):
             vars(error)["error_code"] = error_code
             raise error
         if result.get("skipped") is True and result.get("reason") == "project phase disabled":
-            self._set_project(root, phase="files")
-            return True
+            return advance_phase("files")
         try:
             embedded_chunks = max(0, int(result.get("embedded_chunks", 0)))
             reused_chunks = max(0, int(result.get("reused_chunks", 0)))
@@ -827,10 +828,16 @@ class PreprocessRAGMixin(PreprocessState):
                 error_code="rag_outcome_unknown",
             )
         if inventory_stale:
-            self._invalidate_stale_source_refs(root, sorted(inventory_stale), pending_hashes)
+            if self._invalidate_stale_source_refs(
+                root, sorted(inventory_stale), pending_hashes, current_registration,
+            ) is None:
+                return False
         other_uncertain = uncertain - set(relexical) - inventory_stale
         if other_uncertain:
             with self._db_lock, services_module.closing(self._connect()) as con:
+                con.execute("BEGIN IMMEDIATE")
+                if not current_registration(con):
+                    return False
                 con.executemany(
                     "UPDATE file_refs SET needs_hash=1,rag_hash=NULL WHERE root=? AND path=? AND content_hash=?",
                     [(root, rel, pending_hashes[rel]) for rel in sorted(other_uncertain)],
@@ -849,6 +856,8 @@ class PreprocessRAGMixin(PreprocessState):
                 with services_module.write_transaction(
                     con, max_duration_seconds=5.0, rollback_label="RAG uncertain lexical cache invalidation",
                 ):
+                    if not current_registration(con):
+                        return False
                     current = {
                         str(item["path"]): (str(item["content_hash"]), int(item["needs_hash"]))
                         for item in con.execute(
@@ -864,7 +873,11 @@ class PreprocessRAGMixin(PreprocessState):
                             "DELETE FROM source_index WHERE root=? AND path=? AND content_hash=?",
                             [(root, rel, pending_hashes[rel]) for rel in accepted],
                         )
-                        self._delete_fts_rows(con, f"root=? AND path IN ({placeholders})", (root, *accepted))
+                        self._delete_fts_rows(
+                            con, f"root=? AND path IN ({placeholders}) AND NOT EXISTS ("
+                            "SELECT 1 FROM source_index s WHERE s.root=published.root AND s.path=published.path)",
+                            (root, *accepted),
+                        )
                 con.commit()
         if missing:
             existence = {rel: services_module.checked_relative_source(root, rel) for rel in missing}
@@ -932,6 +945,6 @@ class PreprocessRAGMixin(PreprocessState):
                     else:
                         batch_successes[root] = successes
         if lexical_requeue:
-            self._set_project(root, phase="lexical")
+            return advance_phase("lexical")
         return True
 

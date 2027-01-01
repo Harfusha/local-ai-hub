@@ -556,7 +556,10 @@ def test_rag_idle_skips_full_inventory_scan_when_digest_matches(tmp_path):
 
 
 
-@pytest.mark.parametrize("change", ["workspace", "registered_at", "db_path", "index_fingerprint"])
+@pytest.mark.parametrize("change", [
+    "workspace", "registered_at", "db_path", "index_fingerprint",
+    "generation", "inventory_completed_generation", "inventory_request_generation",
+])
 def test_idle_rag_audit_does_not_cross_index_identity(tmp_path, change):
     root = str(tmp_path)
     db = tmp_path / "references.sqlite"
@@ -565,6 +568,11 @@ def test_idle_rag_audit_does_not_cross_index_identity(tmp_path, change):
                     "last_accessed_at, size, updated_at, centrality_score)")
         con.execute("CREATE TABLE file_refs_revision(root, revision)")
         con.execute("INSERT INTO file_refs_revision VALUES(?,1)", (root,))
+        con.execute("CREATE TABLE projects(root TEXT PRIMARY KEY, workspace TEXT, registered_at REAL, "
+                    "generation INTEGER, inventory_completed_generation INTEGER, phase TEXT, "
+                    "status TEXT, paused INTEGER, retry_after REAL, updated_at REAL)")
+        con.execute("INSERT INTO projects VALUES(?, 'ws', 1, 1, 1, 'rag', 'running', 0, 0, 0)", (root,))
+        con.execute("ALTER TABLE projects ADD COLUMN inventory_request_generation INTEGER DEFAULT 1")
         con.executemany("INSERT INTO file_refs VALUES(?,?,'h',0,'h',0,1,0,0)",
                         [(root, f"{i:03}.py") for i in range(129)])
 
@@ -595,20 +603,33 @@ def test_idle_rag_audit_does_not_cross_index_identity(tmp_path, change):
     prep.cfg = {"rag_idle_audit_cadence_seconds": 300.0}
     prep.deterministic = None
     prep.rag = Store()
-    row = {"root": root, "workspace": "ws", "registered_at": 1}
-    for _ in range(3):
+
+    def audit_step():
+        with closing(prep._connect()) as con, con:
+            con.execute("UPDATE projects SET phase='rag' WHERE phase='files'")
+            row = dict(con.execute("SELECT * FROM projects WHERE root=?", (root,)).fetchone())
         assert prep._step_rag(row)
+        return row
+
+    for _ in range(3):
+        row = audit_step()
     assert pruned == ["ws"]
     assert audited[-1] == ("ws", "000.py")
     if change in row:
-        row[change] = 2 if change == "registered_at" else "new"
+        with closing(prep._connect()) as con, con:
+            con.execute(f"UPDATE projects SET {change}=? WHERE root=?",
+                        ("new" if change == "workspace" else 2, root))
     else:
         setattr(prep.rag, change, "changed")
     audited.clear()
     for _ in range(4):
-        assert prep._step_rag(row)
-    assert audited[0] == (row["workspace"], "000.py")
-    assert pruned == ["ws", row["workspace"]]
+        row = audit_step()
+    if change == "inventory_request_generation":
+        assert audited[0] == ("ws", "128.py")
+        assert pruned == ["ws"]
+    else:
+        assert audited[0] == (row["workspace"], "000.py")
+        assert pruned == ["ws", row["workspace"]]
 
 
 def test_rag_idle_detects_lost_chunk_inventory_inside_audit_cadence(tmp_path):
