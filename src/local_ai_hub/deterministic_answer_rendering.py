@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from itertools import chain
 from typing import Any
 
 
@@ -15,11 +16,18 @@ def render_deterministic_answer(result: dict[str, Any], max_items: int = 16) -> 
         for x in result.get("scripts", [])[:max_items]:
             lines.append(f"- {x.get('purpose','script')}: {x.get('name')} → {x.get('command')}")
     elif intent == "tests":
-        for p in result.get("test_candidates", [])[:max_items]:
-            lines.append(f"- {p}")
-        for x in result.get("facts", [])[:max_items-len(lines)]:
-            if x.get("path") not in {p[2:] if p.startswith('- ') else p for p in lines}:
-                lines.append(f"- {x.get('path')}")
+        # Candidate paths can also appear in facts. Apply the limit to distinct
+        # exact paths, not to an overlapping prefix of the two ranked lists.
+        seen: set[str] = set()
+        paths = chain(result.get("test_candidates", []),
+                      (item.get("path") for item in result.get("facts", [])))
+        for path in paths:
+            if len(lines) >= max_items:
+                break
+            if not isinstance(path, str) or not path or path in seen:
+                continue
+            seen.add(path)
+            lines.append(f"- {path}")
     elif intent in {"symbols", "callers", "references"}:
         graph = result.get("code_index", {}) if isinstance(result.get("code_index"), dict) else {}
         if intent == "callers":
