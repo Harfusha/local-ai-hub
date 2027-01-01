@@ -23,6 +23,13 @@ _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _NOMIC_PREFIXES = {"query": "search_query: ", "document": "search_document: "}
 
 
+def _require_device_admission(device: str, checker: Callable[[], bool] | None) -> None:
+    if device == "cuda" and checker is None:
+        raise ValueError("CUDA Nomic training needs an explicit owner admission checker")
+    if device == "cuda" and checker() is not True:
+        raise RuntimeError("CUDA Nomic training admission was not granted")
+
+
 def _training_triplet(row: Mapping[str, Any]) -> dict[str, str]:
     """Apply the same Nomic retrieval contract in training and evaluation."""
     return {"anchor": _NOMIC_PREFIXES["query"] + row["query"],
@@ -328,6 +335,8 @@ def make_local_nomic_trainer(
         if model_path.name != revision:
             raise ValueError("local Nomic snapshot directory must match pinned base revision")
 
+        _require_device_admission(device, gpu_admission_check)
+
         try:
             import torch
             from datasets import Dataset
@@ -336,8 +345,6 @@ def make_local_nomic_trainer(
             from sentence_transformers.sentence_transformer.training_args import BatchSamplers
         except ImportError as exc:
             raise RuntimeError("local Nomic training needs installed torch, datasets, and sentence-transformers") from exc
-        if device == "cuda" and not gpu_admission_check():
-            raise RuntimeError("CUDA Nomic training admission was not granted")
         if device == "cuda" and not torch.cuda.is_available():
             raise RuntimeError("CUDA admission passed but CUDA runtime is unavailable")
 

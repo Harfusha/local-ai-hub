@@ -77,6 +77,22 @@ def test_local_trainer_rejects_manifest_changes_outside_its_seal(tmp_path):
         train(manifest, dataset_path=dataset, allow_model_download=False)
 
 
+def test_device_admission_requires_explicit_true_and_does_not_invoke_for_cpu():
+    calls = []
+    assert nomic_training_runner._require_device_admission("cpu", lambda: calls.append("cpu")) is None
+    assert calls == []
+
+    for denied in (False, None, 1, "true"):
+        with pytest.raises(RuntimeError, match="admission was not granted"):
+            nomic_training_runner._require_device_admission("cuda", lambda denied=denied: denied)
+
+
+def test_device_admission_runs_checker_once_and_accepts_explicit_true():
+    calls = []
+    nomic_training_runner._require_device_admission("cuda", lambda: calls.append("cuda") or True)
+    assert calls == ["cuda"]
+
+
 def test_local_trainer_blocks_cuda_without_owner_admission(tmp_path):
     store = tmp_path / "models"
     with pytest.raises(ValueError, match="explicit owner admission checker"):
