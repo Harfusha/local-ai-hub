@@ -43,6 +43,27 @@ def _synthetic_pack(monkeypatch, data: bytes = b"verified model bytes", *, pinne
     return raw, member
 
 
+@pytest.mark.parametrize("missing", ["owner_idle", "smoke", "register", "unregister", "activate", "restore_active"])
+def test_install_rejects_missing_adapters_before_preparation(tmp_path, monkeypatch, missing):
+    raw, _ = _synthetic_pack(monkeypatch)
+    store = ManagedArtifactStore(tmp_path / "store")
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("artifact preparation must not start")
+    monkeypatch.setattr(store, "find_verified_artifact", forbidden)
+    monkeypatch.setattr(store, "ensure_artifact", forbidden)
+    callbacks = {name: (lambda *_: True) for name in
+                 ("owner_idle", "smoke", "register", "unregister", "activate", "restore_active")}
+    callbacks[missing] = None
+    with pytest.raises(install.PortablePackError, match="callback_invalid|native_smoke_adapter_required"):
+        install.install_managed_stock_pack_from_store(
+            raw, expected_sha256=hashlib.sha256(raw).hexdigest(), profile_id="synthetic-profile",
+            actual_capability={}, artifact_store=store, model_root=str(tmp_path / "models"),
+            runtime_root=str(tmp_path / "runtime"), prior_active_revision=None,
+            downloads_authorized=True, **callbacks,
+        )
+    assert not (tmp_path / "models").exists()
+
+
 def test_install_requires_download_permission_but_reuses_verified_cache(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -51,7 +72,8 @@ def test_install_requires_download_permission_but_reuses_verified_cache(tmp_path
     args = dict(expected_sha256=hashlib.sha256(raw).hexdigest(), profile_id="synthetic-profile",
                 actual_capability={}, artifact_store=store, model_root=str(tmp_path / "models"),
                 runtime_root=str(tmp_path / "runtime"), prior_active_revision=None, owner_idle=lambda: True,
-                register=None, unregister=None, activate=None, restore_active=None, smoke=lambda *_: {})
+                register=lambda *_: {}, unregister=lambda *_: True, activate=lambda *_: "active",
+                restore_active=lambda *_: True, smoke=lambda *_: {})
     downloads = []
     def download(*_args, **_kwargs):
         downloads.append(True)

@@ -1039,6 +1039,15 @@ def install_managed_stock_pack_from_store(
             trusted_public_keys=trusted_public_keys, hardware=qualification_hardware,
             activation_authorized=activation_authorized, staging_authorized=stage_only and staging_authorized,
         )
+    if not callable(owner_idle):
+        raise PortablePackError("managed_install_callback_invalid")
+    if not stage_only:
+        if smoke is None:
+            raise PortablePackError("managed_install_native_smoke_adapter_required")
+        if not all(callable(callback) for callback in (smoke, register, unregister, activate, restore_active)):
+            raise PortablePackError("managed_install_callback_invalid")
+        if type(smoke_timeout_seconds) is not int or not 1 <= smoke_timeout_seconds <= 60:
+            raise PortablePackError("managed_install_smoke_budget_invalid")
     required_keys = {f"{member.kind}:{member.name}" for member in pack.members}
     if (set(local_paths) | set(remote_urls)) - required_keys:
         raise PortablePackError("managed_artifact_source_roster_mismatch")
@@ -1110,8 +1119,6 @@ def install_managed_stock_pack_from_store(
         raise PortablePackError("managed_install_owner_check_failed") from exc
     if idle is not True:
         raise PortablePackError("managed_install_owner_busy")
-    if smoke is None and not stage_only:
-        raise PortablePackError("managed_install_native_smoke_adapter_required")
     # Reuse verified member blobs even when a pinned remote source is available.
     for member in pack.members:
         key = f"{member.kind}:{member.name}"
