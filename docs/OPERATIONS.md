@@ -70,6 +70,11 @@ cannot complete an enrichment claim or trigger training capture.
 Module summaries, project cards and business scan checkpoints also require
 the same registration, phase and inventory generation. A replacement project
 with identical files cannot inherit a late worker's phase transition.
+The same check covers frequent-query results and diagnostic baselines.
+The query marker and its cached evidence commit together. Idle diagnostic
+commands remain disabled by default. When explicitly enabled, a stale worker
+checks registration before dispatch and discards results if registration
+changed during execution. Unconfirmed process cleanup still raises an error.
 Saved inventory pages from an older registration or from a version that
 tracked only the policy are collected again. After a process restart,
 matching pages still require a fresh verification pass before publication.

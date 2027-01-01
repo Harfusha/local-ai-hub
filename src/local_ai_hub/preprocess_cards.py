@@ -4077,8 +4077,7 @@ class PreprocessCardsMixin(PreprocessState):
         root = str(row["root"])
         workspace = str(row["workspace"])
         if not feature_allowed(self.config, "rag") or not bool(self.cfg.get("hot_queries_enabled", True)):
-            self._set_project(root, phase="diagnostics")
-            return True
+            return self._set_project(root, phase="diagnostics", **_card_step_guard(row)) is not False
         revision = self.rag.revision(workspace=workspace)
         queries = []
         if self.learner is not None:
@@ -4094,11 +4093,12 @@ class PreprocessCardsMixin(PreprocessState):
             if q not in queries:
                 queries.append(q)
         with self._db_lock, services_module.closing(self._connect()) as con:
+            if not _card_step_current(con, row):
+                return False
             existing = {r["query"]: r["revision_hash"] for r in con.execute("SELECT query,revision_hash FROM hot_query_state WHERE root=?", (root,)).fetchall()}
         query = next((q for q in queries if existing.get(q) != revision), None)
         if query is None:
-            self._set_project(root, phase="diagnostics")
-            return True
+            return self._set_project(root, phase="diagnostics", **_card_step_guard(row)) is not False
         if self._yield():
             return False
         # Local AI: do not spend embeddings/reranking on hot intents that parser/index facts
@@ -4116,8 +4116,6 @@ class PreprocessCardsMixin(PreprocessState):
             result: dict[str, Any] = {"success": True, "results": [], "deterministic": True}
             paths = self.deterministic.related_paths(root, query, 8) if self.deterministic is not None else []
             evidence_ids = [str(x.get("evidence_id")) for x in det.get("evidence", []) if x.get("evidence_id")][:10]
-            with self._stats_lock:
-                self._stats["deterministic_hot_query_hits"] += 1
         else:
             selected_profile = self.rag.require_workspace_root(workspace=workspace, root=root)
             search_timeout = max(1.0, float(self.cfg.get("background_scheduler_timeout_seconds", 180)))
@@ -4135,13 +4133,13 @@ class PreprocessCardsMixin(PreprocessState):
                 # Keep the query runnable after a bounded delay if verification recovers.
                 self._set_project(root, phase="hot_queries", status="queued",
                                   retry_after=services_module.time.time() + 60,
-                                  last_error="source_verification_unavailable")
+                                  last_error="source_verification_unavailable", **_card_step_guard(row))
                 return False
             if result.get("stale_reason") in {"source_metadata_changed", "source_content_changed"}:
                 # Even an unchanged index revision can refer to an older checkout.
                 # Reconcile the inventory before publishing a new query capsule.
                 self._set_project(root, phase="inventory", status="queued", retry_after=0,
-                                  last_error=result["stale_reason"])
+                                  last_error=result["stale_reason"], **_card_step_guard(row))
                 return False
             if result.get("index_revision") and result["index_revision"] != revision:
                 # The index changed after this capsule's revision was selected.
@@ -4167,7 +4165,11 @@ class PreprocessCardsMixin(PreprocessState):
             "deterministic": deterministic_hot,
             "semantic_fallback": result.get("semantic_fallback") if not deterministic_hot else None,
         }
-        with self._db_lock, services_module.closing(self._connect()) as con:
+        with self._db_lock, services_module.closing(self._connect()) as con, services_module.write_transaction(
+            con, max_duration_seconds=5.0, rollback_label="preprocessor hot query",
+        ):
+            if not _card_step_current(con, row):
+                return False
             con.execute(
                 "INSERT OR REPLACE INTO hot_query_state(root,query,revision_hash,updated_at) VALUES(?,?,?,?)",
                 (root, query, revision, services_module.time.time()),
@@ -4176,29 +4178,35 @@ class PreprocessCardsMixin(PreprocessState):
                 "INSERT OR REPLACE INTO task_capsules(root,query,revision_hash,capsule_json,updated_at) VALUES(?,?,?,?,?)",
                 (root, query, revision, services_module.json_dumps(capsule, ensure_ascii=False), services_module.time.time()),
             )
-            con.commit()
         with self._stats_lock:
             self._stats["hot_queries"] += 1
+            if deterministic_hot:
+                self._stats["deterministic_hot_query_hits"] += 1
         return True
 
     def _step_diagnostics(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
-        if self.cfg.get("idle_diagnostics_enabled", False) is not True:
+
+        def complete() -> bool:
             completed_at = services_module.time.time()
             interval = max(30, int(self.cfg.get("auto_recheck_seconds", 1800)))
-            self._set_project(root, phase="complete", status="complete", last_complete_at=completed_at, next_check_at=completed_at + interval, force_refresh=0)
-            return True
+            applied = self._set_project(
+                root, phase="complete", status="complete", last_complete_at=completed_at,
+                next_check_at=completed_at + interval, force_refresh=0, **_card_step_guard(row),
+            )
+            # Detached diagnostic checks have no registration to advance.
+            return row.get("registered_at") is None or applied
+
+        if self.cfg.get("idle_diagnostics_enabled", False) is not True:
+            return complete()
         if self._gpu_yield() or not self._scheduler_background_allowed():
             return False
 
         profile = self._project_profile(root, self.services.repo_profile(root))
         validation_cmds = profile.get("validation_commands", [])
         if not validation_cmds:
-            completed_at = services_module.time.time()
-            interval = max(30, int(self.cfg.get("auto_recheck_seconds", 1800)))
-            self._set_project(root, phase="complete", status="complete", last_complete_at=completed_at, next_check_at=completed_at + interval, force_refresh=0)
-            return True
+            return complete()
 
         cmd_info = validation_cmds[0]
         cmd_value = (
@@ -4212,10 +4220,7 @@ class PreprocessCardsMixin(PreprocessState):
             else str(cmd_value or "")
         )
         if not cmd_value:
-            completed_at = services_module.time.time()
-            interval = max(30, int(self.cfg.get("auto_recheck_seconds", 1800)))
-            self._set_project(root, phase="complete", status="complete", last_complete_at=completed_at, next_check_at=completed_at + interval, force_refresh=0)
-            return True
+            return complete()
 
         import subprocess
         from .process_utils import (
@@ -4223,6 +4228,10 @@ class PreprocessCardsMixin(PreprocessState):
             hidden_run_kwargs,
             run_hidden,
         )
+        if row.get("registered_at") is not None:
+            with services_module.closing(self._read_connection()) as con:
+                if not _card_step_current(con, row):
+                    return False
         cleanup_error: BaseException | None = None
 
         class _DiagnosticCancelEvent:
@@ -4307,18 +4316,17 @@ class PreprocessCardsMixin(PreprocessState):
                 preview = f"diagnostic failed: {exc}"
             error_count = 1
 
-        with self._db_lock, services_module.closing(self._connect()) as con:
+        def save_baseline(con: services_module.sqlite3.Connection) -> bool:
+            if not _card_step_current(con, row):
+                return False
             con.execute(
                 "INSERT OR REPLACE INTO diagnostic_baselines(root, command, exit_code, error_count, stdout_preview, updated_at) VALUES(?, ?, ?, ?, ?, ?)",
                 (root, cmd_str, exit_code, error_count, preview, services_module.time.time()),
             )
-            con.commit()
+            return True
 
+        stored = self._write_retry(save_baseline)
         if cleanup_error is not None:
             raise cleanup_error
-
-        completed_at = services_module.time.time()
-        interval = max(30, int(self.cfg.get("auto_recheck_seconds", 1800)))
-        self._set_project(root, phase="complete", status="complete", last_complete_at=completed_at, next_check_at=completed_at + interval, force_refresh=0)
-        return True
+        return bool(stored) and complete()
 
