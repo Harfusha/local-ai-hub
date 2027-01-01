@@ -45,6 +45,8 @@ def test_capture_review_manifest_train_and_fail_closed_activation(tmp_path):
             "reviewer": "synthetic-fixture-reviewer",
             "reason": "Synthetic human-reviewed label; not production evidence.",
             "label": label,
+            "human_approved": True,
+            "decision": "human_approved",
         })
 
     manifest = store.build_manifest(task_type="context_budget")
