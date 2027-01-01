@@ -137,6 +137,9 @@ runtime fingerprints, one retained-owner peak, cold-load time, and terminal
 cleanup digests, plus rankings and retrieval metrics. It contains no vectors
 or source text. The service submits the entire request set through one
 registered-owner workload and validates its observation and terminal receipt.
+CPU responses also require the original terminal digest with exact JSON types.
+An extra field in a public CPU request row, including input text, causes the
+handler to withhold the entire measurement and report an unconfirmed outcome.
 It remains candidate-only: the operator
 declarations are not independent provenance proof, and the action does not
 issue qualification, change model configuration, publish an embedding space,

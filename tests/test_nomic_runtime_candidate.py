@@ -17,6 +17,7 @@ from local_ai_hub import services as svc
 from local_ai_hub import request_budget as rb
 from local_ai_hub.nomic_managed_preset import NOMIC_Q5_FILENAME
 from local_ai_hub.nomic_contract import nomic_input_protocol_id
+from local_ai_hub.nomic_retrieval_config import nomic_cuda_runtime_fingerprint
 from local_ai_hub.priority_gate import CooperativePriorityGate
 from tests.test_http_route_operation_acceptance import running_http_hub
 
@@ -1056,6 +1057,7 @@ class MeasuredWorkloadTests(unittest.TestCase):
                 proc.poll = lambda: proc.code
                 self._managed_process, self._owned_job = proc, j
                 self._receipt = {"model": MODEL, "alias": self.preset.alias, "device": "CUDA0",
+                    "runtime_fingerprint": nomic_cuda_runtime_fingerprint(),
                     "model_digest": DIGEST, "engine_sha256": native.NOMIC_CUDA_ENGINE_SHA256,
                     "build_info": "b13584 (30b3543c)", "gpu_identity": "9"*64,
                     "native_process_identity": (native_id["pid"], native_id["creation_identity"]),
@@ -1633,6 +1635,131 @@ class NomicHeldoutCandidateTests(unittest.TestCase):
         self.assertEqual(events[-2:], ["memory_snapshot", "session_closed"])
         self.assertFalse(result["production_authorized"])
         self.assertFalse(result["cpu_terminal_receipt"]["activation_allowed"])
+
+
+class NomicCpuEgressReceiptTests(unittest.TestCase):
+    def test_cpu_egress_accepts_and_revalidates_exact_terminal_bundle(self):
+        import copy
+        from datetime import datetime, timedelta, timezone
+        from local_ai_hub.http_admin import _valid_nomic_cpu_candidate_receipts
+        from local_ai_hub.nomic_candidate_measurements import (
+            PEAK_BASIS, canonical_digest, cpu_heldout_owner_identity,
+            cpu_heldout_terminal_receipt, nomic_cpu_capability_fingerprint,
+        )
+        from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
+        from local_ai_hub.nomic_retrieval_config import (
+            NOMIC_CPU_PROFILE, NOMIC_CPU_RECEIPT_SCHEMA, NOMIC_CPU_RUNTIME_ROSTER_SHA,
+            nomic_cpu_runtime_fingerprint, nomic_input_protocol_id,
+        )
+
+        dataset_sha = "6" * 64
+        raw_manifest_sha = "7" * 64
+        host = "4" * 64
+        engine_sha = "1" * 64
+        modules = [{"filename": "llama.dll", "sha256": "8" * 64}]
+        closure_sha = canonical_digest(modules)
+        caps = {"arch": "amd64", "isa_features": ["avx2", "bmi2", "fma"],
+                "logical_cores": 16, "physical_ram_bytes": 32 * (1024 ** 3),
+                "runtime_manifest_sha256": NOMIC_CPU_RUNTIME_ROSTER_SHA,
+                "model_sha256": NOMIC_Q5_SHA256}
+        caps_sha = nomic_cpu_capability_fingerprint(caps, host_fingerprint=host)
+        runtime_fingerprint = nomic_cpu_runtime_fingerprint(
+            engine_sha, "b1384000", closure_sha, raw_manifest_sha)
+        runtime = {
+            "schema": NOMIC_CPU_RECEIPT_SCHEMA, "receipt_id": "runtime-1",
+            "model_digest": NOMIC_Q5_SHA256, "engine_sha256": engine_sha, "build": "b1384000",
+            "loaded_modules": modules, "runtime_closure_sha256": closure_sha,
+            "runtime_manifest_sha256": raw_manifest_sha,
+            "runtime_roster_sha256": NOMIC_CPU_RUNTIME_ROSTER_SHA,
+            "runtime_fingerprint": runtime_fingerprint, "host_fingerprint": host,
+            "cpu_capabilities_sha256": caps_sha, "owner_pid": 42,
+            "process_generation": "5" * 32, "launch_receipt_id": "launch-1",
+            "capacity_lease_receipt_id": "lease-1", "cleanup_receipt_id": "cleanup-1",
+            "backend": "llama_cpp", "device": "cpu", "profile": NOMIC_CPU_PROFILE,
+            "dimension": 256, "normalized": True, "input_protocol": nomic_input_protocol_id(256),
+            "owner_started": True, "cleanup_confirmed": True,
+        }
+        owner_sha = cpu_heldout_owner_identity(runtime, (42, 123.0))
+        rows = []
+        for role in ("query", "document"):
+            for language in ("cs", "en"):
+                for _ in range(20):
+                    index = len(rows)
+                    start = 2_000_000 + index * 2_000_000
+                    latency = 0.0 if index == 0 else 1.0
+                    rows.append({
+                        "request_id": f"{index + 1:064x}", "role": role, "language": language,
+                        "input_sha256": f"{index + 101:064x}", "started_ns": start,
+                        "completed_ns": start + int(latency * 1_000_000), "latency_ms": latency,
+                        "owner_identity_sha256": owner_sha, "result_verified": True,
+                    })
+        measured_at = datetime.now(timezone.utc)
+        valid_until = measured_at + timedelta(minutes=10)
+        terminal = cpu_heldout_terminal_receipt(
+            run_id="a" * 32, dataset_sha256=dataset_sha, runtime_receipt=runtime,
+            process_identity=(42, 123.0), cpu_capabilities=caps,
+            cpu_capabilities_sha256=caps_sha, measured_at=measured_at.isoformat(),
+            valid_until=valid_until.isoformat(), now=measured_at.isoformat(),
+            request_rows=rows, preclose_peak_rss_bytes=900_000_000,
+            retained_job_peak_bytes=950_000_000, cold_started_ns=0,
+            ready_ns=1, terminal_ns=200_000_000)
+        public = [{
+            "request_id": row["request_id"], "input_sha256": row["input_sha256"],
+            "role": row["role"], "language": row["language"], "latency_ms": row["latency_ms"],
+            "owner_identity_sha256": owner_sha, "runtime_fingerprint": runtime_fingerprint,
+            "cleanup_confirmed": True, "cleanup_receipt_id": "cleanup-1",
+        } for row in rows]
+        result = {
+            "success": True, "dataset_sha256": dataset_sha, "host_fingerprint": host,
+            "runtime_fingerprint": runtime_fingerprint, "model_digest": NOMIC_Q5_SHA256,
+            "backend": "llama_cpp", "device": "cpu", "candidate_only": True,
+            "production_authorized": False, "qualification_receipt_issued": False,
+            "activation_allowed": False, "cleanup_confirmed": True, "requests": public,
+            "candidate_measurement": {
+                "runtime_manifest_sha256": raw_manifest_sha,
+                "runtime_roster_sha256": NOMIC_CPU_RUNTIME_ROSTER_SHA,
+                "cpu_runtime_receipt": runtime, "cpu_terminal_receipt": terminal,
+                "terminal_sha256": terminal["terminal_sha256"],
+                "owner_identity_sha256": owner_sha, "cpu_capabilities_sha256": caps_sha,
+                "peak_memory_bytes": terminal["retained_job_peak_bytes"],
+                "peak_memory_basis": PEAK_BASIS,
+                "preclose_peak_rss_bytes": terminal["preclose_peak_rss_bytes"],
+                "cold_load_ms": (terminal["ready_ns"] - terminal["cold_started_ns"]) / 1e6,
+                "operator_attestation_sha256": "a" * 64,
+                "provenance_status": "unverified_operator_assertion",
+            },
+        }
+        expected = {"expected_dataset_sha256": dataset_sha,
+                    "expected_manifest_sha256": raw_manifest_sha,
+                    "expected_run_id": "a" * 32, "expected_count": 80}
+        self.assertTrue(_valid_nomic_cpu_candidate_receipts(result, **expected))
+
+        tampered = copy.deepcopy(result)
+        tampered["candidate_measurement"]["runtime_roster_sha256"] = raw_manifest_sha
+        self.assertFalse(_valid_nomic_cpu_candidate_receipts(tampered, **expected))
+        tampered = copy.deepcopy(result)
+        tampered["candidate_measurement"]["cpu_terminal_receipt"]["owner_process_created"] = 124.0
+        self.assertFalse(_valid_nomic_cpu_candidate_receipts(tampered, **expected))
+        tampered = copy.deepcopy(result)
+        tampered["requests"][0]["latency_ms"] = 4.0
+        self.assertFalse(_valid_nomic_cpu_candidate_receipts(tampered, **expected))
+
+        for section, key, value in (
+            ("terminal", "request_count", 80.0),
+            ("terminal", "cpu_runtime_receipt", {**runtime, "owner_pid": 42.0}),
+            ("public", "latency_ms", False),
+            ("public", "text", "synthetic input"),
+            ("measurement", "preclose_peak_rss_bytes", 900_000_000.0),
+            ("measurement", "cold_load_ms", -0.0001),
+            ("result", "fallback", True),
+        ):
+            with self.subTest(section=section, key=key):
+                altered = copy.deepcopy(result)
+                measurement = altered["candidate_measurement"]
+                fields = {"terminal": measurement["cpu_terminal_receipt"],
+                          "public": altered["requests"][0], "measurement": measurement, "result": altered}
+                fields[section][key] = value
+                self.assertFalse(_valid_nomic_cpu_candidate_receipts(altered, **expected))
 
 
 class NomicMeasurementAdminTests(unittest.TestCase):

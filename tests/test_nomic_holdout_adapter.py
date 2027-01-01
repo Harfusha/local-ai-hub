@@ -679,6 +679,13 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
     assert route_calls == [(owner, 600.0, True)]
     assert all(not request["text"] for request in run_capture["requests"])
 
+    # Egress must withhold the entire body if one otherwise valid row
+    # unexpectedly includes the original input.
+    exposed = [{**result["requests"][0], "text": "synthetic-private"}, *result["requests"][1:]]
+    withheld = _cpu_admin_response(tmp_path, {**result, "requests": exposed}, raw, cpu_manifest, attestation)
+    assert withheld.get("error_code") == "nomic_holdout_result_unconfirmed"
+    assert withheld["outcome_unknown"] is True and "requests" not in withheld
+    assert "synthetic-private" not in json.dumps(withheld)
     short_cleanup = [{**result["requests"][0], "cleanup_receipt_id": "a" * 32}, *result["requests"][1:]]
     rejected = _cpu_admin_response(tmp_path, {**result, "requests": short_cleanup}, raw, cpu_manifest, attestation)
     assert rejected["success"] is False

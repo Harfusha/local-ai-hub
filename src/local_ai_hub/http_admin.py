@@ -56,7 +56,7 @@ def _valid_nomic_cpu_candidate_receipts(
         import re
         from .nomic_candidate_measurements import (
             NOMIC_CPU_HELDOUT_RUNNER_VERSION, PEAK_BASIS,
-            cpu_heldout_terminal_receipt,
+            canonical_digest, cpu_heldout_terminal_receipt,
         )
         from .nomic_retrieval_config import (
             NOMIC_CPU_RUNTIME_ROSTER_SHA, parse_nomic_cpu_runtime_receipt,
@@ -110,7 +110,10 @@ def _valid_nomic_cpu_candidate_receipts(
             cold_started_ns=terminal.get("cold_started_ns"), ready_ns=terminal.get("ready_ns"),
             terminal_ns=terminal.get("terminal_ns"),
         )
-        if rebuilt != terminal:
+        # Python container equality conflates 80 with 80.0 and True with 1.
+        # Check the exact received JSON types against the rebuilt digest too.
+        if rebuilt != terminal or rebuilt["terminal_sha256"] != canonical_digest(
+                {k: v for k, v in terminal.items() if k != "terminal_sha256"}):
             return False
         requests = result.get("requests")
         if type(requests) is not list or len(requests) != expected_count or expected_count != terminal.get("request_count"):
@@ -118,8 +121,11 @@ def _valid_nomic_cpu_candidate_receipts(
         terminal_requests = terminal.get("requests")
         if type(terminal_requests) is not list or len(terminal_requests) != expected_count:
             return False
+        public_fields = {"request_id", "input_sha256", "role", "language", "latency_ms",
+                         "owner_identity_sha256", "runtime_fingerprint", "cleanup_confirmed", "cleanup_receipt_id"}
         for public, measured in zip(requests, terminal_requests, strict=True):
-            if (type(public) is not dict
+            if (type(public) is not dict or set(public) != public_fields
+                    or type(public.get("latency_ms")) is not float
                     or public.get("request_id") != measured.get("request_id")
                     or public.get("input_sha256") != measured.get("input_sha256")
                     or public.get("role") != measured.get("role")
@@ -143,6 +149,9 @@ def _valid_nomic_cpu_candidate_receipts(
             and result.get("qualification_receipt_issued") is False
             and result.get("activation_allowed") is False
             and result.get("cleanup_confirmed") is True
+            and result.get("fallback", False) is False
+            and type(measurement.get("peak_memory_bytes")) is int
+            and type(measurement.get("preclose_peak_rss_bytes")) is int
             and measurement.get("runtime_manifest_sha256") == expected_manifest_sha256
             and measurement.get("runtime_roster_sha256") == NOMIC_CPU_RUNTIME_ROSTER_SHA
             and measurement.get("terminal_sha256") == terminal.get("terminal_sha256")
@@ -152,7 +161,7 @@ def _valid_nomic_cpu_candidate_receipts(
             and measurement.get("peak_memory_basis") == PEAK_BASIS
             and measurement.get("preclose_peak_rss_bytes") == terminal.get("preclose_peak_rss_bytes")
             and type(measurement.get("cold_load_ms")) in (int, float)
-            and math.isfinite(measurement["cold_load_ms"])
+            and math.isfinite(measurement["cold_load_ms"]) and measurement["cold_load_ms"] >= 0
             and math.isclose(measurement["cold_load_ms"], cold_ms, rel_tol=0, abs_tol=0.001)
             and type(measurement.get("operator_attestation_sha256")) is str
             and re.fullmatch(r"[a-f0-9]{64}", measurement["operator_attestation_sha256"]) is not None
