@@ -12,6 +12,18 @@ if TYPE_CHECKING:
     from .preprocess import _FileCardClaim  # noqa: F401
 
 
+def _card_step_current(con: sqlite3.Connection, row: dict[str, Any]) -> bool:
+    from .preprocess_inventory import _inventory_current
+
+    return row.get("registered_at") is None or _inventory_current(con, row, row.get("inventory_request_generation"))
+
+
+def _card_step_guard(row: dict[str, Any]) -> dict[str, Any]:
+    if row.get("registered_at") is None:
+        return {}
+    return {"_expected_snapshot": row, "_expected_inventory_generation": row.get("inventory_request_generation")}
+
+
 _RESOURCE_REJECTIONS = frozenset({
     "cpu_pressure", "cpu_session_capacity", "system_memory_pressure",
     "insufficient_capacity", "resource_pressure", "vram_budget",
@@ -964,30 +976,37 @@ class PreprocessCardStoreMixin(PreprocessState):
                     break
         return needed
 
-    def _store_module_card(self, root: str, module: str, revision: str, module_data: dict[str, Any]) -> None:
+    def _store_module_card(self, root: str, module: str, revision: str, module_data: dict[str, Any],
+                           *, expected_snapshot: dict[str, Any] | None = None) -> bool:
         from . import preprocess as services_module
-        with self._db_lock, services_module.closing(self._connect()) as con:
+        with self._db_lock, services_module.closing(self._connect()) as con, services_module.write_transaction(
+            con, max_duration_seconds=5.0, rollback_label="preprocessor module card",
+        ):
+            if expected_snapshot is not None and (
+                expected_snapshot["root"] != root or not _card_step_current(con, expected_snapshot)
+            ):
+                return False
             con.execute(
                 "INSERT OR REPLACE INTO module_cards(root,module,revision_hash,card_json,updated_at) VALUES(?,?,?,?,?)",
                 (root, module, revision, services_module.json_dumps(module_data, ensure_ascii=False), services_module.time.time()),
             )
-            con.commit()
+            return True
 
     def _refresh_deferred_card_summaries(self, row: dict[str, Any]) -> bool:
         if self._project_phase_allowed(str(row["root"]), "modules"):
             return self._step_module(row)
         return self._step_project(row)
 
-    def _finish_project_card_step(self, row: dict[str, Any]) -> None:
+    def _finish_project_card_step(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
-        if row.get("phase") == "file_card_enrichment":
+        guard = _card_step_guard(row)
+        if row.get("phase") == "file_card_enrichment" or row.get("_finish_enrichment"):
             completed_at = services_module.time.time()
             interval = max(30, int(self.cfg.get("auto_recheck_seconds", 1800)))
-            self._set_project(root, phase="complete", status="complete", force_refresh=0,
-                              last_complete_at=completed_at, next_check_at=completed_at + interval)
-        else:
-            self._set_project(root, phase="hot_queries")
+            return self._set_project(root, phase="complete", status="complete", force_refresh=0,
+                                     last_complete_at=completed_at, next_check_at=completed_at + interval, **guard)
+        return self._set_project(root, phase="hot_queries", **guard)
 
     def _obsolete_module_names(self, con: sqlite3.Connection, root: str, names: set[str]) -> set[str]:
         remaining = names.copy()

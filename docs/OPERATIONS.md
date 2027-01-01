@@ -67,6 +67,9 @@ New deterministic cards, drafts and enriched results also recheck the project
 registration, inventory request and source hash in the write transaction.
 A pending rehash invalidates the old digest immediately. Rejected results
 cannot complete an enrichment claim or trigger training capture.
+Module summaries, project cards and business scan checkpoints also require
+the same registration, phase and inventory generation. A replacement project
+with identical files cannot inherit a late worker's phase transition.
 Saved inventory pages from an older registration or from a version that
 tracked only the policy are collected again. After a process restart,
 matching pages still require a fresh verification pass before publication.

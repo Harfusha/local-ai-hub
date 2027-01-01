@@ -8,7 +8,9 @@ import re
 from .preprocess_state import PreprocessState
 from .cache import _completed_cache_result
 from .features import feature_allowed
-from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, file_card_outcome_uncertain
+from .preprocess_card_store import (
+    ENRICHABLE_DETERMINISTIC_MODELS, _card_step_current, _card_step_guard, file_card_outcome_uncertain,
+)
 from .preprocess_contract import FILE_CARD_SYSTEM, COMPACT_FILE_CARD_SYSTEM, compact_file_card_schema
 from .preprocess_controls import structured_synthesis_disabled
 from .telemetry_attempts import inference_attempt_callback
@@ -3155,8 +3157,9 @@ class PreprocessCardsMixin(PreprocessState):
         if not needed:
             if row.get("phase") == "file_card_enrichment":
                 return self._step_project(row)
-            self._set_project(root, phase="project")
-            return True
+            return self._set_project(root, phase="project", **_card_step_guard(row)) is not False
+
+        store_guard = {"expected_snapshot": row} if row.get("registered_at") is not None else {}
 
         # Respect a reduced current cap if settings changed during selection.
         # An increased cap applies to the next fresh batch; it cannot expand
@@ -3199,7 +3202,8 @@ class PreprocessCardsMixin(PreprocessState):
                 summary = build_module_card_summary(module, compact_cards, paths, [])
                 module_data = {**summary["card"], "epistemic_class": input_epistemic}
             if module_data is not None:
-                self._store_module_card(root, module, revision, module_data)
+                if self._store_module_card(root, module, revision, module_data, **store_guard) is False:
+                    return progressed
                 progressed = True
                 continue
 
@@ -3214,7 +3218,7 @@ class PreprocessCardsMixin(PreprocessState):
             pending_meta.append((module, revision))
 
         if not pending_tasks:
-            return progressed or True
+            return progressed
         pending_error = None
         if self.background_gpu is not None:
             if not self.background_gpu.ready():
@@ -3274,7 +3278,8 @@ class PreprocessCardsMixin(PreprocessState):
             module_data = self._generated_card_data(generated)
             module_data["epistemic_class"] = "llm_draft"
             module_data.pop("confidence", None)
-            self._store_module_card(root, module, revision, module_data)
+            if self._store_module_card(root, module, revision, module_data, **store_guard) is False:
+                continue
             progressed = True
             with self._stats_lock:
                 self._stats["module_generations"] += 1
@@ -3503,6 +3508,8 @@ class PreprocessCardsMixin(PreprocessState):
                 return False
 
         def persist(con: services_module.sqlite3.Connection) -> bool:
+            if not _card_step_current(con, row):
+                return False
             fresh = con.execute("SELECT revision_hash,card_json FROM project_cards WHERE root=?", (root,)).fetchone()
             if fresh is None or fresh["revision_hash"] != current["revision_hash"] or fresh["card_json"] != current["card_json"]:
                 return False
@@ -3597,7 +3604,8 @@ class PreprocessCardsMixin(PreprocessState):
 
         return bool(self._write_retry(persist))
 
-    def _step_business_source_scan(self, root: str, current: Any, card: dict[str, Any]) -> bool:
+    def _step_business_source_scan(self, root: str, current: Any, card: dict[str, Any],
+                                   *, expected_snapshot: dict[str, Any] | None = None) -> bool:
         """Publish existing indexed source observations in resumable bounded batches."""
         from . import preprocess as services_module
         from .repo_knowledge_discovery import publish_source_business_page, source_business_scan_enabled
@@ -3673,6 +3681,8 @@ class PreprocessCardsMixin(PreprocessState):
             updated["business_logic"] = {**card["business_logic"], "source_scan": _public_business_source_scan(scan)}
 
         def persist(con: services_module.sqlite3.Connection) -> bool:
+            if expected_snapshot is not None and not _card_step_current(con, expected_snapshot):
+                return False
             updated_count: int = con.execute(
                 "UPDATE project_cards SET card_json=?,updated_at=? WHERE root=? AND revision_hash=? AND card_json=?",
                 (services_module.json_dumps(updated, ensure_ascii=False), services_module.time.time(), root,
@@ -3722,6 +3732,7 @@ class PreprocessCardsMixin(PreprocessState):
         with self._db_lock, services_module.closing(self._connect()) as con:
             existing = con.execute("SELECT revision_hash,card_json FROM project_cards WHERE root=?", (root,)).fetchone()
         if existing and row.get("phase") == "project":
+            scan_guard = {"expected_snapshot": row} if row.get("registered_at") is not None else {}
             try:
                 existing_card = services_module.json.loads(existing["card_json"])
                 source_scan = existing_card.get("business_source_scan", {})
@@ -3738,11 +3749,11 @@ class PreprocessCardsMixin(PreprocessState):
                             "version": BUSINESS_SOURCE_SCAN_VERSION, "status": "pending",
                             "inventory_hash": inventory_hash, "after_path": "", "scanned_files": 0,
                         }
-                        return self._step_business_source_scan(root, existing, existing_card)
+                        return self._step_business_source_scan(root, existing, existing_card, **scan_guard)
                 if (existing_card.get("project_prompt_version") == PROJECT_PROMPT_VERSION
                         and source_scan.get("version") == BUSINESS_SOURCE_SCAN_VERSION
                         and source_scan.get("status") == "pending"):
-                    return self._step_business_source_scan(root, existing, existing_card)
+                    return self._step_business_source_scan(root, existing, existing_card, **scan_guard)
                 if (existing_card.get("project_prompt_version") == PROJECT_PROMPT_VERSION
                         and (source_scan.get("version") != BUSINESS_SOURCE_SCAN_VERSION
                              or source_scan.get("status") == "authorization_unavailable")):
@@ -3755,7 +3766,7 @@ class PreprocessCardsMixin(PreprocessState):
                             "after_path": "",
                             "scanned_files": 0,
                         }
-                        return self._step_business_source_scan(root, existing, existing_card)
+                        return self._step_business_source_scan(root, existing, existing_card, **scan_guard)
                 if (existing_card.get("project_prompt_version") == PROJECT_PROMPT_VERSION
                         and existing_card.get("synthesis_disabled") == synthesis_disabled
                         and existing_card.get("business_logic_page_scan", {}).get("status") == "pending"):
@@ -3790,14 +3801,19 @@ class PreprocessCardsMixin(PreprocessState):
         except (ValueError, TypeError, AttributeError):
             synthesis_pending = False
         if current and current["revision_hash"] == revision and not synthesis_pending:
-            if obsolete and not self._write_retry(lambda con: self._prune_obsolete_module_cards(con, root, obsolete)):
+            if obsolete and not self._write_retry(
+                lambda con: _card_step_current(con, row) and self._prune_obsolete_module_cards(con, root, obsolete)
+            ):
                 return False
             try:
                 finish_phase = services_module.json.loads(current["card_json"]).get("business_logic_page_scan", {}).get("finish_phase")
             except (ValueError, TypeError, AttributeError):
                 finish_phase = None
-            self._finish_project_card_step({**row, "phase": finish_phase} if finish_phase == "file_card_enrichment" else row)
-            return True
+            # The destination of a resumed scan is separate from the phase
+            # that must still match in SQLite at the point of publication.
+            if finish_phase == "file_card_enrichment":
+                row = {**row, "_finish_enrichment": True}
+            return self._finish_project_card_step(row) is not False
         evidence_limit = min(64, max(1, int(self.cfg.get("project_business_logic_max_evidence", 24))))
         business_logic = self._project_business_inventory_with_links(root, file_cards, total_files, evidence_limit)
         profile = self._project_profile(root, self.services.repo_profile(root))
@@ -4007,6 +4023,8 @@ class PreprocessCardsMixin(PreprocessState):
                 or latest_business_logic.get("coverage") != business_logic.get("coverage")):
             return False
         def store(con: services_module.sqlite3.Connection) -> bool:
+            if not _card_step_current(con, row):
+                return False
             # A project generation can take long enough for preprocessing to
             # replace its source cards. Rebuild the input revision and exact
             # source evidence immediately before persisting, so the generated
@@ -4050,10 +4068,9 @@ class PreprocessCardsMixin(PreprocessState):
         if not self._write_retry(store):
             return False
         if start_page_scan or project_data.get("business_source_scan", {}).get("status") == "pending":
-            self._set_project(root, phase="project", status="queued", retry_after=0)
-            return True
-        self._finish_project_card_step(row)
-        return True
+            return self._set_project(root, phase="project", status="queued", retry_after=0,
+                                     **_card_step_guard(row)) is not False
+        return self._finish_project_card_step(row) is not False
 
     def _step_hot_query(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module

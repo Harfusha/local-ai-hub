@@ -59,6 +59,7 @@ def test_project_without_configured_model_commits_local_revision(tmp_path, model
 
 def test_unsupported_mini_structured_direct_guard_precedes_budget_or_worker():
     prep = object.__new__(ProjectPreprocessor)
+    prep.config = {"preprocessing": {"model": MINICPM_MODEL}}
     result = prep._run_background_generate(MINICPM_MODEL, "fixture", "system", {"type": "object"},
                                            32, "preprocess:file-card")
     assert result["error_code"] == "basalt_mini_request_unsupported"
