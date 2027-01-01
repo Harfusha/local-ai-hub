@@ -39,8 +39,10 @@ def test_review_publication_requires_local_desktop_confirmation_and_journal(tmp_
         publish.assert_called_once()
 
 
-@pytest.mark.parametrize("completed", [False, True])
-def test_recipe_request_uses_existing_operator_fence_and_never_repeats(tmp_path, completed):
+@pytest.mark.parametrize("outcome", [
+    "claimed", "completed", "denied", "failed", "unknown", "missing", "raised", "contradictory", "malformed",
+])
+def test_recipe_request_uses_existing_operator_fence_and_never_repeats(tmp_path, outcome):
     candidate, spec, identity, inputs = _inputs()
     dataset = tmp_path / "holdout.json"
     dataset.write_bytes(inputs["dataset_raw"])
@@ -82,8 +84,25 @@ def test_recipe_request_uses_existing_operator_fence_and_never_repeats(tmp_path,
         return callback(body, cancel_event=threading.Event())
 
     def record(*args, **kwargs):
-        if not completed:
+        if outcome == "claimed":
             return {"status": "already_claimed_or_attempted"}
+        if outcome == "raised":
+            raise RuntimeError("owner outcome unavailable")
+        if outcome != "completed":
+            from local_ai_hub.recipe_nomic_cpu_benchmark import run_nomic_cpu_recipe
+
+            failures = {
+                "denied": {"success": False, "terminal": True, "operation_not_started": True},
+                "failed": {"success": False, "terminal": True, "operation_not_started": False},
+                "unknown": {"success": False, "terminal": False, "outcome_unknown": True,
+                            "operation_not_started": True},
+                "missing": None,
+                "contradictory": {"success": False, "terminal": True, "outcome_unknown": True},
+                "malformed": {"success": False, "terminal": True, "outcome_unknown": "false"},
+            }
+            service = Mock()
+            service.evaluate_nomic_embedding_candidate_holdout.return_value = failures[outcome]
+            return run_nomic_cpu_recipe(service, candidate, spec, identity, **inputs, _include_owner_result=True)
         from local_ai_hub.auxiliary_execution import auxiliary_call
         from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
 
@@ -116,13 +135,22 @@ def test_recipe_request_uses_existing_operator_fence_and_never_repeats(tmp_path,
           patch("local_ai_hub.recipe_nomic_cpu_benchmark.run_recorded_nomic_cpu_recipe",
                 side_effect=record) as recorded):
         response = http_admin.HTTPAdminMixin._handle_nomic_measurement_action(handler, payload)
-    if completed:
-        assert response["success"] is True
+    status, body = http_server._api_result_http_response(response)
+    if outcome == "completed":
+        assert status == 200 and body["success"] is True
         assert response["recipe_experiment"]["status"] == "observed_unreviewed"
         assert response["measurement_budget_usage"]["physical_calls"] == 80
+    elif outcome == "claimed":
+        assert status == 409 and body["operation_not_started"] is True
+        assert body["error_code"] == "recipe_nomic_cpu_already_claimed_or_attempted"
     else:
-        assert response["operation_not_started"] is True
-        assert response["error_code"] == "recipe_nomic_cpu_already_claimed_or_attempted"
+        uncertain = outcome not in ("denied", "failed")
+        assert status == (503 if uncertain else 409), body
+        assert body["success"] is body["retryable"] is body["production_authorized"] is False
+        assert body["terminal"] is (not uncertain)
+        assert body.get("outcome_unknown", False) is uncertain
+        assert body.get("operation_not_started", False) is (outcome == "denied")
+        assert "owner_result" not in body and "recipe_experiment" not in body
     recorded.assert_called_once()
     app.services.evaluate_nomic_embedding_candidate_holdout.assert_not_called()
     jobs.end_resource_release.assert_called_once_with("b" * 32)

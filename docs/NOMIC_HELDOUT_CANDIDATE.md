@@ -125,6 +125,12 @@ therefore accounts for 81,920 tokens. An inherited request budget can be
 smaller. The HTTP handler rejects mismatched call or token totals. The service
 rejects partial results, reordered measurement plans and unconfirmed cleanup.
 Failure responses omit private owner metadata and ranking vectors.
+For a recorded CPU experiment, a confirmed refusal or unsuccessful terminal
+run returns HTTP 409. An unresolved owner outcome returns HTTP 503 with
+`outcome_unknown: true`, `terminal: false` and `retryable: false`. Only a
+confirmed refusal before dispatch can report `operation_not_started`.
+The original experiment claim stays in place for operator review. Do not
+repeat the measurement on an ambiguous response.
 
 Successful output contains input digests, per-request latency, owner and
 runtime fingerprints, one retained-owner peak, cold-load time, and terminal

@@ -1161,7 +1161,7 @@ class HTTPAdminMixin:
         def hold(reason: str, status: int = 409, *, uncertain: bool = False):
             out = {"success": False, "error_code": reason, "status_code": status,
                    "candidate_only": True, "production_authorized": False,
-                   "terminal": True, "retryable": False}
+                   "terminal": not uncertain, "retryable": False}
             if uncertain:
                 out["outcome_unknown"] = True
             else:
@@ -1348,17 +1348,24 @@ class HTTPAdminMixin:
                             valid_until=valid_until, wait_timeout=600.0, cancel_event=cancel_event,
                             _include_owner_result=True)
                         result = recipe_summary.pop("owner_result", None)
-                        if result is None:
-                            if recipe_summary["status"] == "already_claimed_or_attempted":
-                                return hold("recipe_nomic_cpu_already_claimed_or_attempted")
-                            owner_failure = recipe_summary.get("owner_result") or {}
-                            uncertain = owner_failure.get("outcome_unknown") is True or owner_failure.get("terminal") is not True
+                        status = recipe_summary.get("status")
+                        if status == "already_claimed_or_attempted" and result is None:
+                            return hold("recipe_nomic_cpu_already_claimed_or_attempted")
+                        # The recipe runner returns a reduced lifecycle record on failure.
+                        # It has no success field and must not reach the HTTP 200 path.
+                        if (status != "observed_unreviewed" or type(result) is not dict
+                                or result.get("success") is not True):
+                            confirmed = (status == "not_completed" and type(result) is dict
+                                         and result.get("terminal") is True
+                                         and all(result.get(field) is None or result[field] is False
+                                                 for field in ("outcome_unknown", "retryable")))
+                            if not confirmed:
+                                return hold("recipe_nomic_cpu_not_completed", 503, uncertain=True)
                             return {"success": False, "error_code": "recipe_nomic_cpu_not_completed",
-                                    "status_code": 503 if uncertain else 409, "candidate_only": True,
-                                    "production_authorized": False, "terminal": not uncertain,
-                                    "retryable": False, "outcome_unknown": uncertain,
+                                    "status_code": 409, "candidate_only": True, "production_authorized": False,
+                                    "terminal": True, "retryable": False, "outcome_unknown": False,
                                     **({"operation_not_started": True}
-                                       if owner_failure.get("operation_not_started") is True else {})}
+                                       if result.get("operation_not_started") is True else {})}
                     elif holdout_action:
                         result = services.evaluate_nomic_embedding_candidate_holdout(
                             raw, expected_device=payload["device"], run_id=run_id,
