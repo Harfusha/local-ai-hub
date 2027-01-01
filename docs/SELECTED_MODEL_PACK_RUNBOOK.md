@@ -162,7 +162,10 @@ to request OpenVINO device enumeration. This option cannot be combined with
 a supplied hardware snapshot. The same request works with the CLI
 (`python tools/recipe_discovery.py --input -`) and MCP
 `local_ai_recipe_candidates` action `plan`. Enumeration does not prove
-model placement, supported operations, or native qualification. Without
+model placement, supported operations, or native qualification. Set
+`storage_path` to an absolute existing local directory on the intended
+installation volume to sample its free space in MiB. This also requires local
+hardware detection. Without
 enumeration a physical NPU is only an OpenVINO backend hint. Storage media
 evidence describes the requested path or working directory and may be
 unknown when the OS cannot report it.

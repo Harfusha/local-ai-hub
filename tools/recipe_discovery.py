@@ -28,16 +28,16 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         if set(value) != {"embedding_comparison"}:
             raise ValueError("recipe_embedding_request_invalid")
         return plan_recipe_embedding_comparison(value["embedding_comparison"])
-    probe_openvino = value.get("probe_openvino", False)
-    if type(probe_openvino) is not bool or (probe_openvino and value.get("hardware") is not None):
-        raise ValueError("probe_openvino requires a boolean and locally detected hardware")
+    from local_ai_hub.recipe_discovery_request import local_sampling_options
+
+    sampling_options = local_sampling_options(value)
     hardware = value.get("hardware")
     detected_hardware = None
     if hardware is None:
         if hardware_detector is None:
             from local_ai_hub.physical_memory import detect_local_recipe_hardware
             hardware_detector = detect_local_recipe_hardware
-        detected_hardware = hardware_detector(probe_openvino=True) if probe_openvino else hardware_detector()
+        detected_hardware = hardware_detector(**sampling_options)
         hardware = detected_hardware
     elif not isinstance(hardware, dict):
         raise ValueError("hardware must be a JSON object")
