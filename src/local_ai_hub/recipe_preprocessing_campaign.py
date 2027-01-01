@@ -51,6 +51,80 @@ def preprocessing_campaign_identity(arms: dict, *, cases: list, output_schema: d
                  "repetitions": repetitions})
 
 
+def prepare_scheduled_preprocessing_campaign(
+    discovery: dict, *, candidate_id: str, experiment_id: str, cases: list,
+    output_schema: dict, hardware_sha256: str, repetitions: int,
+) -> dict:
+    """Prepare a pinned native campaign from one exact discovery schedule. Never execute."""
+    from .preprocessing_paired_benchmark import validate_grounded_cases
+    from .recipe_stock_command import resolve_stock_recipe_profile
+    from .selected_pack_installer import selected_stock_recipe_candidates
+
+    if not isinstance(discovery, dict) or discovery.get("role") != "preprocessing":
+        raise ValueError("recipe_campaign_discovery_invalid")
+    validate_grounded_cases(cases, output_schema)
+    benchmark = discovery.get("benchmark")
+    schedules = benchmark.get("candidate_schedules") if isinstance(benchmark, dict) else None
+    if not isinstance(schedules, list):
+        raise ValueError("recipe_campaign_discovery_invalid")
+    groups = [group for group in schedules if isinstance(group, dict) and group.get("candidate_id") == candidate_id]
+    if len(groups) != 1 or not isinstance(groups[0].get("schedule"), list):
+        raise ValueError("recipe_campaign_schedule_missing")
+    rows = groups[0]["schedule"]
+    baselines = [row for row in rows if isinstance(row, dict) and row.get("kind") == "baseline"]
+    choices = [row for row in rows if isinstance(row, dict) and row.get("experiment_id") == experiment_id]
+    if len(baselines) != 1 or len(choices) != 1 or baselines[0] is choices[0]:
+        raise ValueError("recipe_campaign_experiment_missing")
+    matches = [c for c in selected_stock_recipe_candidates("preprocessing") if c["id"] == candidate_id]
+    if len(matches) != 1:
+        raise ValueError("recipe_campaign_candidate_invalid")
+    candidate = matches[0]
+    arms = {}
+    for name, row in (("baseline", baselines[0]), ("candidate", choices[0])):
+        source = row.get("scheduler_input")
+        if (name == "candidate" and source is None and row.get("status") == "baseline_required"
+                and row.get("experiment_identity_type") == "recipe_experiment_store_v1"
+                and row.get("missing_runtime_parameters") == []
+                and row.get("depends_on_experiment_id") == baselines[0].get("experiment_id")
+                and isinstance(row.get("parameters"), dict)):
+            # The discovery scheduler withholds execution input until baseline
+            # evidence exists. A paired campaign itself measures baseline first.
+            base_source = baselines[0].get("scheduler_input")
+            if not isinstance(base_source, dict) or not isinstance(base_source.get("spec"), dict):
+                raise ValueError("recipe_campaign_schedule_unbound")
+            source = {"candidate": base_source.get("candidate"),
+                      "spec": {**base_source["spec"], "config": row["parameters"]}}
+        if (not isinstance(source, dict) or not isinstance(source.get("candidate"), dict)
+                or source["candidate"].get("id") != candidate_id or not isinstance(source.get("spec"), dict)):
+            raise ValueError("recipe_campaign_schedule_unbound")
+        spec = source["spec"]
+        identity = canonical_experiment_identity(candidate, spec)
+        if identity != row.get("experiment_id") or canonical_experiment_identity(source["candidate"], spec) != identity:
+            raise ValueError("recipe_campaign_experiment_mismatch")
+        resolve_stock_recipe_profile(candidate, spec, identity, authorized_experiment_id=identity)
+        arms[name] = {"candidate": candidate, "spec": spec}
+    inputs = {"cases": cases, "output_schema": output_schema, "hardware_sha256": hardware_sha256}
+    comparison_id = preprocessing_comparison_identity(arms, **inputs)
+    campaign_id = preprocessing_campaign_identity(arms, repetitions=repetitions, **inputs)
+    request = {"arms": {name: {"candidate_id": candidate_id, "spec": arm["spec"]} for name, arm in arms.items()},
+               **inputs, "repetitions": repetitions, "comparison_id": comparison_id, "campaign_id": campaign_id}
+    cuda = str(candidate.get("backend_id", "")).endswith(":cuda")
+    return {"schema": "hub-scheduled-preprocessing-campaign/1", "request": request,
+            "execution_cli_template": ["python", "tools/recipe_preprocessing_execute.py",
+                                       *(["--cuda"] if cuda else []), "--request", "<reviewed-request-file>",
+                                       "--sha256", "<request-file-sha256>", "--confirm"],
+            "operator_fields_required": ["memory_limit_mib", "stage_receipt_b64", "stage_receipt_sha256",
+                                         *(["gpu_identity", "gpu_limit_mib"] if cuda else [])],
+            "execution_authorized": False, "activation_authorized": False}
+
+
+def attach_scheduled_preprocessing_campaign(discovery: dict, request: dict) -> None:
+    required = {"candidate_id", "experiment_id", "cases", "output_schema", "hardware_sha256", "repetitions"}
+    if not isinstance(request, dict) or set(request) != required:
+        raise ValueError("recipe_campaign_request_invalid")
+    discovery["preprocessing_campaign_plan"] = prepare_scheduled_preprocessing_campaign(discovery, **request)
+
+
 def _directory(state: Path, campaign_id: str, *, create: bool) -> Path:
     root = state / "recipe-preprocessing-campaigns" / campaign_id
     if (not state.is_absolute() or state.resolve() != state or not isinstance(campaign_id, str)

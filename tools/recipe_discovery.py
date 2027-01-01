@@ -107,6 +107,9 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         attempted_experiment_ids=attempted_experiment_ids,
         schedule_candidate_id=value.get("schedule_candidate_id"),
     )
+    if "preprocessing_campaign_plan" in value:
+        from local_ai_hub.recipe_preprocessing_campaign import attach_scheduled_preprocessing_campaign
+        attach_scheduled_preprocessing_campaign(result, value["preprocessing_campaign_plan"])
     if incompatible_recipes and isinstance(result.get("fallback_guidance"), dict):
         from local_ai_hub.recipe_preprocessing_publication import attach_incompatible_recipes
         attach_incompatible_recipes(result, incompatible_recipes)

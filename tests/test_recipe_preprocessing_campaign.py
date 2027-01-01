@@ -67,6 +67,40 @@ def inputs(tmp_path, monkeypatch):
                                        "hardware_sha256": "a" * 64, "repetitions": 3}
 
 
+def test_discovery_prepares_pinned_campaign_without_execution(inputs, tmp_path):
+    from local_ai_hub.http_routes_post import build_recipe_discovery_response
+    from tools.recipe_discovery import _read_input
+
+    _, _, arms, args = inputs
+    candidate, spec = arms["baseline"]["candidate"], arms["baseline"]["spec"]
+    suite = {**spec["workload"], "seed": spec["seed"], "methodology": spec["methodology"], "quality_floor": 0.9}
+    payload = {"role": "preprocessing", "candidates": [candidate], "benchmark_suite": suite,
+               "hardware": {"capabilities": {"cpu": True},
+                            "static_capabilities": {"os": "windows", "architecture": "amd64"}}}
+    initial = build_recipe_discovery_response(payload)
+    schedule = initial["benchmark"]["candidate_schedules"][0]["schedule"]
+    choice = next(row for row in schedule if row["parameters"] == {"threads": 2})
+    payload["preprocessing_campaign_plan"] = {
+        "candidate_id": candidate["id"], "experiment_id": choice["experiment_id"], **args,
+    }
+    path = tmp_path / "discovery.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    for result in (build_recipe_discovery_response(payload), _read_input(str(path))):
+        prepared = result["preprocessing_campaign_plan"]
+        request = prepared["request"]
+        assert request["arms"]["baseline"]["spec"] == spec
+        assert request["arms"]["candidate"]["spec"]["config"] == {"threads": 2}
+        assert request["campaign_id"] == campaign.preprocessing_campaign_identity(arms={
+            "baseline": {"candidate": candidate, "spec": spec},
+            "candidate": {"candidate": candidate, "spec": request["arms"]["candidate"]["spec"]},
+        }, **args)
+        assert prepared["execution_authorized"] is False
+        assert "stage_receipt_sha256" in prepared["operator_fields_required"]
+    payload["preprocessing_campaign_plan"]["experiment_id"] = "0" * 64
+    with pytest.raises(ValueError, match="experiment_missing"):
+        build_recipe_discovery_response(payload)
+
+
 def test_signed_campaign_review_publish_and_replay(inputs, monkeypatch):
     state, owner, arms, args = inputs
     identity = campaign.preprocessing_campaign_identity(arms, **args)

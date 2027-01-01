@@ -1755,6 +1755,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                         "benchmark_suite": {"type": "object"},
                         "benchmark_data": {"type": "object"},
                         "portable_recipe_bundles": {"type": "array", "items": {"type": "object"}, "maxItems": 16},
+                        "preprocessing_campaign_plan": {"type": "object"},
                         "priority": {"type": "array", "items": {"type": "string"}},
                         "attempted_experiment_ids": {"type": "array", "items": {"type": "string"}},
                         "candidate": {"type": "object"},
