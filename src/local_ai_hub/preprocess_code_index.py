@@ -301,16 +301,16 @@ class PreprocessCodeIndexMixin(PreprocessState):
             next_offset = scan_offset + len(refs)
             if next_offset >= len(ordered_refs):
                 if deferred_paths:
-                    state = (scan_key, ordered_refs, 0, (), allowed_identity, ())
+                    reset_state = (scan_key, ordered_refs, 0, (), allowed_identity, ())
                     if timed_out_paths:
                         progress_stats["code_index_timeout_deferred"] = True
                     else:
                         progress_stats.pop("code_index_timeout_deferred", None)
                     if cursor_lock is None:
-                        cursors[root] = state
+                        cursors[root] = reset_state
                     else:
                         with cursor_lock:
-                            cursors[root] = state
+                            cursors[root] = reset_state
                     if not progress_stats.get("code_index_retry"):
                         # The graph is optional derived state. Finish independent
                         # source and retrieval indexing before retrying it.
