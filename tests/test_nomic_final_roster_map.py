@@ -60,8 +60,8 @@ def test_final_roster_binds_standalone_and_project_workspaces(tmp_path, monkeypa
     original_assert = finalizer._assert_db_identity
     stages = []
 
-    def inspect_then_mutate(path, identity):
-        original_assert(path, identity)
+    def inspect_then_mutate(path, identity, *, should_stop):
+        original_assert(path, identity, should_stop=should_stop)
         stages.append(Path(path))
         with closing(sqlite3.connect(path)) as con:
             assert con.execute("SELECT COUNT(*) FROM nomic_shadow_final_source_map").fetchone()[0] == 1

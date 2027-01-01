@@ -253,6 +253,15 @@ counts with the finalizer result. An unreadable inventory or expired request
 prevents owner admission. Inventory, retained-index checks and route
 queueing share the original timeout.
 
+The shadow producer checks the owner's stop signal between source reads,
+before replaying each submission, while waiting for workspace locks and
+during SQLite integrity and roster checks. A yielded RAG scan can report
+success with `preempted=true`. That result stops the build before the next
+workspace. Skipped scans, uncertain reads, deferred paths and unfinished
+reindexing also invalidate the stage. An empty project can still receive
+its standalone submissions when the scan reports zero files inspected,
+zero files indexed and zero chunks.
+
 Before model admission and again after cleanup, the service compares registered
 workspace IDs with the retained index in a short SQLite read transaction.
 `nomic_shadow_retained_roster_mismatch` means a registered workspace has

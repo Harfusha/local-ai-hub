@@ -5,7 +5,7 @@ activate a production retrieval route.
 """
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 import hashlib
 import json
@@ -183,9 +183,35 @@ class _CandidateRAGStore(RAGStore):
         return _route(self._nomic_candidate_shadow_identity, language)
 
 
-def _assert_db_identity(path: Path, identity: dict[str, Any]) -> None:
+@contextmanager
+def _shadow_sql(con: sqlite3.Connection, should_stop: Any):
+    """Interrupt long checks on a private connection, without masking other SQLite errors."""
+    if should_stop is None:
+        yield
+        return
+    _check_shadow_active(should_stop)
+    stopped = False
+
+    def progress() -> bool:
+        nonlocal stopped
+        stopped = bool(should_stop())
+        return stopped
+
+    con.set_progress_handler(progress, 8192)
+    try:
+        yield
+    except sqlite3.OperationalError as exc:
+        if stopped and getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+            raise _ShadowStopped("Nomic staging SQL stopped") from exc
+        raise
+    finally:
+        con.set_progress_handler(None, 0)
+
+
+def _assert_db_identity(path: Path, identity: dict[str, Any], *, should_stop: Any = None) -> None:
     _require_nomic_index_leaves_ordinary(path)
-    with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=rw", uri=True)) as con:
+    with (closing(sqlite3.connect(f"file:{path.as_posix()}?mode=rw", uri=True)) as con,
+          _shadow_sql(con, should_stop)):
         con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         con.execute("PRAGMA journal_mode=DELETE")
         integrity = con.execute("PRAGMA integrity_check").fetchone()
@@ -246,8 +272,71 @@ def _write_source_map(path: Path, workspace: str, rows: list[dict[str, Any]]) ->
         con.commit()
 
 
+class _ShadowStopped(RuntimeError):
+    """The admitted owner's cancellation, expiry or route fence fired."""
+
+
+def _check_shadow_active(should_stop: Any) -> None:
+    if should_stop is not None and should_stop():
+        raise _ShadowStopped("Nomic shadow build stopped")
+
+
+@contextmanager
+def _shadow_source_lock(source: Any, workspace: str, should_stop: Any):
+    """Keep waiting for a retained workspace interruptible under the owner budget."""
+    _check_shadow_active(should_stop)
+    lock = source._get_workspace_lock(workspace)
+    if should_stop is None or not callable(getattr(lock, "acquire", None)):
+        with lock:
+            _check_shadow_active(should_stop)
+            yield
+        return
+
+    from .rag_index_wait import RAGIndexWait
+
+    waits = RAGIndexWait(should_stop, getattr(source, "_index_wait_timeout_seconds", 0.0))
+    with waits.workspace_lock(lock) as stopped:
+        if stopped is not None:
+            raise _ShadowStopped("Nomic source lock wait stopped")
+        yield
+
+
+def _stopped_before_session() -> dict[str, Any]:
+    return {"success": False, "error_code": "nomic_shadow_cancelled", "cancelled": True,
+            "candidate_only": True, "production_authorized": False, "activation_allowed": False,
+            "terminal": True, "retryable": False}
+
+
+def _scan_shadow_workspace(store: Any, root: Path, workspace: str, should_stop: Any) -> dict[str, Any]:
+    """RAG may yield successfully without having completed a workspace."""
+    _check_shadow_active(should_stop)
+    options = {} if should_stop is None else {"should_yield": should_stop}
+    result = store.index(str(root), workspace=workspace, **options)
+    _check_shadow_active(should_stop)
+    if (type(result) is not dict or result.get("success") is not True
+            or result.get("workspace", workspace) != workspace
+            or any(result.get(key, False) is not False for key in (
+                "preempted", "skipped", "partial", "cancelled", "timed_out", "in_progress",
+                "outcome_unknown", "cleanup_unconfirmed", "reindex_required"))
+            or any(result.get(key, []) != [] for key in (
+                "read_uncertain_paths", "remaining_changed_paths", "unqualified_paths",
+                "language_reindex_required"))):
+        raise ValueError("Nomic project scan incomplete")
+    # An empty project has no document route. RAG reports lexical-only even
+    # when the workspace will subsequently receive standalone submissions.
+    empty = (result.get("retrieval_mode") == "lexical_only" and result.get("degraded") is True
+             and result.get("fallback") == "embedding_route_unavailable"
+             and all(type(result.get(key)) is int and result[key] == 0
+                     for key in ("files", "chunks", "metadata_scanned_files")))
+    if not empty and (result.get("degraded", False) is not False or result.get("fallback") is not None
+                      or result.get("retrieval_mode", "semantic") != "semantic"):
+        raise ValueError("Nomic project scan degraded")
+    return result
+
+
 def _read_original_sources(source_store: Any, receipts: list[dict[str, Any]], *,
-                           allow_empty: bool = False) -> list[dict[str, Any]] | None:
+                           allow_empty: bool = False, should_stop: Any = None) -> list[dict[str, Any]] | None:
+    _check_shadow_active(should_stop)
     reader = getattr(source_store, "_read_original_document_source", None)
     if (not callable(reader) or type(receipts) is not list
             or (not receipts and not allow_empty) or len(receipts) > 10000):
@@ -256,7 +345,9 @@ def _read_original_sources(source_store: Any, receipts: list[dict[str, Any]], *,
     seen = set()
     total_bytes = 0
     for receipt in receipts:
+        _check_shadow_active(should_stop)
         snapshot = reader(receipt)
+        _check_shadow_active(should_stop)
         if (type(snapshot) is not dict or snapshot.get("receipt") != receipt
                 or type(snapshot.get("raw_content")) is not str
                 or type(snapshot.get("indexed_input")) is not str
@@ -291,6 +382,7 @@ def _read_original_sources(source_store: Any, receipts: list[dict[str, Any]], *,
                      "metadata_json": snapshot["metadata_json"],
                      "indexed_input": snapshot["indexed_input"]})
     rows.sort(key=lambda row: row["receipt"]["source_id"])
+    _check_shadow_active(should_stop)
     if rows and len({row["receipt"]["workspace"] for row in rows}) != 1:
         return None
     return rows
@@ -350,7 +442,10 @@ def produce_nomic_shadow_final_index(
         return {"success": False, "error_code": "nomic_final_candidate_request_invalid",
                 "candidate_only": True, "production_authorized": False,
                 "activation_allowed": False, "terminal": True, "retryable": False}
-    source_rows = _read_original_sources(source_store, source_receipts, allow_empty=True)
+    try:
+        source_rows = _read_original_sources(source_store, source_receipts, allow_empty=True, should_stop=should_stop)
+    except _ShadowStopped:
+        return _stopped_before_session()
     if (source_rows is None or any(row["receipt"]["workspace"] != workspace for row in source_rows)):
         return {"success": False, "error_code": "nomic_final_candidate_source_unavailable",
                 "candidate_only": True, "production_authorized": False,
@@ -358,6 +453,7 @@ def produce_nomic_shadow_final_index(
     snapshots = []
     try:
         for row in source_rows:
+            _check_shadow_active(should_stop)
             metadata = json.loads(row["metadata_json"])
             if type(metadata) is not dict:
                 raise ValueError("Nomic original source metadata invalid")
@@ -367,6 +463,9 @@ def produce_nomic_shadow_final_index(
                 "metadata": metadata, "metadata_json": row["metadata_json"],
                 "indexed_input": row["indexed_input"],
             })
+        _check_shadow_active(should_stop)
+    except _ShadowStopped:
+        return _stopped_before_session()
     except (KeyError, TypeError, ValueError):
         return {"success": False, "error_code": "nomic_final_candidate_source_invalid",
                 "candidate_only": True, "production_authorized": False,
@@ -391,7 +490,7 @@ def produce_nomic_shadow_final_index(
             built = build_final_nomic_candidate_index(
                 config=config, root=root, workspace=workspace, source_store=source_store,
                 source_snapshots=snapshots, owner_identity=owner_identity,
-                services=services_factory, store_factory=store_factory,
+                services=services_factory, store_factory=store_factory, should_stop=should_stop,
             )
         terminal_method = getattr(owner, "candidate_shadow_terminal_receipt", None)
         terminal = terminal_method() if callable(terminal_method) else None
@@ -463,11 +562,13 @@ def produce_nomic_shadow_final_index_set(
                 raise ValueError("Nomic final workspace root duplicated")
             seen_workspaces.add(workspace); seen_roots.add(normalized_root)
             source_store = entry["source_store"]
-            rows = _read_original_sources(source_store, entry["source_receipts"], allow_empty=True)
+            rows = _read_original_sources(source_store, entry["source_receipts"], allow_empty=True,
+                                          should_stop=should_stop)
             if rows is None or any(row["receipt"]["workspace"] != workspace for row in rows):
                 raise ValueError("Nomic final original source unavailable")
             snapshots = []
             for row in rows:
+                _check_shadow_active(should_stop)
                 metadata = json.loads(row["metadata_json"])
                 if type(metadata) is not dict:
                     raise ValueError("Nomic final original source metadata invalid")
@@ -480,6 +581,9 @@ def produce_nomic_shadow_final_index_set(
                 raise ValueError("Nomic final source set exceeds bounds")
             entries.append({"workspace": workspace, "root": root, "source_store": source_store,
                             "source_snapshots": snapshots})
+        _check_shadow_active(should_stop)
+    except _ShadowStopped:
+        return _stopped_before_session()
     except (KeyError, OSError, TypeError, ValueError) as exc:
         return {**rejected, "error_code": "nomic_final_candidate_source_unavailable", "error": str(exc)}
 
@@ -500,7 +604,7 @@ def produce_nomic_shadow_final_index_set(
                 owner, identity, entries[0]["source_store"], startup_receipt)
             built = build_final_nomic_candidate_index_set(
                 config=config, workspace_entries=entries, owner_identity=owner_identity,
-                services=services_factory, store_factory=store_factory,
+                services=services_factory, store_factory=store_factory, should_stop=should_stop,
             )
         terminal_method = getattr(owner, "candidate_shadow_terminal_receipt", None)
         terminal = terminal_method() if callable(terminal_method) else None
@@ -541,7 +645,10 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
         return {"success": False, "error_code": "nomic_shadow_request_invalid",
                 "candidate_only": True, "production_authorized": False}
     state_dir = Path(config["server"]["state_dir"]).absolute()
-    source_rows = _read_original_sources(source_store, source_receipts)
+    try:
+        source_rows = _read_original_sources(source_store, source_receipts, should_stop=should_stop)
+    except _ShadowStopped:
+        return _stopped_before_session()
     if source_rows is None:
         return {"success": False, "error_code": "nomic_shadow_original_source_unavailable",
                 "candidate_only": True, "production_authorized": False}
@@ -603,6 +710,7 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
             source_dir.mkdir()
             materialized_root = source_dir
             for index, row in enumerate(source_rows):
+                _check_shadow_active(should_stop)
                 source_path = materialized_root / f"source-{index:05d}.txt"
                 source_path.write_text(row["indexed_input"], encoding="utf-8", newline="")
             shadow_config["nomic_candidate_shadow"] = {
@@ -613,10 +721,9 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
             service = _CandidateServices(owner, shadow_identity, source_store, startup_receipt)
             store = store_factory(shadow_config, services=service)
             candidate_workspace = store.workspace_id(str(materialized_root))
-            session_result = store.index(str(materialized_root), workspace=candidate_workspace)
-            if type(session_result) is not dict or session_result.get("success") is not True:
-                raise RuntimeError("Nomic candidate shadow index failed")
+            session_result = _scan_shadow_workspace(store, materialized_root, candidate_workspace, should_stop)
             _write_source_map(stage, candidate_workspace, source_rows)
+            _check_shadow_active(should_stop)
         terminal_method = getattr(owner, "candidate_shadow_terminal_receipt", None)
         terminal = terminal_method() if callable(terminal_method) else None
         if terminal is None or stage is None or not stage.is_file():
@@ -634,8 +741,8 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
         lock_getter = getattr(source_store, "_get_workspace_lock", None)
         if not callable(lock_getter):
             raise RuntimeError("Original RAG workspace serialization unavailable")
-        with lock_getter(source_workspace):
-            current_rows = _read_original_sources(source_store, source_receipts)
+        with _shadow_source_lock(source_store, source_workspace, should_stop):
+            current_rows = _read_original_sources(source_store, source_receipts, should_stop=should_stop)
             if current_rows is None or current_rows != source_rows:
                 raise RuntimeError("Nomic original source changed during candidate staging")
             with closing(sqlite3.connect(stage)) as con:
@@ -643,9 +750,10 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
                 con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
                             (_IDENTITY_META_KEY, json.dumps(identity, sort_keys=True, separators=(",", ":"))))
                 con.commit()
-            _assert_db_identity(stage, identity)
+            _assert_db_identity(stage, identity, should_stop=should_stop)
             # The scan may have taken minutes. Recheck all leaves inside the
             # source lock and keep the no-replace operation for the DB itself.
+            _check_shadow_active(should_stop)
             _require_vacant_shadow_path(final)
             if os.name == "nt":
                 os.rename(stage, final)
@@ -666,7 +774,10 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
                 except OSError:
                     pass
         return {"success": False, "candidate_only": True, "production_authorized": False,
-                "error_code": "nomic_shadow_production_failed", "error": str(exc),
+                "activation_allowed": False, "error": str(exc),
+                "error_code": ("nomic_shadow_cancelled" if isinstance(exc, _ShadowStopped)
+                               else "nomic_shadow_production_failed"),
+                **({"cancelled": True} if isinstance(exc, _ShadowStopped) else {}),
                 "staging_retained": bool(stage is not None and stage.exists()),
                 "terminal": True, "retryable": False}
     finally:

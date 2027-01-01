@@ -19,7 +19,10 @@ from .cache import stable_hash
 from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
 from .nomic_managed_preset import NOMIC_Q5_SHA256
 from .nomic_retrieval_config import nomic_shadow_candidate_space_id, nomic_shadow_owner_config
-from .nomic_shadow_producer import _IDENTITY_META_KEY, _assert_db_identity, _reserve_shadow_stage
+from .nomic_shadow_producer import (
+    _IDENTITY_META_KEY, _ShadowStopped, _assert_db_identity, _check_shadow_active,
+    _reserve_shadow_stage, _scan_shadow_workspace, _shadow_source_lock, _shadow_sql,
+)
 from .rag_workspaces import _original_document_source_id
 
 _RECEIPT_KEYS = {
@@ -505,7 +508,7 @@ def _require_current_inventory(source_store: Any, workspace: str, rows: list[dic
 def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                                           workspace_entries: list[dict[str, Any]],
                                           owner_identity: dict[str, Any], services: Any,
-                                          store_factory: Any) -> dict[str, Any]:
+                                          store_factory: Any, should_stop: Any = None) -> dict[str, Any]:
     """Build one candidate DB for a complete registered workspace set."""
     stage: Path | None = None
     try:
@@ -517,6 +520,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
         seen_roots: set[str] = set()
         all_rows = []
         for entry in workspace_entries:
+            _check_shadow_active(should_stop)
             if type(entry) is not dict or set(entry) != {"workspace", "root", "source_store", "source_snapshots"}:
                 raise ValueError("Nomic final index workspace entry invalid")
             workspace, source_store, root = entry["workspace"], entry["source_store"], entry["root"]
@@ -531,6 +535,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
             source_store.require_workspace_root_metadata(workspace=workspace, root=str(canonical))
             entries.append({"workspace": workspace, "root": canonical, "source_store": source_store, "rows": rows})
             all_rows.extend(rows)
+        _check_shadow_active(should_stop)
         identity = _source_identity(owner_identity, all_rows)
         build_fingerprint = candidate_build_fingerprint(config, identity)
         state_dir = Path(config["server"]["state_dir"]).absolute()
@@ -566,12 +571,11 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
         replays = {}
         for entry in entries:
             workspace, canonical, rows = entry["workspace"], entry["root"], entry["rows"]
-            result = store.index(str(canonical), workspace=workspace)
-            if type(result) is not dict or result.get("success") is not True:
-                raise ValueError("Nomic final project scan incomplete")
+            result = _scan_shadow_workspace(store, canonical, workspace, should_stop)
             results.append(result)
             store.require_workspace_root_metadata(workspace=workspace, root=str(canonical))
             for row in rows:
+                _check_shadow_active(should_stop)
                 ingested = store.ingest_document(root=str(canonical), workspace=workspace,
                                                   content=row["raw_content"], title=row["title"], metadata=row["metadata"])
                 replays[workspace, row["path"]] = _checked_replay(ingested, row["receipt"])
@@ -581,12 +585,14 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                 if not callable(getattr(source_store, "_read_original_document_source", None)) or not callable(
                         getattr(source_store, "_get_workspace_lock", None)):
                     raise ValueError("Nomic original source revalidation unavailable")
-                locks.enter_context(source_store._get_workspace_lock(entry["workspace"]))
+                locks.enter_context(_shadow_source_lock(source_store, entry["workspace"], should_stop))
             for entry in entries:
                 source_store, workspace, rows = entry["source_store"], entry["workspace"], entry["rows"]
+                _check_shadow_active(should_stop)
                 _require_current_inventory(source_store, workspace, rows)
                 reader = source_store._read_original_document_source
                 for row in rows:
+                    _check_shadow_active(should_stop)
                     current = reader(row["receipt"])
                     expected = {key: row[key] for key in (
                         "receipt", "raw_content", "title", "metadata_json", "indexed_input")}
@@ -606,6 +612,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                   workspace, rows = entry["workspace"], entry["rows"]
                   source_store = entry["source_store"]
                   for row in rows:
+                    _check_shadow_active(should_stop)
                     r = row["receipt"]
                     _preserve_source_version(con, row, replays[workspace, row["path"]])
                     current = con.execute("SELECT root_path_sha256,source_id,generation,raw_content_sha256,indexed_input_sha256,content_bytes,updated_at_ns FROM rag_original_sources WHERE workspace=? AND path=?",
@@ -623,10 +630,10 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                 con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
                             (_IDENTITY_META_KEY, json.dumps(identity, sort_keys=True, separators=(",", ":"))))
                 con.commit()
-            _assert_db_identity(stage, identity)
+            _assert_db_identity(stage, identity, should_stop=should_stop)
             # Validation, roster digests and evidence publication share one
             # private SQLite snapshot. No model work occurs inside this transaction.
-            with closing(store._connect()) as con:
+            with closing(store._connect()) as con, _shadow_sql(con, should_stop):
                 _assert_roster(entries, con, all_rows)
                 per_workspace = [(entry["workspace"], _roster_digest_on_connection(con, entry["workspace"]))
                                  for entry in entries]
@@ -640,6 +647,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                             ("nomic_shadow_final_source_roster_sha256", source_roster_sha256))
                 con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
                             ("nomic_shadow_final_build_fingerprint", build_fingerprint))
+                _check_shadow_active(should_stop)
                 con.commit()
         if candidate_build_fingerprint(config, identity) != build_fingerprint:
             raise ValueError("Nomic staging profile or chunk policy changed during build")
@@ -657,7 +665,10 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
                 except OSError:
                     pass
         return {"success": False, "candidate_only": True, "production_authorized": False,
-                "activation_allowed": False, "error_code": "nomic_final_candidate_rejected",
+                "activation_allowed": False,
+                "error_code": ("nomic_shadow_cancelled" if isinstance(exc, _ShadowStopped)
+                               else "nomic_final_candidate_rejected"),
+                **({"cancelled": True} if isinstance(exc, _ShadowStopped) else {}),
                 "error": str(exc), "terminal": True, "retryable": False,
                 "staging_retained": bool(stage is not None and stage.exists())}
 
@@ -666,10 +677,10 @@ def build_final_nomic_candidate_index(*, config: dict[str, Any], root: str,
                                       workspace: str, source_store: Any,
                                       source_snapshots: list[dict[str, Any]],
                                       owner_identity: dict[str, Any], services: Any,
-                                      store_factory: Any) -> dict[str, Any]:
+                                      store_factory: Any, should_stop: Any = None) -> dict[str, Any]:
     return build_final_nomic_candidate_index_set(
         config=config,
         workspace_entries=[{"workspace": workspace, "root": root, "source_store": source_store,
                             "source_snapshots": source_snapshots}],
-        owner_identity=owner_identity, services=services, store_factory=store_factory,
+        owner_identity=owner_identity, services=services, store_factory=store_factory, should_stop=should_stop,
     )
