@@ -433,6 +433,81 @@ def _stage_bundle_qualified_stock_recipe(input_path: str, config_path: str, stat
     )
 
 
+def _prepare_bundle_qualified_stock_recipe(input_path: str, config_path: str, state_dir: str,
+                                             *, staging_authorized: bool, smoke_authorized: bool,
+                                             downloads_authorized: bool, memory_limit_mib: int,
+                                             settings_write_authorized: bool = False) -> dict:
+    if staging_authorized is not True:
+        raise ValueError("qualified_staging_authorization_required")
+    if smoke_authorized is not True:
+        raise ValueError("qualified_preparation_smoke_authorization_required")
+    if (type(memory_limit_mib) is not int or not 512 <= memory_limit_mib <= 32768
+            or type(downloads_authorized) is not bool or type(settings_write_authorized) is not bool):
+        raise ValueError("bundle_stock_preparation_request_invalid")
+    if not Path(config_path).is_absolute() or not Path(state_dir).is_absolute():
+        raise ValueError("--config-path and --state-dir must be absolute paths")
+    with Path(input_path).open("r", encoding="utf-8") as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("bundle_stock_preparation_request_too_large")
+    request = json.loads(raw)
+    required = {
+        "bundle_manifest_path", "bundle_manifest_sha256", "bundle_preset_id", "expected_plan_sha256",
+        "artifact_store_root", "model_root", "runtime_root",
+    }
+    optional = {"artifact_paths", "selection_policy", "expected_config_revision"}
+    if (type(request) is not dict or not required <= set(request) or set(request) - required - optional
+            or any(type(request.get(key)) is not str or not request[key] for key in required)
+            or ("artifact_paths" in request and type(request["artifact_paths"]) is not dict)
+            or ("selection_policy" in request and type(request["selection_policy"]) is not dict)
+            or ("expected_config_revision" in request
+                and (type(request["expected_config_revision"]) is not str
+                     or len(request["expected_config_revision"]) != 64
+                     or any(char not in "0123456789abcdef" for char in request["expected_config_revision"])))):
+        raise ValueError("bundle_stock_preparation_request_invalid")
+    if request.get("trusted_public_keys"):
+        raise ValueError("bundle_trust_keys_must_be_configured_in_hub")
+    if settings_write_authorized and "expected_config_revision" not in request:
+        raise ValueError("qualified_preparation_config_revision_required")
+
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+    from local_ai_hub.client import HubClient
+
+    payload = {
+        "action": "prepare_bundle_qualified_stock_recipe",
+        "confirm": True,
+        "run_id": uuid4().hex,
+        "valid_until": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
+        "role": "preprocessing",
+        "expected_plan_sha256": request["expected_plan_sha256"],
+        "artifact_store_root": request["artifact_store_root"],
+        "model_root": request["model_root"],
+        "runtime_root": request["runtime_root"],
+        "authorize_downloads": downloads_authorized,
+        "authorize_smoke": True,
+        "memory_limit_mib": memory_limit_mib,
+        "bundle_manifest_path": request["bundle_manifest_path"],
+        "bundle_manifest_sha256": request["bundle_manifest_sha256"],
+        "bundle_preset_id": request["bundle_preset_id"],
+    }
+    if "artifact_paths" in request:
+        payload["artifact_paths"] = request["artifact_paths"]
+    if "selection_policy" in request:
+        payload["selection_policy"] = request["selection_policy"]
+    if settings_write_authorized:
+        payload["authorize_settings_write"] = True
+        payload["expected_config_revision"] = request["expected_config_revision"]
+
+    # Do not start a stopped Hub implicitly; preparation must use its live
+    # resource owner, scheduler admission, and recipe staging transaction.
+    client = HubClient(config_path=config_path, auto_start=False)
+    try:
+        return client.post("/api/recipe-discovery", payload, timeout=360.0)
+    finally:
+        client.close()
+
+
 def _preview_nomic_config(input_path: str, config_path: str, state_dir: str, trusted_keys: list[str]) -> dict:
     from local_ai_hub.recipe_stock_activation_evidence import preview_owned_nomic_cpu_config
 
@@ -517,6 +592,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="stage a signed local recipe without smoke or activation")
     mode.add_argument("--stage-bundle-qualified-stock-recipe", metavar="JSON",
                       help="stage a locally qualified stock recipe bound to a release bundle; never activates")
+    mode.add_argument("--prepare-bundle-qualified-stock-recipe", metavar="JSON",
+                      help="stage and prepare a bundle-bound recipe through the running Hub owner")
     mode.add_argument("--stage-model-release-bundle", metavar="JSON",
                       help="stage a pinned model release bundle into the canonical CAS without qualification or activation")
     mode.add_argument("--preprocessing-settings", metavar="JSON",
@@ -538,6 +615,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--authorize-staging", action="store_true", help="authorize immutable artifact staging")
     parser.add_argument("--authorize-artifact-downloads", action="store_true",
                         help="allow missing pinned artifacts to be downloaded during staging")
+    parser.add_argument("--authorize-smoke", action="store_true",
+                        help="authorize bounded native smoke for bundle preparation")
+    parser.add_argument("--memory-limit-mib", type=int,
+                        help="memory limit for explicitly authorized bundle preparation smoke")
     parser.add_argument("--authorize-settings-write", action="store_true",
                         help="authorize the requested local settings write or rollback")
     parser.add_argument("--output", help="write JSON result to this file (default: stdout)")
@@ -553,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
         args.preprocessing_settings is not None, args.vision_settings is not None,
         args.nomic_settings is not None, args.stage_qualified_install is not None,
         args.stage_model_release_bundle is not None, args.stage_bundle_qualified_stock_recipe is not None,
+        args.prepare_bundle_qualified_stock_recipe is not None,
     )):
         parser.error("--probe-request is only valid for discovery planning")
     try:
@@ -603,6 +685,21 @@ def main(argv: list[str] | None = None) -> int:
                 args.stage_bundle_qualified_stock_recipe, args.config_path, args.state_dir,
                 args.trusted_public_key, staging_authorized=args.authorize_staging,
                 downloads_authorized=args.authorize_artifact_downloads,
+            )
+        elif args.prepare_bundle_qualified_stock_recipe is not None:
+            if not args.state_dir or not args.config_path:
+                parser.error("--state-dir and --config-path are required with --prepare-bundle-qualified-stock-recipe")
+            if not args.authorize_staging or not args.authorize_smoke:
+                parser.error("--authorize-staging and --authorize-smoke are required with --prepare-bundle-qualified-stock-recipe")
+            if args.trusted_public_key:
+                parser.error("--trusted-public-key cannot override Hub bundle trust for --prepare-bundle-qualified-stock-recipe")
+            if args.memory_limit_mib is None:
+                parser.error("--memory-limit-mib is required with --prepare-bundle-qualified-stock-recipe")
+            result = _prepare_bundle_qualified_stock_recipe(
+                args.prepare_bundle_qualified_stock_recipe, args.config_path, args.state_dir,
+                staging_authorized=args.authorize_staging, smoke_authorized=args.authorize_smoke,
+                downloads_authorized=args.authorize_artifact_downloads, memory_limit_mib=args.memory_limit_mib,
+                settings_write_authorized=args.authorize_settings_write,
             )
         elif args.stage_qualified_install is not None:
             if not args.state_dir:

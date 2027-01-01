@@ -174,6 +174,84 @@ def test_bundle_qualified_stock_cli_binds_route_and_dispatches_existing_stage_ow
     assert calls["downloads_authorized"] is False
 
 
+def test_prepare_bundle_cli_posts_only_explicitly_authorized_request(tmp_path, monkeypatch):
+    import pytest
+    import importlib.util
+    from local_ai_hub import client as client_module
+
+    spec = importlib.util.spec_from_file_location("recipe_discovery_cli_prepare_test", _CLI)
+    assert spec and spec.loader
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    calls = {}
+
+    class Client:
+        def __init__(self, *, config_path, auto_start):
+            calls["config_path"] = config_path
+            calls["auto_start"] = auto_start
+
+        def post(self, path, payload, *, timeout):
+            calls.update(path=path, payload=payload, timeout=timeout)
+            return {"success": True, "activation_allowed": False}
+
+        def close(self):
+            calls["closed"] = True
+
+    monkeypatch.setattr(client_module, "HubClient", Client)
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "bundle_manifest_path": str(tmp_path / "bundle.json"),
+        "bundle_manifest_sha256": "b" * 64,
+        "bundle_preset_id": "preprocess-preset",
+        "expected_plan_sha256": "c" * 64,
+        "artifact_store_root": str(tmp_path / "store"),
+        "model_root": "C:/AI/models",
+        "runtime_root": str(tmp_path / "runtime"),
+    }), encoding="utf-8")
+
+    result = cli._prepare_bundle_qualified_stock_recipe(
+        str(request), str(tmp_path / "config.toml"), str(tmp_path),
+        staging_authorized=True, smoke_authorized=True, downloads_authorized=False,
+        memory_limit_mib=1024,
+    )
+
+    assert result == {"success": True, "activation_allowed": False}
+    assert calls["path"] == "/api/recipe-discovery"
+    assert calls["auto_start"] is False
+    assert calls["closed"] is True
+    assert calls["payload"]["action"] == "prepare_bundle_qualified_stock_recipe"
+    assert calls["payload"]["confirm"] is True
+    assert calls["payload"]["authorize_smoke"] is True
+    assert calls["payload"]["authorize_downloads"] is False
+    assert calls["payload"]["memory_limit_mib"] == 1024
+
+    with pytest.raises(ValueError, match="qualified_preparation_smoke_authorization_required"):
+        cli._prepare_bundle_qualified_stock_recipe(
+            str(request), str(tmp_path / "config.toml"), str(tmp_path),
+            staging_authorized=True, smoke_authorized=False, downloads_authorized=False,
+            memory_limit_mib=1024,
+        )
+
+
+def test_prepare_bundle_cli_rejects_trust_override(tmp_path):
+    import importlib.util
+    import pytest
+
+    spec = importlib.util.spec_from_file_location("recipe_discovery_cli_prepare_trust_test", _CLI)
+    assert spec and spec.loader
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+
+    with pytest.raises(SystemExit) as error:
+        cli.main([
+            "--prepare-bundle-qualified-stock-recipe", str(tmp_path / "request.json"),
+            "--state-dir", str(tmp_path), "--config-path", str(tmp_path / "config.toml"),
+            "--authorize-staging", "--authorize-smoke", "--memory-limit-mib", "1024",
+            "--trusted-public-key", "YQ==",
+        ])
+    assert error.value.code == 2
+
+
 def test_cli_keeps_json_stdin_discovery_behavior():
     request = {
         "hardware": {"capabilities": {}, "available_resources": {"ram_gib": 4}},
