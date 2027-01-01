@@ -33,12 +33,13 @@ def prepare_qualified_stock_recipe(
     backend = plan["actual_capability"].get("backend")
     candidates = [c for c in selected_stock_recipe_candidates(role) if c["id"] == plan["profile_id"]]
     threads = candidates[0]["recipe"].get("threads") if len(candidates) == 1 else None
-    if (role not in ("embedding", "vision") or plan["plan_sha256"] != expected_plan_sha256
+    if (role not in ("embedding", "vision", "preprocessing") or plan["plan_sha256"] != expected_plan_sha256
             or type(ram) is not int or type(memory_limit_mib) is not int
             or not 512 <= memory_limit_mib <= min(32768, ram // 1024**2)
             or type(threads) is not int or threads < 1
             or backend not in ("cpu", "cuda")
-            or (backend == "cpu" and (role != "embedding" or vram_budget_mib is not None))
+            or (role == "preprocessing" and (backend != "cpu" or plan["profile_id"] != "gemma-cpu-short-4k"))
+            or (backend == "cpu" and (role not in ("embedding", "preprocessing") or vram_budget_mib is not None))
             or (backend == "cuda" and (type(vram_budget_mib) is not int
                                        or not 512 <= vram_budget_mib <= 131072))):
         raise PortablePackError("qualified_preparation_plan_or_budget_invalid")
@@ -84,6 +85,14 @@ def prepare_qualified_stock_recipe(
             cancel[0] = cancel_event
             if not current():
                 raise PortablePackError("qualified_preparation_authority_lost")
+            if role == "preprocessing":
+                from .recipe_preprocessing_smoke import run_staged_preprocessing_smoke
+                return run_staged_preprocessing_smoke(
+                    state, expected_plan_sha256=expected_plan_sha256, stage_receipt_sha256=digest,
+                    model_root=next(iter(roots["model"])), runtime_root=next(iter(roots["runtime"])),
+                    memory_limit_mib=memory_limit_mib, scheduler=scheduler, authority_current=current,
+                    smoke_authorized=True, trusted_public_keys=trusted_public_keys, selection_policy=selection_policy,
+                )
             cpu = gpu = None
             if backend == "cpu":
                 cpu = CpuStockSmokeAdmission(scheduler=scheduler, profile_id=plan["profile_id"],
@@ -99,10 +108,11 @@ def prepare_qualified_stock_recipe(
             )
 
         smoke = services._invoke_cancellable_request(services._ACTIVE_DELEGATES, run, {}, connection=connection)
-        if not isinstance(smoke, dict) or smoke.get("status") != "native_smoke_passed":
+        expected_status = "pending_runtime_verification" if role == "preprocessing" else "native_smoke_passed"
+        if not isinstance(smoke, dict) or smoke.get("status") != expected_status:
             raise PortablePackError("qualified_preparation_smoke_unconfirmed")
     except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError, OverflowError):
         return {"success": False, "status": "staged_smoke_unconfirmed", "stage_receipt_sha256": digest,
                 "plan_sha256": expected_plan_sha256, "do_not_retry": True, "activation_authorized": False}
-    return {"success": True, **staged, **smoke, "status": "native_smoke_passed",
+    return {"success": True, **staged, **smoke, "status": expected_status, "smoke_performed": True,
             "activation_authorized": False, "runtime_active": False}

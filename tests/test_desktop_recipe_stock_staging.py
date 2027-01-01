@@ -42,9 +42,9 @@ def test_combined_preparation_requires_explicit_smoke_and_budget(tmp_path):
                   {"smoke_confirmed": False, "vram_budget_mib": 1024}):
         with pytest.raises(ValueError):
             staging.prepare_request({**args, **extra}, root=tmp_path)
-    with pytest.raises(ValueError):
-        staging.prepare_request({**request_file(tmp_path, role="preprocessing"),
-                                 "smoke_confirmed": True, "memory_limit_mib": 1024}, root=tmp_path)
+    preprocessing = staging.prepare_request({**request_file(tmp_path, role="preprocessing"),
+                                            "smoke_confirmed": True, "memory_limit_mib": 1024}, root=tmp_path)
+    assert preprocessing["action"] == "prepare_qualified_stock_recipe" and preprocessing["authorize_smoke"]
 
 
 def test_staging_rejects_embedded_authorization_and_unknown_role(tmp_path):

@@ -42,7 +42,7 @@ def handle_qualified_stock_staging(handler: Any, payload: Any) -> dict:
             or type(payload.get("expected_plan_sha256")) is not str
             or not _SHA.fullmatch(payload["expected_plan_sha256"])):
         return _hold("qualified_staging_request_invalid", 400)
-    if preparing and (payload["role"] not in ("embedding", "vision")
+    if preparing and (payload["role"] not in ("embedding", "vision", "preprocessing")
             or type(payload["memory_limit_mib"]) is not int or not 512 <= payload["memory_limit_mib"] <= 32768
             or ("vram_budget_mib" in payload and (type(payload["vram_budget_mib"]) is not int
                 or not 512 <= payload["vram_budget_mib"] <= 131072))):

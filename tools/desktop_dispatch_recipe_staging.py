@@ -54,8 +54,6 @@ def prepare_request(args: dict, *, root: Path) -> dict:
             or type(data["expected_plan_sha256"]) is not str
             or re.fullmatch(r"[a-f0-9]{64}", data["expected_plan_sha256"]) is None):
         raise ValueError("Invalid qualified staging request.")
-    if smoke and data["role"] not in ("embedding", "vision"):
-        raise ValueError("Combined preparation supports embedding and vision. Use the preprocessing smoke action separately.")
     return {**data, "action": "prepare_qualified_stock_recipe" if smoke else "stage_qualified_stock_recipe",
             "confirm": True, "authorize_downloads": args["downloads_confirmed"], "run_id": uuid.uuid4().hex,
             **({"authorize_smoke": True, "memory_limit_mib": args["memory_limit_mib"]} if smoke else {}),

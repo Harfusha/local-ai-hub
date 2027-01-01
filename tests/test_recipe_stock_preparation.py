@@ -61,6 +61,30 @@ def test_prepare_stages_then_smokes_without_activation(tmp_path, setup_preparati
     assert result["activation_authorized"] is False and result["runtime_active"] is False
 
 
+def test_preprocessing_uses_its_signed_smoke_owner(tmp_path, setup_preparation, monkeypatch):
+    from local_ai_hub import recipe_preprocessing_smoke, selected_pack_installer
+
+    args, events = setup_preparation
+    args["local"]["plan"]["profile_id"] = "gemma-cpu-short-4k"
+    monkeypatch.setattr(selected_pack_installer, "selected_stock_recipe_candidates",
+                        lambda role: [{"id": "gemma-cpu-short-4k", "recipe": {"threads": 4}}])
+    def smoke(*a, **kw):
+        assert kw["authority_current"]() and kw["smoke_authorized"] is True
+        assert kw["memory_limit_mib"] == 1024 and kw["scheduler"] is args["scheduler"]
+        events.append("preprocessing_smoke")
+        return {"status": "pending_runtime_verification", "install_receipt_sha256": "c" * 64}
+    monkeypatch.setattr(recipe_preprocessing_smoke, "run_staged_preprocessing_smoke", smoke)
+    result = prep.prepare_qualified_stock_recipe(tmp_path, "preprocessing", **args)
+    assert events == ["stage", "preprocessing_smoke"]
+    assert result["status"] == "pending_runtime_verification" and result["smoke_performed"]
+    assert result["activation_authorized"] is False
+    events.clear()
+    args["local"]["plan"]["actual_capability"]["backend"] = "cuda"
+    with pytest.raises(ValueError, match="plan_or_budget_invalid"):
+        prep.prepare_qualified_stock_recipe(tmp_path, "preprocessing", **args)
+    assert events == []
+
+
 def test_failed_smoke_retains_stage_and_prevents_retry(tmp_path, setup_preparation, monkeypatch):
     from local_ai_hub import recipe_staged_stock_smoke
     args, events = setup_preparation

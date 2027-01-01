@@ -315,7 +315,7 @@ service or proves runtime activation.
 
 ## Combined stock preparation
 
-For qualified embedding or vision plans, the local operator can request staging
+For qualified embedding, vision or supported CPU preprocessing plans, the local operator can request staging
 and bounded native smoke together using
 `tools/desktop_dispatch_recipe_staging.py --request <file> --sha256 <digest> --confirm
 --authorize-smoke --memory-limit-mib <limit>`. CUDA also requires
@@ -325,7 +325,7 @@ and runtime roots. The Hub rechecks the plan and exclusive capacity before
 smoke. The result retains stage and signed smoke evidence; settings and runtime
 activation remain separate. If smoke is unconfirmed, inspect the returned
 stage receipt and journal before any further operation. CPU preprocessing
-continues to use its dedicated smoke operation.
+uses its dedicated smoke verifier and returns pending runtime verification.
 
 ## Local CPU embedding comparison
 
