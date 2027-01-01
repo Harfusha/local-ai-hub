@@ -1839,6 +1839,33 @@ class EmbeddingModel:
             return None
         return self._reserve_exclusive_embedding_gpu(store, denied)
 
+    def _claim_nomic_shadow_gpu(self, projected_config: dict[str, Any]):
+        """Reserve only for the registered incumbent's explicit CUDA staging profile."""
+        from .opencode_priority import opencode_has_priority
+        from .nomic_retrieval_config import nomic_shadow_owner_config
+
+        def denied(reason: str) -> bool:
+            local = getattr(self, "_execution_local", None)
+            if local is not None:
+                local.gpu_admission_reason = reason
+            return False
+
+        store = getattr(self, "_gpu_reservation_store", None)
+        try:
+            current = nomic_shadow_owner_config(self.config)
+            if (not current or current["models"]["embedding_device"] != "cuda:0"
+                    or current != projected_config or store is None or opencode_has_priority()
+                    or self._nomic_candidate_active is not True or self._nomic_candidate_hold is not False
+                    or self._nomic_candidate_owner is not None or self._model is not None
+                    or self._snapshot_pin is not None or self.enabled is not True
+                    or self.config["models"]["embedding"] != self.model_name
+                    or self._gpu_reservation_path != (
+                        configured_state_dir(current, create=False) / "external-gpu-reservation")):
+                return denied("nomic_exclusive_reservation_unavailable")
+        except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+            return denied("nomic_exclusive_reservation_unavailable")
+        return self._reserve_exclusive_embedding_gpu(store, denied)
+
     def _claim_nomic_measurement_gpu(self, projected_config: dict[str, Any], target: tuple[str, str]):
         """Only an already gated, unloaded incumbent may host this owned diagnostic."""
         from .opencode_priority import opencode_has_priority

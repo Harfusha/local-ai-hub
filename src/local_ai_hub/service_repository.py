@@ -592,18 +592,30 @@ class ServiceRepositoryMixin:
             from .rag_workspace_router import RAGWorkspaceRouter
             if not isinstance(owner, EmbeddingModel):
                 return held("nomic_shadow_owner_unavailable")
-            if getattr(owner, "device", None) != device:
-                return held("nomic_shadow_owner_device_mismatch")
             registered = self.config
             if type(registered) is not dict or getattr(owner, "config", None) is not registered:
                 return held("nomic_shadow_owner_configuration_changed")
+            incumbent_device = getattr(owner, "device", None)
+            target_device = incumbent_device
+            if "nomic_shadow" in registered:
+                from .nomic_retrieval_config import nomic_shadow_owner_config
+
+                try:
+                    projected = nomic_shadow_owner_config(registered)
+                except (KeyError, TypeError, ValueError):
+                    return held("nomic_shadow_owner_configuration_changed")
+                if not projected:
+                    return held("nomic_shadow_owner_unavailable")
+                target_device = projected["models"]["embedding_device"]
+            if target_device != device:
+                return held("nomic_shadow_owner_device_mismatch")
             # The runner reads the live owner configuration, while the
             # producer receives a private copy. Track only build inputs, so
             # unrelated application settings cannot invalidate a long scan.
             def build_inputs():
                 return {key: registered[key] for key in (
                     "server", "models", "llama_cpp", "rag", "features", "cpu_retrieval",
-                    "nomic_retrieval", "nomic_cpu_retrieval") if key in registered}
+                    "nomic_retrieval", "nomic_cpu_retrieval", "nomic_shadow") if key in registered}
 
             original_inputs = copy.deepcopy(build_inputs())
             state_dir = original_inputs.get("server", {}).get("state_dir")
@@ -613,7 +625,8 @@ class ServiceRepositoryMixin:
             def still_registered() -> bool:
                 return (self.embeddings is owner and self.rag is rag and self.preprocessor is preprocessor
                         and self.config is registered and getattr(owner, "config", None) is registered
-                        and getattr(owner, "device", None) == device
+                        and getattr(owner, "device", None) == incumbent_device
+                        and registered.get("nomic_shadow") == original_inputs.get("nomic_shadow")
                         and getattr(owner, "model_name", None) == model
                         and getattr(owner, "backend", None) == backend
                         and type(registered.get("server")) is dict
@@ -743,6 +756,12 @@ class ServiceRepositoryMixin:
                 return stale_candidate("nomic_shadow_inventory_summary_mismatch", result)
             if not still_registered() or build_inputs() != original_inputs:
                 return stale_candidate("nomic_shadow_owner_configuration_changed", result)
+            if "nomic_shadow" in original_inputs:
+                identity = result.get("identity")
+                target = original_inputs["nomic_shadow"]
+                if (type(identity) is not dict or identity.get("device") != device
+                        or identity.get("runtime_fingerprint") != target["runtime_fingerprint"]):
+                    return stale_candidate("nomic_shadow_target_identity_mismatch", result)
             # This count covers standalone receipts; finalizer rebuilds project rows.
             return {**result, "qualified": False, "source_count": count}
         except Exception:

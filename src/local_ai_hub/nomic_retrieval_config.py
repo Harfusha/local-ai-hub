@@ -336,23 +336,60 @@ def nomic_cpu_owner_config(config: dict[str, Any]) -> dict[str, Any]:
     return projected
 
 
-def nomic_cuda_measurement_owner_config(config: dict[str, Any], *, model_dir: str, url: str) -> dict[str, Any]:
-    """Private measured-candidate declaration, never an active retrieval switch."""
+def _private_nomic_config(config: dict[str, Any], device: str, url: str) -> dict[str, Any]:
     preview = dict(config)
-    preview["nomic_retrieval"] = {"enabled": True, "model_dir": model_dir, "url": url}
     models = dict(config.get("models", {}))
     for key in ("embedding_sha256", "embedding_revision", "embedding_precision_contract"):
         models.pop(key, None)
     models.update(embedding=NOMIC_V2_MOE_MODEL, embedding_backend="llama_cpp",
-                  embedding_device="cuda:0", embedding_url=url, embedding_digest=NOMIC_Q5_SHA256,
+                  embedding_device=device, embedding_url=url, embedding_digest=NOMIC_Q5_SHA256,
                   embedding_normalized=True, embedding_dimension=256,
                   embedding_input_protocol=nomic_input_protocol_id(256), allow_hf_downloads=False)
     preview["models"] = models
     cpu = dict(config.get("cpu_retrieval", {}))
-    cpu.update(embedding_max_seq_length=512, embedding_batch_size=64, embedding_dimension=256)
+    cpu.update(embedding_max_seq_length=512, embedding_batch_size=(
+        NOMIC_CPU_HTTP_BATCH_SIZE if device == "cpu" else 64), embedding_dimension=256)
     preview["cpu_retrieval"] = cpu
-    # The existing helper validates the original configured endpoint roster,
-    # canonical state directory and exact sole-model no-fallback preset.
+    return preview
+
+
+def nomic_cuda_measurement_owner_config(config: dict[str, Any], *, model_dir: str, url: str) -> dict[str, Any]:
+    """Private measured-candidate declaration, never an active retrieval switch."""
+    preview = _private_nomic_config(config, "cuda:0", url)
+    preview["nomic_retrieval"] = {"enabled": True, "model_dir": model_dir, "url": url}
+    return nomic_cuda_owner_config(preview)
+
+
+def nomic_shadow_owner_config(config: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve the opt-in staging target without changing the retained retrieval namespace."""
+    if "nomic_shadow" not in config:
+        return None
+    section = config["nomic_shadow"]
+    keys = _CPU_REQUIRED_CONFIG_KEYS | {"device"}
+    if (type(section) is not dict or type(section.get("enabled")) is not bool
+            or set(section) - keys):
+        raise ValueError("Invalid [nomic_shadow] declaration")
+    if not section["enabled"]:
+        return None
+    device = section.get("device")
+    required = keys if device == "cpu" else keys - {"cpu_capabilities_sha256"}
+    if device not in ("cpu", "cuda:0") or section.keys() != required:
+        raise ValueError("Nomic staging requires one complete CPU or CUDA0 profile")
+    models = config.get("models")
+    if (declared_nomic_device(config) is not None or type(models) is not dict
+            or models.get("embedding") != "Harfusha/local-ai-hub-bge-small-en-v1-5-code"):
+        raise ValueError("Nomic staging requires the retained BGE retrieval configuration")
+    url = section["url"]
+    if _local_port(url) == _local_port(models.get("embedding_url")):
+        raise ValueError("Nomic staging requires a separate loopback endpoint")
+    preview = _private_nomic_config(config, device, url)
+    preview.pop("nomic_shadow")
+    if device == "cpu":
+        preview["nomic_cpu_retrieval"] = {key: section[key] for key in _CPU_REQUIRED_CONFIG_KEYS}
+        return nomic_cpu_owner_config(preview)
+    if section["runtime_fingerprint"] != nomic_cuda_runtime_fingerprint():
+        raise ValueError("Nomic staging requires the pinned CUDA0 runtime")
+    preview["nomic_retrieval"] = {key: section[key] for key in _CONFIG_KEYS}
     return nomic_cuda_owner_config(preview)
 
 

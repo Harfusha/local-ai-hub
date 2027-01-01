@@ -173,8 +173,30 @@ request must come from the loopback local operator, include no `Origin` or
 }
 ```
 
-`device` must be `cpu` or `cuda:0` and must match the registered embedding
-owner. The service and the registered owner must share their configuration.
+The service and the registered owner must share their configuration.
+For a retained BGE index, the operator can declare one private target in
+`[nomic_shadow]` before using this action. The table requires all of these
+settings when enabled:
+
+| Setting | Required value |
+| --- | --- |
+| `enabled` | Boolean `true` |
+| `device` | `cpu` or `cuda:0`, matching the request |
+| `model_dir` | Absolute local Windows directory containing the pinned Nomic Q5 GGUF |
+| `url` | Dedicated `http://127.0.0.1:<port>` endpoint |
+| `runtime_fingerprint` | Exact approved runtime fingerprint for the selected device |
+| `cpu_capabilities_sha256` | Required for CPU only, matching the observed CPU capabilities |
+
+The request cannot set paths, endpoints or runtime identities. Leave both
+production Nomic retrieval declarations disabled. The registered BGE owner
+must be enabled, unloaded and idle. The staging operation uses its locks
+and either a scheduler CPU lease or an exclusive CUDA reservation. The
+private Nomic settings go only to the admitted model owner. The producer
+and verifier keep the retained configuration and source stores. The table
+alone neither loads a model nor changes query routing. Without this table
+the action uses the existing registered Nomic device and cannot repurpose
+BGE. An explicit `enabled = false` blocks the staging action.
+
 A change of owner, model, backend, device, store or build settings during
 the operation prevents a successful result. The requested workspace must
 be registered. The service builds one

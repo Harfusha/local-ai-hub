@@ -138,12 +138,54 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
                             cancel_event=cancel_event, language=language, runtime_candidate_only=True)
 
 
+class _ShadowBinding:
+    """Bind the candidate to an unloaded registered owner, never to a replacement embedder."""
+
+    def __init__(self, embedder: Any):
+        from copy import deepcopy
+        from .nomic_retrieval_config import nomic_shadow_owner_config
+
+        self.owner = embedder
+        self.registered = embedder.config
+        self.snapshot = deepcopy(self.registered)
+        self.config = nomic_shadow_owner_config(self.snapshot)
+        if self.config is None or not self.current():
+            raise ValueError("Nomic staging profile unavailable")
+
+    def current(self) -> bool:
+        owner = self.owner
+        models = self.snapshot["models"]
+        section = self.registered.get("nomic_shadow")
+        return (type(section) is dict and section.get("enabled") is True
+                and owner.config is self.registered and self.registered == self.snapshot
+                and owner.enabled is True and owner.model_name == models["embedding"]
+                and owner.backend == models.get("embedding_backend", "auto")
+                and owner.backend in {"auto", "sentence-transformers", "openvino"}
+                and owner.device == models.get("embedding_device", "cpu")
+                and owner.device in {"auto", "cuda", "cuda:0", "cpu", "npu"})
+
+    def idle(self) -> bool:
+        try:
+            inflight = self.owner.flight_group.stats()["inflight"]
+            return (self.current() and self.owner._snapshot_pin is None
+                    and self.owner._model is None and type(inflight) is int and inflight == 0)
+        except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+            return False
+
+
 def run_nomic_shadow_index_candidate(
     embedder: Any, *, priority: int, wait_timeout_seconds: float,
     cancel_event: Any, callback: Any,
 ) -> dict[str, Any]:
     """Run one callback-owned shadow build under the existing admitted Nomic owner."""
     device = getattr(embedder, "device", None)
+    binding = None
+    try:
+        if "nomic_shadow" in getattr(embedder, "config", {}):
+            binding = _ShadowBinding(embedder)
+            device = binding.config["models"]["embedding_device"]
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+        return _rejection("nomic_shadow_owner_configuration_invalid")
     if device not in {"cpu", "cuda:0"}:
         return _rejection("nomic_candidate_device_unavailable")
     return _run_owned_nomic(
@@ -151,7 +193,7 @@ def run_nomic_shadow_index_candidate(
         expected_backend="llama_cpp", expected_device=device, query=False,
         priority=priority, wait_timeout_seconds=wait_timeout_seconds,
         cancel_event=cancel_event, language="und", runtime_candidate_only=True,
-        shadow_index_callback=callback,
+        shadow_index_callback=callback, shadow_binding=binding,
     )
 
 
@@ -316,13 +358,20 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                      measurement_target: tuple[str, str] | None = None,
                      runtime_candidate_only: bool = False,
                      cpu_heldout_workload: dict[str, Any] | None = None,
-                     shadow_index_callback: Any = None) -> dict[str, Any]:
+                     shadow_index_callback: Any = None,
+                     shadow_binding: _ShadowBinding | None = None) -> dict[str, Any]:
     """One actual owner session shared by distinct candidate and admitted retrieval calls.
 
     The caller cannot manufacture a production route by changing a result flag.
     Re-resolve the current qualified route before admission and after terminal
     cleanup. Ordinary vectors are issued only for a positively bound route.
     """
+    if shadow_binding is not None and (
+            shadow_index_callback is None or not runtime_candidate_only or texts or query
+            or measurement_target is not None or measurement_workload is not None
+            or shadow_binding.owner is not embedder or not shadow_binding.current()
+            or shadow_binding.config["models"]["embedding_device"] != expected_device):
+        return _rejection("nomic_shadow_owner_configuration_invalid")
     if expected_device == "cpu":
         return _run_owned_nomic_cpu(embedder, texts, expected_model_digest=expected_model_digest,
                                     expected_backend=expected_backend, query=query, priority=priority,
@@ -331,7 +380,7 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                                     document_splitter=document_splitter,
                                     runtime_candidate_only=runtime_candidate_only,
                                     cpu_heldout_workload=cpu_heldout_workload,
-                                    shadow_index_callback=shadow_index_callback)
+                                    shadow_index_callback=shadow_index_callback, shadow_binding=shadow_binding)
     from .auxiliary_execution import (AuxiliaryAdmissionError, admit_auxiliary, auxiliary_call,
                                       auxiliary_identity, auxiliary_preflight, check_auxiliary_budget)
     from .model_lifecycle import acquire_locks
@@ -374,6 +423,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                     and embedder.backend in {"auto", "sentence-transformers"}
                     and embedder.device in {"auto", "cuda", "cuda:0"})
         incumbent_valid = projected_incumbent_matches()
+    elif shadow_binding is not None:
+        incumbent_valid = shadow_binding.current()
     else:
         incumbent_valid = (embedder.backend == "llama_cpp" and embedder.device == "cuda:0"
                            and embedder.model_name == NOMIC_V2_MOE_MODEL)
@@ -398,6 +449,9 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
         live_config = embedder.config
         config = live_config
         logical = embedder.model_name
+        if shadow_binding is not None:
+            config = shadow_binding.config
+            logical = NOMIC_V2_MOE_MODEL
         if projected_measurement:
             config = nomic_cuda_measurement_owner_config(live_config, model_dir=measurement_target[0],
                                                         url=measurement_target[1])
@@ -432,7 +486,7 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
     def stop() -> bool:
         try:
             if (time.monotonic() >= deadline or (cancel_event is not None and cancel_event.is_set())
-                    or (measured and not current_route())):
+                    or ((measured or shadow_binding is not None) and not current_route())):
                 return True
             check_auxiliary_budget("Nomic runtime candidate")
             return False
@@ -440,6 +494,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
             return True
 
     def current_route() -> bool:
+        if shadow_binding is not None:
+            return shadow_binding.current()
         if projected_measurement:
             try:
                 current = nomic_cuda_measurement_owner_config(embedder.config, model_dir=measurement_target[0],
@@ -492,6 +548,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                         or getattr(embedder, "_nomic_candidate_hold", False)
                         or getattr(embedder, "_nomic_candidate_owner", None) is not None):
                     return _rejection("nomic_candidate_owner_unavailable")
+                if shadow_binding is not None and not shadow_binding.idle():
+                    return _rejection("nomic_candidate_owner_unavailable")
                 if projected_measurement:
                     try:
                         inflight = embedder.flight_group.stats()["inflight"]
@@ -509,8 +567,12 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                 cleanup = False
                 inference_attempted = False
                 try:
-                    reservation = (embedder._claim_nomic_measurement_gpu(config, measurement_target)
-                                   if projected_measurement else embedder._claim_embedding_gpu(exclusive_only=True))
+                    if shadow_binding is not None:
+                        reservation = embedder._claim_nomic_shadow_gpu(config)
+                    elif projected_measurement:
+                        reservation = embedder._claim_nomic_measurement_gpu(config, measurement_target)
+                    else:
+                        reservation = embedder._claim_embedding_gpu(exclusive_only=True)
                     if (type(reservation) is not tuple or len(reservation) != 2
                             or type(reservation[0]) is not str or not re.fullmatch(r"[a-f0-9]{64}", reservation[0])
                             or type(reservation[1]) is not str or not re.fullmatch(r"[a-f0-9]{32}", reservation[1])):
@@ -807,7 +869,8 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                          document_splitter: Any = None,
                          runtime_candidate_only: bool = False,
                          cpu_heldout_workload: dict[str, Any] | None = None,
-                         shadow_index_callback: Any = None) -> dict[str, Any]:
+                         shadow_index_callback: Any = None,
+                         shadow_binding: _ShadowBinding | None = None) -> dict[str, Any]:
     """CPU route through same owner session with scheduler capacity lease only."""
     from .auxiliary_execution import (AuxiliaryAdmissionError, admit_auxiliary, auxiliary_call,
                                       auxiliary_identity, auxiliary_preflight)
@@ -838,20 +901,23 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
             or type(wait_timeout_seconds) not in (int, float)
             or not 0 < wait_timeout_seconds <= (
                 _SHADOW_TIMEOUT_SECONDS if shadow_candidate else 600 if cpu_heldout_workload is not None else 30)
-            or embedder.model_name != NOMIC_V2_MOE_MODEL or embedder.backend != "llama_cpp"
-            or embedder.device != "cpu"):
+            or (shadow_binding is not None and (not shadow_candidate or not shadow_binding.idle()))
+            or (shadow_binding is None and (embedder.model_name != NOMIC_V2_MOE_MODEL
+                                           or embedder.backend != "llama_cpp" or embedder.device != "cpu"))):
         return _rejection("nomic_cpu_candidate_invalid_or_unqualified")
     try:
         if any(type(text) is not str or not text.strip() or "\x00" in text
                or len(text.encode("utf-8")) > 65536 for text in texts):
             return _rejection("nomic_candidate_invalid_input")
-        config = nomic_cpu_owner_config(embedder.config)
+        config = shadow_binding.config if shadow_binding is not None else nomic_cpu_owner_config(embedder.config)
         if not runtime_candidate_only:
             if retrieval_route != qualified_nomic_retrieval_route(
                     embedder.config, operation="query" if query else "document", language=language):
                 return _rejection("nomic_retrieval_qualification_unavailable")
         runtime = observe_nomic_cpu_runtime(config)
         if (runtime is None
+                or (shadow_binding is not None and runtime.get("cpu_capabilities_sha256")
+                    != config["nomic_cpu_retrieval"]["cpu_capabilities_sha256"])
                 or (retrieval_route is not None
                     and runtime["runtime_fingerprint"] != retrieval_route["runtime_fingerprint"])
                 or runtime["runtime_fingerprint"] != config["nomic_cpu_retrieval"]["runtime_fingerprint"]):
@@ -897,6 +963,7 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
     def stop(*, released: bool = False) -> bool:
         try:
             if (time.monotonic() >= deadline or (not released and not lease.current())
+                    or (shadow_binding is not None and not shadow_binding.current())
                     or (cancel_event is not None and cancel_event.is_set())):
                 return True
             budget.check("Nomic CPU runtime candidate")
@@ -917,6 +984,7 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
         with gate.slot(priority, timeout=max(0.0, deadline - time.monotonic())):
             with acquire_locks((embedder._encoder_lock,), max(0.0, deadline - time.monotonic())) as acquired:
                 if (not acquired or stop() or embedder._model is not None
+                        or (shadow_binding is not None and not shadow_binding.idle())
                         or getattr(embedder, "_nomic_candidate_active", False)
                         or getattr(embedder, "_nomic_candidate_hold", False)
                         or getattr(embedder, "_nomic_candidate_owner", None) is not None):
@@ -1152,6 +1220,10 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                 and not result.get("cleanup_unconfirmed")):
             result["cleanup_confirmed"] = True
     if shadow_candidate and owner is not None and type(result) is dict and lease.lost.is_set():
+        if shadow_binding is not None and result.get("success") is True and stop(released=True):
+            result = _rejection("nomic_shadow_cancelled_after_dispatch")
+            result.pop("operation_not_started", None)
+            result.pop("request_not_sent", None)
         result.pop("cleanup_unconfirmed", None)
         result["cleanup_confirmed"] = True
     return result if type(result) is dict else _rejection("nomic_cpu_runtime_failed")
