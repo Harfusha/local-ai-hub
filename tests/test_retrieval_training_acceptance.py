@@ -2,10 +2,13 @@
 from contextlib import closing
 import hashlib
 import json
+import subprocess
+from uuid import NAMESPACE_URL, uuid5
 
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.laya_training_collector import LayaTrainingCollector
 from local_ai_hub.model_pipeline import ModelPipelineStore
+from local_ai_hub.project_identity import persist_git_project_id
 from local_ai_hub.rag import RAGStore
 from local_ai_hub.retrieval_candidates import RetrievalCandidateStore
 from local_ai_hub.retrieval_observation_capture import stage_retrieval_observation
@@ -22,8 +25,15 @@ def test_source_bound_capture_review_and_export(tmp_path, monkeypatch):
         ("Find network retry delay", "def retry_delay(): return 2 ** 3", "class Garden: flowers = []"),
     )
     roots = [tmp_path / f"project-{i}" for i in range(len(cases))]
-    for root in roots:
-        (root / "src").mkdir(parents=True)
+    for index, root in enumerate(roots):
+        (root / ".local-ai-hub").mkdir(parents=True)
+        project_id = str(uuid5(NAMESPACE_URL, f"local-ai-hub-test-project-{index}"))
+        (root / ".local-ai-hub" / "project.json").write_text(
+            json.dumps({"schema_version": 1, "project_id": project_id}), encoding="utf-8"
+        )
+        subprocess.run(["git", "-C", str(root), "init"], check=True, capture_output=True, text=True)
+        persist_git_project_id(root, project_id)
+        (root / "src").mkdir()
     state = tmp_path / "state"
     rag = RAGStore({"server": {"state_dir": str(state)}})
     pipeline = ModelPipelineStore(state / "pipeline.sqlite3")
@@ -86,6 +96,14 @@ def test_source_bound_capture_review_and_export(tmp_path, monkeypatch):
                               expected_revision=revision, decision="primary", reviewer="fixture-human",
                               reason="Synthetic fixture review", human_confirmed=True)
         manifest = pipeline.build_manifest(task_type="embedding")
+        provenance_rows = [
+            (example["sample"].get("provenance", {}).get("source"),
+             example["sample"].get("provenance", {}).get("group_id_scheme"),
+             example["sample"].get("provenance", {}).get("repository_sha256"), example["group_id"])
+            for example in manifest["examples"]
+        ]
+        assert all(source == "synthetic-fixture" and scheme == "project-id-sha256-v1"
+                   and repository_hash == group for source, scheme, repository_hash, group in provenance_rows), provenance_rows
         rows = export_nomic_triplets(manifest, synthetic_fixture=True)
         assert len(rows) == len(cases)
         assert {row["split"] for row in rows} == {"train", "validation", "holdout"}

@@ -1,21 +1,16 @@
 """Consent-scoped, unlabeled retrieval observations for the shared teacher queue."""
 from __future__ import annotations
 
-import hashlib
 import re
 from pathlib import Path
 from typing import Any
-
-
-def _digest(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def stage_retrieval_observation(rag: Any, collector: Any, root: str | Path, workspace: str,
                                 query: str, candidates: list[dict], *, index_revision: Any) -> bool:
     """Queue only current, authorized source chunks. Retrieval ranks are not labels."""
     from .laya_training_collector import _canonical_personal_root, _redact_sensitive, _safe_capture_query
-    from .retrieval_candidates import digest
+    from .retrieval_candidates import _retrieval_training_group_identity, digest
 
     if collector is None or not collector.retrieval_capture_enabled:
         return False
@@ -48,12 +43,17 @@ def stage_retrieval_observation(rag: Any, collector: Any, root: str | Path, work
         texts.append(text)
     if len(ids) < 2:
         return False
+    try:
+        group_id, group_id_scheme = _retrieval_training_group_identity(canonical)
+    except (OSError, ValueError):
+        return False
     sample = {
         "task_types": ["embedding"], "role": "embedding_retrieval",
         "contract_version": "nomic-retrieval-observation-v1",
-        "group_id": _digest(canonical),
+        "group_id": group_id,
         "input": {"query": query, "candidate_ids": ids, "candidate_texts": texts},
-        "provenance": {"source": "authorized-local-rag", "repository_sha256": _digest(canonical),
+        "provenance": {"source": "authorized-local-rag", "repository_sha256": group_id,
+                       "group_id_scheme": group_id_scheme,
                        "index_revision_sha256": digest(index_revision) if index_revision is not None else None,
                        "candidate_order": "retrieval_observed_not_judged"},
     }
