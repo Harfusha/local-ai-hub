@@ -1,0 +1,61 @@
+import json
+
+import pytest
+
+from local_ai_hub.model_pipeline import ModelPipelineStore
+from tools.model_training.teacher_backfill import enqueue_teacher_backfill, plan_teacher_backfill
+
+
+def _record(store, index):
+    return store.record({
+        "task_types": ["embedding"], "group_id": f"fixture-group-{index}", "contract_version": "fixture-v1",
+        "input": {"query": f"synthetic query {index}"},
+        "provenance": {"source": "synthetic-fixture"},
+    }, capture_authorized=True)["record_id"]
+
+
+def test_backfill_requires_exact_local_confirmation_and_never_runs_model(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    first, second, existing = [_record(store, i) for i in range(3)]
+    store.enqueue_teacher(existing, "embedding", capture_authorized=True)
+    plan = plan_teacher_backfill(store, task="embedding")
+    assert {row["record_id"] for row in plan["entries"]} == {first, second}
+    assert "synthetic query" not in json.dumps(plan)
+    with pytest.raises(PermissionError):
+        enqueue_teacher_backfill(store, task="embedding", confirm_plan=plan["plan_sha256"])
+    with pytest.raises(ValueError, match="plan changed"):
+        enqueue_teacher_backfill(store, task="embedding", confirm_plan="0" * 64, capture_authorized=True)
+    result = enqueue_teacher_backfill(store, task="embedding", confirm_plan=plan["plan_sha256"],
+                                      capture_authorized=True)
+    assert len(result["queued_ids"]) == 2 and not result["failed_record_ids"]
+    assert result["model_started"] is False
+    with pytest.raises(ValueError, match="plan changed"):
+        enqueue_teacher_backfill(store, task="embedding", confirm_plan=plan["plan_sha256"], capture_authorized=True)
+    assert not plan_teacher_backfill(store, task="embedding")["entries"]
+
+
+def test_backfill_cli_previews_then_confirms_without_starting_teacher(tmp_path, monkeypatch, capsys):
+    from tools.model_training import pipeline_cli
+
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    _record(store, 0)
+    monkeypatch.setattr(pipeline_cli, "_store", lambda _: store)
+    args = ["--state-dir", str(tmp_path), "teacher-backfill", "--task", "embedding"]
+    assert pipeline_cli.main(args) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["model_started"] is False
+    assert pipeline_cli.main([*args, "--confirm-plan", preview["plan_sha256"], "--confirm-local-capture"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert len(result["queued_ids"]) == 1 and result["model_started"] is False
+
+
+def test_backfill_rejects_changed_records_and_invalid_bounds(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    record = _record(store, 0)
+    plan = plan_teacher_backfill(store, task="embedding")
+    store.transition(record, "normalized", {"normalizer": "fixture"})
+    with pytest.raises(ValueError, match="plan changed"):
+        enqueue_teacher_backfill(store, task="embedding", confirm_plan=plan["plan_sha256"], capture_authorized=True)
+    for limit, offset in ((True, 0), (129, 0), (1, -1)):
+        with pytest.raises(ValueError, match="bounds"):
+            plan_teacher_backfill(store, task="embedding", limit=limit, offset=offset)

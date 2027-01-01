@@ -304,6 +304,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     train.add_argument("--job-id", required=True)
     train.add_argument("--seed", type=int, default=17)
     train.add_argument("--split-policy", choices=("hash", "capture_time_v1", "forward_available_v1"), default="forward_available_v1")
+    backfill = sub.add_parser("teacher-backfill")
+    backfill.add_argument("--task", choices=("decision", "embedding", "preprocessing"), required=True)
+    backfill.add_argument("--limit", type=int, default=16)
+    backfill.add_argument("--offset", type=int, default=0)
+    backfill.add_argument("--confirm-plan")
+    backfill.add_argument("--confirm-local-capture", action="store_true")
     enqueue = sub.add_parser("teacher-enqueue")
     enqueue.add_argument("record_id")
     enqueue.add_argument("--task", choices=("decision", "embedding", "preprocessing"), required=True)
@@ -406,6 +412,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = _run_decision_training(store, state_dir, task_type=args.task_type,
                                             job_id=args.job_id, seed=args.seed,
                                             split_policy=args.split_policy)
+        elif args.command == "teacher-backfill":
+            from .teacher_backfill import enqueue_teacher_backfill, plan_teacher_backfill
+
+            if args.confirm_plan is None:
+                result = plan_teacher_backfill(store, task=args.task, limit=args.limit, offset=args.offset)
+            else:
+                result = enqueue_teacher_backfill(store, task=args.task, limit=args.limit, offset=args.offset,
+                    confirm_plan=args.confirm_plan, capture_authorized=args.confirm_local_capture)
         elif args.command == "teacher-enqueue":
             result = store.enqueue_teacher(args.record_id, args.task, capture_authorized=True)
         elif args.command == "teacher-list":
