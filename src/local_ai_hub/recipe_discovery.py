@@ -979,6 +979,17 @@ def build_recipe_discovery_plan(
                      or hardware["capabilities"].get(name) is not False)
             }),
             "available_resources": dict(resources) if isinstance(resources, Mapping) else {},
+            "static_capability_evidence": dict(hardware.get("static_capabilities", {}))
+            if isinstance(hardware.get("static_capabilities"), Mapping) else {},
+            "static_inventory": dict(hardware.get("static_inventory", {}))
+            if isinstance(hardware.get("static_inventory"), Mapping) else {},
+            "sample_provenance": dict(hardware.get("sample_provenance", {}))
+            if isinstance(hardware.get("sample_provenance"), Mapping) else {},
+            "runtime_evidence": {
+                "status": "not_probed",
+                "runtime_fingerprint": None,
+                "qualification_claims_accepted": False,
+            },
             "hardware_identity_used": False,
         },
         "compatible_candidates": [
