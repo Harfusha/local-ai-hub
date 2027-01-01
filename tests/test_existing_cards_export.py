@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -125,3 +126,46 @@ def test_existing_card_export_requires_matching_hash_and_never_synthesizes_missi
         "second stored card secret", "second private source marker",
     ):
         assert rejected_text not in encoded
+
+
+def test_roots_manifest_rejects_junction_before_resolving(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tools.model_training.existing_cards import load_roots
+
+    junction = tmp_path / "junction-root"
+    junction.mkdir()
+    roots_file = tmp_path / "roots.json"
+    roots_file.write_text(json.dumps({"roots": [{"id": "linked", "path": str(junction)}]}), encoding="utf-8")
+    monkeypatch.setattr(Path, "is_junction", lambda candidate: candidate == junction, raising=False)
+
+    with pytest.raises(ValueError, match="non-symlink directory with no junction"):
+        load_roots(roots_file)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reparse-point fallback")
+def test_roots_manifest_rejects_reparse_point_without_path_is_junction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import stat
+    from types import SimpleNamespace
+
+    from tools.model_training.existing_cards import load_roots
+
+    junction = tmp_path / "junction-root"
+    junction.mkdir()
+    roots_file = tmp_path / "roots.json"
+    roots_file.write_text(json.dumps({"roots": [{"id": "linked", "path": str(junction)}]}), encoding="utf-8")
+    monkeypatch.setattr(Path, "is_junction", None, raising=False)
+    original_lstat = Path.lstat
+
+    def lstat_with_reparse_flag(candidate: Path):
+        info = original_lstat(candidate)
+        if candidate == junction:
+            return SimpleNamespace(
+                st_mode=info.st_mode,
+                st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+            )
+        return info
+
+    monkeypatch.setattr(Path, "lstat", lstat_with_reparse_flag)
+    with pytest.raises(ValueError, match="non-symlink directory with no junction"):
+        load_roots(roots_file)

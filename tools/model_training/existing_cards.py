@@ -65,6 +65,26 @@ def _index_connection(database: Path) -> sqlite3.Connection:
     return connection
 
 
+def _is_junction_or_reparse_point(path: Path) -> bool:
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction):
+        try:
+            return bool(is_junction())
+        except OSError:
+            return True
+    if os.name != "nt":
+        return False
+    try:
+        info = path.lstat()
+    except OSError:
+        return True
+    attributes = getattr(info, "st_file_attributes", None)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", None)
+    if not isinstance(attributes, int) or not isinstance(reparse_flag, int):
+        return True
+    return bool(attributes & reparse_flag)
+
+
 def load_roots(path: Path | str) -> list[dict[str, str]]:
     try:
         value = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -82,8 +102,9 @@ def load_roots(path: Path | str) -> list[dict[str, str]]:
         if not isinstance(item.get("path"), str):
             raise ValueError(f"root {index} needs an absolute existing directory")
         candidate = Path(item["path"])
-        if not candidate.is_absolute() or not candidate.is_dir() or candidate.is_symlink():
-            raise ValueError(f"root {index} path must be an absolute existing non-symlink directory")
+        if (not candidate.is_absolute() or not candidate.is_dir() or candidate.is_symlink()
+                or _is_junction_or_reparse_point(candidate)):
+            raise ValueError(f"root {index} path must be an absolute existing non-symlink directory with no junction")
         resolved = candidate.resolve()
         if item["id"] in seen_ids or resolved in seen_paths:
             raise ValueError("root ids and resolved paths must be unique")
