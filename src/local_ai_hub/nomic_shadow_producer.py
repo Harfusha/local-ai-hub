@@ -507,7 +507,6 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
                            "embedding_dimension": 256, "embedding_normalized": True})
             shadow_config.setdefault("rag", {})
             shadow_config["server"]["state_dir"] = str(state_dir)
-            fingerprint = space_id
             device_dir = state_dir / "rag-nomic-shadow" / ("cpu" if device == "cpu" else "cuda0")
             staging_dir = device_dir / ".staging"
             staging_dir.mkdir(parents=True, exist_ok=True)
