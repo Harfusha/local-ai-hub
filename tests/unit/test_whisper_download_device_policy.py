@@ -36,6 +36,32 @@ def test_missing_model_fails_closed_unless_downloads_are_strictly_enabled(tmp_pa
     assert allowed.model_dir == str(tmp_path.resolve())
 
 
+def test_windows_opt_in_downloads_use_canonical_store_and_legacy_cache_remains_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    canonical = tmp_path / "central" / "openai-whisper"
+    legacy = tmp_path / "xdg" / "whisper"
+    monkeypatch.setattr(whisper_policy.sys, "platform", "win32")
+    monkeypatch.setattr(whisper_policy, "_canonical_cache_dir", lambda: canonical)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+
+    missing = whisper_policy.prepare_whisper_model("base", allow_downloads=True)
+    assert missing.ok
+    assert missing.model_dir == str(canonical.resolve())
+    assert not canonical.exists()
+
+    payload = b"legacy verified model"
+    path = _cache_with_model(legacy, payload=payload)
+    with patch.dict(whisper_policy.MODEL_SHA256, {"base": hashlib.sha256(payload).hexdigest()}):
+        cached = whisper_policy.prepare_whisper_model("base")
+    assert cached.ok and cached.cached_model == str(path.resolve())
+
+    path.write_bytes(b"corrupt")
+    replacement = whisper_policy.prepare_whisper_model("base", allow_downloads=True)
+    assert replacement.ok
+    assert replacement.model_dir == str(canonical.resolve())
+
+
 def test_cache_entry_must_match_official_digest_and_cpu_is_explicit(tmp_path: Path) -> None:
     payload = b"verified model bytes"
     path = _cache_with_model(tmp_path, payload=payload)

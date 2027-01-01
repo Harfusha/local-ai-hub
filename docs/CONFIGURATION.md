@@ -215,7 +215,7 @@ limits remain in force.
 
 ## Local transcription
 
-`[transcription].enabled` defaults to `true`, so the local transcription action is available without a quality receipt. It runs only with a verified Whisper checkpoint already present on disk. Missing weights do not trigger downloads: `[transcription].allow_model_downloads` remains `false` unless the operator explicitly opts in. Set `enabled = false` to hide the action and reject transcription requests.
+`[transcription].enabled` defaults to `true`, so the local transcription action is available without a quality receipt. It runs only with a verified Whisper checkpoint already present on disk. Missing weights do not trigger downloads: `[transcription].allow_model_downloads` remains `false` unless the operator explicitly opts in. On Windows, opted-in downloads and SHA-mismatch replacements use `C:/AI/models/openai-whisper` by default; verified existing upstream-cache checkpoints remain reusable. An explicit `cache_dir` overrides that location. Set `enabled = false` to hide the action and reject transcription requests.
 
 ## Agent integration
 

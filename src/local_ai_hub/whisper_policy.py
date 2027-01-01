@@ -54,11 +54,40 @@ class WhisperModelPolicy:
     verification_deferred: bool = False
 
 
-def default_cache_dir() -> Path:
-    """Return the canonical upstream OpenAI Whisper cache location."""
+def _canonical_cache_dir() -> Path:
+    """Return Windows model-family storage root for new Whisper weights."""
+    return Path("C:/AI/models/openai-whisper")
+
+
+def _upstream_cache_dir() -> Path:
     cache_root = os.environ.get("XDG_CACHE_HOME")
     base = Path(cache_root).expanduser() if cache_root else Path.home() / ".cache"
     return base / "whisper"
+
+
+def default_cache_dir() -> Path:
+    """Return upstream-compatible cache root for callers without model context."""
+    return _upstream_cache_dir()
+
+
+def _model_cache_dir(model: str) -> Path:
+    """Prefer canonical Windows storage, while reusing an existing model cache."""
+    if sys.platform != "win32":
+        return default_cache_dir()
+    canonical = _canonical_cache_dir()
+    filename = MODEL_FILENAMES[model]
+    if (canonical / filename).is_file():
+        return canonical
+    upstream = default_cache_dir()
+    if (upstream / filename).is_file():
+        return upstream
+    return canonical
+
+
+def _download_cache_dir(root: Path, *, explicit: bool) -> Path:
+    if explicit or sys.platform != "win32":
+        return root
+    return _canonical_cache_dir()
 
 
 def _file_signature(info: os.stat_result) -> tuple[int, ...]:
@@ -164,7 +193,7 @@ def prepare_whisper_model(
             error="Only the explicitly configured CPU device is admitted.",
         )
     if cache_dir is None:
-        root = default_cache_dir()
+        root = _model_cache_dir(model)
     elif isinstance(cache_dir, (str, os.PathLike)):
         if not str(cache_dir).strip():
             return WhisperModelPolicy(
@@ -194,7 +223,8 @@ def prepare_whisper_model(
             raise OSError("symbolic links are not accepted as model cache entries")
     except FileNotFoundError:
         if type(allow_downloads) is bool and allow_downloads:
-            return WhisperModelPolicy(True, model, str(root))
+            download_root = _download_cache_dir(root, explicit=cache_dir is not None)
+            return WhisperModelPolicy(True, model, str(download_root))
         return WhisperModelPolicy(
             False,
             model,
@@ -275,9 +305,9 @@ def prepare_whisper_model(
         )
     if actual != MODEL_SHA256[model]:
         if type(allow_downloads) is bool and allow_downloads:
-            # Upstream Whisper replaces an invalid entry; this is permitted only
-            # by the explicit boolean opt-in above.
-            return WhisperModelPolicy(True, model, str(root))
+            # Replacements remain opt-in and use canonical Windows storage.
+            download_root = _download_cache_dir(root, explicit=cache_dir is not None)
+            return WhisperModelPolicy(True, model, str(download_root))
         return WhisperModelPolicy(
             False,
             model,
