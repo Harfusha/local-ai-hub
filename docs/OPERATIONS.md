@@ -14,6 +14,23 @@ Before writing lexical search results, the Hub checks the source again, includin
 
 While background work is suspended, a late watcher event confined to ignored directories such as `.serena` and `.local-ai-hub` does not request another scan. Moves into tracked paths and lost notifications still require reconciliation. Reattaching a watcher after an unobserved interval also triggers a check.
 
+## Compare project registrations with retained RAG data
+
+Run `python -m tools.audit_preprocess_inventory --reconcile-pages` with one UTF-8
+JSON object on standard input (up to 8 MiB). Put all authorized
+`preprocess_status` responses for `mode="all_projects"` in `project_pages` and
+all `local_ai_rag` list responses in `rag_pages`. Start each array at offset
+zero and follow `next_offset` through the final null. Pass the first project
+page's `inventory_revision` as `expected_revision` on subsequent requests.
+Summary pages can truncate project details while retaining every registration.
+
+The command reads neither databases nor project files. It reports workspace IDs
+and retained counts for missing or uninspectable roots, metadata-only aliases
+and unregistered RAG workspaces. It rejects incomplete pages and conflicting
+registrations. The revision covers registrations only. Live status and RAG
+counts can change between pages. Use this comparison for triage only. It
+cannot verify source coverage, authorize cleanup or activate a new index.
+
 ## Oversized files during preprocessing
 
 If an oversized file prevents a safe inventory update, the Hub keeps the previous file references and reports `inventory_incomplete:oversized_file`. The project waits for a change or an explicit scan. At startup, the Hub schedules one check for changes made while it was offline. That check is immediate with filesystem watching disabled. Otherwise a new watcher attachment can resume work before the five-minute fallback. Reduce the file size or adjust the project limits, then refresh the project. A filesystem notification can also trigger a new scan. When a partial scan is safe, eligible files can still be indexed. During this work, `inventory_size_gap=true` marks the partial project. The `files` count describes retained references. The coverage summary reports `inventory_state=unknown` and excludes that count from `observed_inventory_files`. Project synthesis waits for a complete inventory. After the eligible files are processed, the Hub schedules a new scan in five minutes. A relevant watcher event or a newer inventory request can start that scan sooner. If the watcher is unavailable, refresh the project after correcting the file size and check that the size gap clears.

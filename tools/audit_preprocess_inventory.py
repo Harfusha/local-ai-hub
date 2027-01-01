@@ -4,11 +4,135 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+import sys
 import time
 from contextlib import closing
 from pathlib import Path
 
 from local_ai_hub.preprocess_status import _metadata_only_worktree_alias, project_directory_available
+
+
+def reconcile_pages(project_pages: list[dict], rag_pages: list[dict]) -> dict:
+    """Compare authorized registry pages with RAG metadata, without opening any listed root."""
+    from local_ai_hub.preprocess_project_page import validate_preprocess_projects_page
+
+    def valid_id(value):
+        return type(value) is str and bool(value.strip()) and "\x00" not in value
+
+    def check_page(page):
+        if (type(page) is not dict or page.get("success") is not True
+                or any(page.get(key, False) is not False for key in
+                       ("partial", "outcome_unknown", "in_progress", "cancelled", "timed_out"))):
+            raise ValueError("Unconfirmed inventory response")
+
+    if type(project_pages) is not list or not project_pages or type(rag_pages) is not list or not rag_pages:
+        raise ValueError("Both inventory page sets are required")
+    registered = {}
+    roots = set()
+    revision = total = None
+    for page in project_pages:
+        check_page(page)
+        if (total is not None and len(registered) == total
+                or validate_preprocess_projects_page(page, len(registered), 100, revision).get("success") is not True
+                or page.get("revision_scope") != "authorized_registered_roots"
+                or (page.get("truncated", False) is not False and not (
+                    page["truncated"] is True and page.get("project_detail_level") == "summary"))
+                or page.get("summary_scope") != "page" or page.get("invalid_count") != 0
+                or page.get("registered_count") != page["total_projects"]
+                or page.get("scope_complete", True) is not True
+                or page.get("status_read_complete", True) is not True
+                or total is not None and total != page["total_projects"]):
+            raise ValueError("Incomplete or inconsistent project pages")
+        revision, total = page["inventory_revision"], page["total_projects"]
+        for row in page["projects"]:
+            ws = row.get("workspace")
+            if (not valid_id(ws) or ws in registered or row["root"] in roots
+                    or row.get("status_read_complete", True) is not True
+                    or not valid_id(row.get("status")) or not valid_id(row.get("content_state"))
+                    or "root_available" not in row
+                    or row["root_available"] is not None and type(row["root_available"]) is not bool):
+                raise ValueError("Duplicate or incomplete project registration")
+            roots.add(row["root"])
+            registered[ws] = row
+    if len(registered) != total:
+        raise ValueError("Incomplete project inventory")
+
+    indexed = {}
+    rag_total = None
+    for page in rag_pages:
+        check_page(page)
+        rows = page.get("workspaces")
+        if (type(rows) is not list or len(rows) > 100 or page.get("truncated", False) is not False
+                or any(type(page.get(key)) is not int for key in ("total", "offset", "count"))
+                or page["offset"] != len(indexed) or page["count"] != len(rows)
+                or rag_total is not None and (len(indexed) == rag_total or page["total"] != rag_total)):
+            raise ValueError("Incomplete or inconsistent RAG pages")
+        rag_total = page["total"]
+        end = len(indexed) + len(rows)
+        if (end > rag_total or page.get("has_more") is not (end < rag_total)
+                or "next_offset" not in page
+                or (end < rag_total and (not rows or type(page["next_offset"]) is not int
+                                         or page["next_offset"] != end))
+                or (end == rag_total and page["next_offset"] is not None)):
+            raise ValueError("Invalid RAG page boundary")
+        for row in rows:
+            if type(row) is not dict:
+                raise ValueError("Malformed RAG workspace")
+            ws = row.get("workspace_id")
+            if (not valid_id(ws) or ws in indexed
+                    or any(type(row.get(key)) is not int or row[key] < 0 for key in ("files", "chunks"))):
+                raise ValueError("Duplicate or incomplete RAG workspace")
+            if ws in registered:
+                if (row.get("registration_status") != "registered" or row.get("root") != registered[ws]["root"]
+                        or "root_available" in row and row["root_available"] is not registered[ws]["root_available"]):
+                    raise ValueError("RAG registration or root differs")
+            elif row.get("registration_status") != "unregistered":
+                raise ValueError("RAG workspace absent from registration inventory")
+            indexed[ws] = row
+    if len(indexed) != rag_total:
+        raise ValueError("Incomplete RAG inventory")
+
+    aliases = {ws for ws, row in registered.items() if row["content_state"] == "metadata_only_alias"}
+    missing = {ws for ws, row in registered.items() if row["root_available"] is False}
+    unknown = {ws for ws, row in registered.items() if row["root_available"] is None}
+    unavailable = (missing | unknown) & indexed.keys()
+    unregistered = indexed.keys() - registered.keys()
+    return {
+        "inventory_revision": revision, "registered_count": total, "rag_workspace_count": rag_total,
+        "registered_with_rag_count": len(registered.keys() & indexed.keys()),
+        "metadata_only": sorted(aliases), "metadata_only_with_rag": sorted(aliases & indexed.keys()),
+         "missing_roots": sorted(missing),
+        "uninspectable_roots": sorted(unknown), "unavailable_with_rag": sorted(unavailable),
+        "registered_without_rag": sorted(registered.keys() - indexed.keys()),
+        "unregistered_rag": sorted(unregistered),
+        "retained_counts": {ws: {key: indexed[ws][key] for key in ("files", "chunks")}
+                            for ws in sorted(unavailable | unregistered | (aliases & indexed.keys()))},
+        "atomic_snapshot": False, "coverage_verified": False, "activation_allowed": False,
+    }
+
+
+def _unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate field")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(_):
+    raise ValueError("Invalid JSON number")
+
+
+def _page_report(stream):
+    limit = 8 * 1024 * 1024
+    raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Input too large")
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields, parse_constant=_invalid_constant)
+    if type(data) is not dict or set(data) != {"project_pages", "rag_pages"}:
+        raise ValueError("Expected project_pages and rag_pages")
+    return reconcile_pages(data["project_pages"], data["rag_pages"])
 
 
 def inventory(database: Path) -> list[dict]:
@@ -188,7 +312,9 @@ def stored_vector_witness(database: Path, rag_database: Path, root: str, *, seco
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("database", type=Path)
+    parser.add_argument("database", type=Path, nargs="?")
+    parser.add_argument("--reconcile-pages", action="store_true",
+                        help="Compare project_pages and rag_pages from a single JSON object on stdin")
     parser.add_argument("--rag-database", type=Path, help="Check persisted RAG chunk presence for registered workspaces")
     parser.add_argument("--classify-declarative", action="store_true",
                         help="Classify missing chunks assuming deterministic declarative skipping is enabled")
@@ -198,6 +324,18 @@ def main() -> None:
     parser.add_argument("--stored-vector-witness", action="store_true",
                         help="Score a bounded stored-vector sample; requires --rag-database and --root")
     args = parser.parse_args()
+    if args.reconcile_pages:
+        if (args.database or args.rag_database or args.root is not None or args.stored_vector_witness
+                or args.classify_declarative or args.vector_metadata):
+            parser.error("--reconcile-pages cannot be combined with database options")
+        try:
+            report = _page_report(sys.stdin.buffer)
+        except (ValueError, RecursionError, OSError):
+            parser.error("Invalid or incomplete inventory pages")
+        print(json.dumps(report, indent=2))
+        return
+    if not args.database:
+        parser.error("database is required unless using --reconcile-pages")
     if args.stored_vector_witness:
         if not args.rag_database or not args.root:
             parser.error("--stored-vector-witness requires --rag-database and --root")
