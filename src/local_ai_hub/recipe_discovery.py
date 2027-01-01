@@ -781,7 +781,7 @@ def build_recipe_discovery_plan(
     if not isinstance(workload_suite.get("methodology"), Mapping):
         workload_identity_fields_missing.append("methodology")
 
-    return {
+    result = {
         "schema": "hub-recipe-discovery-plan/1",
         "role": role,
         "hardware": {
@@ -887,4 +887,65 @@ def build_recipe_discovery_plan(
             "activation_performed": False,
             "reason": "Discovery planning is advisory; runtime, download, and activation require separate authorization.",
         },
+    }
+    result["fallback_guidance"] = (
+        _unmatched_guidance(hardware, candidates, rejected, result["benchmark"]) if chosen is None else None
+    )
+    return result
+
+
+def _unmatched_guidance(hardware, candidates, rejected, benchmark):
+    """Explain unqualified candidates without turning declarations into runtime proof."""
+    raw = hardware.get("capabilities")
+    statuses = {
+        name: "supported" if value is True else "unsupported" if value is False else "unknown"
+        for name, value in raw.items() if _text(name)
+    } if isinstance(raw, Mapping) else {name: "supported" for name in _features(raw)}
+    resources = hardware.get("available_resources")
+    resources = dict(resources) if isinstance(resources, Mapping) else {}
+    reasons = {row["candidate_id"]: row["reasons"] for row in rejected if row["candidate_id"] is not None}
+    rows = []
+    for candidate in candidates:
+        cid = candidate.get("id")
+        if not _text(cid):
+            continue
+        required = _requirements(candidate.get("requires"))
+        forbidden = _requirements(candidate.get("forbids"))
+        minimum = candidate.get("min_resources")
+        resource_gaps = _resource_failures(minimum, resources) if _valid_resources(minimum) else []
+        rows.append({
+            "candidate_id": cid, "model_id": candidate.get("model_id"),
+            "backend_id": candidate.get("backend_id"), "rejection_reasons": reasons.get(cid, []),
+            "recipe": dict(candidate["recipe"]) if isinstance(candidate.get("recipe"), Mapping) else {},
+            "required_capabilities": {name: statuses.get(name, "unknown") for name in required},
+            "forbidden_capabilities": {name: statuses.get(name, "unknown") for name in forbidden},
+            "resource_gaps": resource_gaps,
+            "runtime_fingerprint": {"status": "not_observed", "sha256": None,
+                                    "declared_identity": candidate.get("runtime_identity")},
+            "confidence": "unknown", "runnable": False,
+            "scheduled_experiments": [
+                {"experiment_id": item.get("experiment_id"), "parameters": item.get("parameters"),
+                 "execution_authorized": False}
+                for group in benchmark.get("candidate_schedules", []) if isinstance(group, Mapping)
+                for item in group.get("schedule", [])
+                if isinstance(item, Mapping) and item.get("candidate_id") == cid
+            ],
+        })
+    rows.sort(key=lambda row: (len(row["rejection_reasons"]), len(row["resource_gaps"]), row["candidate_id"]))
+    return {
+        "status": "no_qualified_match", "hardware_snapshot": dict(hardware),
+        "capability_status": statuses, "available_resources": resources, "candidates": rows,
+        "next_steps": [
+            {"action": "verify_capability_and_runtime_evidence",
+             "instruction": "Confirm ISA, device support and runtime fingerprint for the candidate."},
+            {"action": "measure_available_resources",
+             "instruction": "Measure available RAM and VRAM and verify GPU, iGPU or NPU placement as applicable."},
+            {"action": "rebuild_recipe_discovery_plan"},
+            {"action": "measure_repeated_baseline", "suite": benchmark.get("suite"),
+             "metrics": benchmark.get("required_metrics", []), "requires_approval": True},
+            {"action": "benchmark_supported_optimization_options",
+             "instruction": "Use only runtime-verified parameters after baseline; compare equal workloads and quality floors.",
+             "requires_approval": True},
+        ],
+        "native_qualification_proven": False, "execution_authorized": False,
     }

@@ -3,6 +3,60 @@ import pytest
 from local_ai_hub.recipe_discovery_alternatives import plan_discovery_alternatives
 from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
 
+def test_unmatched_custom_catalog_guidance_reaches_cli_and_api(tmp_path):
+    import json
+    from tools.recipe_discovery import _read_input
+    from local_ai_hub.http_routes_post import build_recipe_discovery_response
+
+    payload = {
+        "role": "fast_code",
+        "hardware": {
+            "capabilities": {"avx2": False, "npu": None, "igpu": True},
+            "available_resources": {"ram_gib": 4, "vram_gib": None},
+            "static_capabilities": {"cpu_isa_flags": ["avx"], "architecture": "amd64"},
+        },
+        "candidates": [{
+            "id": "test-cpu", "model_id": "test-model", "backend_id": "llama_cpp:cpu",
+            "qualification_status": "candidate", "roles": ["fast_code"],
+            "requires": ["avx2", "npu"], "forbids": ["igpu"],
+            "min_resources": {"ram_gib": 8, "vram_gib": 2},
+            "recipe": {"context_tokens": 4096}, "runtime_identity": {"revision": "test"},
+        }],
+    }
+    source = tmp_path / "request.json"
+    source.write_text(json.dumps(payload), encoding="utf-8")
+    cli = _read_input(str(source))["fallback_guidance"]
+    api = build_recipe_discovery_response(payload, config={})["fallback_guidance"]
+    assert cli == api
+    assert cli["hardware_snapshot"]["static_capabilities"]["cpu_isa_flags"] == ["avx"]
+    assert cli["capability_status"] == {"avx2": "unsupported", "npu": "unknown", "igpu": "supported"}
+    row = cli["candidates"][0]
+    assert row["required_capabilities"] == {"avx2": "unsupported", "npu": "unknown"}
+    assert row["forbidden_capabilities"] == {"igpu": "supported"}
+    assert set(row["resource_gaps"]) == {"resource_below_minimum:ram_gib", "resource_unreported:vram_gib"}
+    assert row["recipe"] == {"context_tokens": 4096}
+    assert row["runtime_fingerprint"]["status"] == "not_observed"
+    assert row["runnable"] is False and cli["native_qualification_proven"] is False
+    assert cli["execution_authorized"] is False
+    assert [step["action"] for step in cli["next_steps"]][-2:] == [
+        "measure_repeated_baseline", "benchmark_supported_optimization_options",
+    ]
+
+
+def test_unmatched_guidance_handles_malformed_candidates_without_inventing_evidence():
+    from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+
+    plan = build_recipe_discovery_plan(
+        hardware={"capabilities": {"avx2": 1}},
+        candidates=[{"id": "bad", "min_resources": {"ram": "unknown"}, "requires": ["avx2"]}, {}],
+        role="fast_code",
+    )
+    row = plan["fallback_guidance"]["candidates"][0]
+    assert row["required_capabilities"]["avx2"] == "unknown"
+    assert "malformed_min_resources" in row["rejection_reasons"]
+    assert row["runnable"] is False
+
+
 
 def test_qualified_path_does_not_propose_new_installation():
     result = plan_discovery_alternatives({"baseline": {"candidate_id": "known"}}, [])
