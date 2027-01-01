@@ -8,6 +8,7 @@ import sqlite3
 from typing import Any, Callable
 
 from .cache import stable_hash
+from .nomic_contract import is_nomic_v2_moe_model
 from .rag_chunking import _fragment_hash, _serialize_embedding
 from .rag_constants import _INDEX_EMBED_BATCH_SIZE
 from .sqlite_support import write_transaction
@@ -37,16 +38,19 @@ def _pending_target(store: Any, workspace: str) -> str | None:
 
 
 def _stale_document_rows(
-    con: sqlite3.Connection, workspace: str, language: str, target: str, limit: int,
+    con: sqlite3.Connection, workspace: str, target: str, limit: int,
 ) -> list[tuple[Any, ...]]:
-    return con.execute(
+    rows = con.execute(
         f"""SELECT d.path,d.language,d.route_id,d.content_hash,
                    f.route_id,f.content_hash,f.source_hash,f.language,f.chunk_count,
                    c.chunk_no,c.content_hash,c.text,c.embedding,c.embedding_space
             FROM rag_documents d
             JOIN files f ON f.workspace=d.workspace AND f.path=d.path
             JOIN chunks c ON c.workspace=d.workspace AND c.path=d.path
-            WHERE d.workspace=? AND d.path LIKE 'doc:%' AND d.language=?
+            WHERE d.workspace=? AND d.path LIKE 'doc:%'
+              AND d.language IS NOT NULL AND trim(d.language)<>''
+              AND NOT EXISTS (SELECT 1 FROM project_file_owners p
+                              WHERE p.workspace=d.workspace AND p.path=d.path)
               AND d.route_id IS NOT NULL AND trim(d.route_id)<>''
               AND d.content_hash IS NOT NULL AND trim(d.content_hash)<>''
               AND f.language IS d.language AND f.route_id IS d.route_id
@@ -54,9 +58,26 @@ def _stale_document_rows(
               AND c.text IS NOT NULL AND length(c.text)>0
               AND {_EMPTY_VECTOR_SQL}
               AND COALESCE(c.embedding_space,'')<>?
-            ORDER BY d.path,c.chunk_no LIMIT ?""",
-        (workspace, language, target, limit),
+            ORDER BY d.language,d.path,c.chunk_no LIMIT ?""",
+        (workspace, target, limit),
     ).fetchall()
+    return [row for row in rows if row[1] == rows[0][1]]
+
+
+def _complete_standalone(
+    con: sqlite3.Connection, workspace: str, path: str, expected: int,
+) -> bool:
+    # The primary key guarantees distinct ordinals. Check siblings outside this
+    # batch as well, or a gap/empty vector can look like a completed migration.
+    row = con.execute(
+        f"""SELECT count(*),min(chunk_no),max(chunk_no),
+                   count(CASE WHEN typeof(chunk_no)='integer' AND length(text)>0
+                              AND {_EMPTY_VECTOR_SQL} THEN 1 END)
+            FROM chunks WHERE workspace=? AND path=?
+              AND NOT EXISTS (SELECT 1 FROM project_file_owners WHERE workspace=? AND path=?)""",
+        (workspace, path, workspace, path),
+    ).fetchone()
+    return type(expected) is int and expected > 0 and tuple(row) == (expected, 0, expected - 1, expected)
 
 
 def migrate_document_batch(
@@ -73,35 +94,23 @@ def migrate_document_batch(
     """
     if not isinstance(workspace, str) or not workspace.strip() or _yield_requested(should_yield):
         return False
+    # Nomic needs the original submission and its own tokenizer/namespace.
+    # Persisted legacy fragments cannot establish that source identity.
+    if store._nomic_index_selected():
+        return False
     target = _pending_target(store, workspace)
     if target is None:
         return False
 
     with closing(store._connect()) as con:
-        language_row = con.execute(
-            f"""SELECT d.language FROM rag_documents d
-                JOIN files f ON f.workspace=d.workspace AND f.path=d.path
-                JOIN chunks c ON c.workspace=d.workspace AND c.path=d.path
-                WHERE d.workspace=? AND d.path LIKE 'doc:%'
-                  AND d.language IS NOT NULL AND trim(d.language)<>''
-                  AND d.route_id IS NOT NULL AND trim(d.route_id)<>''
-                  AND d.content_hash IS NOT NULL AND trim(d.content_hash)<>''
-                  AND f.language IS d.language AND f.route_id IS d.route_id
-                  AND f.source_hash IS d.content_hash
-                  AND c.text IS NOT NULL AND length(c.text)>0
-                  AND {_EMPTY_VECTOR_SQL}
-                  AND COALESCE(c.embedding_space,'')<>?
-                ORDER BY d.language,d.path,c.chunk_no LIMIT 1""",
-            (workspace, target),
-        ).fetchone()
-        if language_row is None:
+        rows = _stale_document_rows(con, workspace, target, max(1, int(_INDEX_EMBED_BATCH_SIZE)))
+        if not rows:
             return False
-        language = str(language_row[0])
-        rows = _stale_document_rows(
-            con, workspace, language, target, max(1, int(_INDEX_EMBED_BATCH_SIZE)),
-        )
-    if not rows:
-        return False
+        documents = {str(row[0]): row[:9] for row in rows}
+        if not all(_complete_standalone(con, workspace, path, snapshot[8])
+                   for path, snapshot in documents.items()):
+            return False
+    language = str(rows[0][1])
     for row in rows:
         if (
             _fragment_hash(str(row[11])) != row[10]
@@ -110,17 +119,10 @@ def migrate_document_batch(
             })
         ):
             return False
-    with closing(store._connect()) as con:
-        for path, snapshot in {str(row[0]): row[:9] for row in rows}.items():
-            chunk_count = con.execute(
-                "SELECT count(*) FROM chunks WHERE workspace=? AND path=?",
-                (workspace, path),
-            ).fetchone()
-            if chunk_count is None or int(chunk_count[0]) != snapshot[8]:
-                return False
 
     resolved_language, route = store._embedding_document_route(language)
-    if resolved_language != language or not isinstance(route, dict):
+    if (resolved_language != language or not isinstance(route, dict)
+            or route.get("candidate_only") is True or is_nomic_v2_moe_model(route.get("model"))):
         return False
     route_id = store._document_route_id(route)
     if not isinstance(route_id, str) or not route_id:
@@ -148,15 +150,23 @@ def migrate_document_batch(
     vectors = result.get("embeddings")
     if not isinstance(vectors, (list, tuple)) or len(vectors) != len(rows):
         return False
+    dimension = result.get("embedding_dimension")
+    configured = store.config.get("models", {}).get("embedding_dimension")
+    if (type(dimension) is not int or dimension <= 0
+            or (configured is not None and (type(configured) is not int or dimension != configured))
+            or any(not isinstance(vector, (list, tuple)) or len(vector) != dimension for vector in vectors)):
+        return False
     serialized = [_serialize_embedding(vector) for vector in vectors]
     if any(value is None for value in serialized) or _yield_requested(should_yield):
         return False
 
-    documents: dict[str, tuple[Any, ...]] = {}
-    for row in rows:
-        documents.setdefault(str(row[0]), row[:9])
-
     with store._get_workspace_lock(workspace), closing(store._connect()) as con:
+        if store._nomic_index_selected() or _yield_requested(should_yield):
+            return False
+        current_language, current_route = store._embedding_document_route(language)
+        if (current_language != language or store._document_route_id(current_route) != route_id
+                or not store._embedding_route_matches(current_route, result)):
+            return False
         with write_transaction(
             con, max_duration_seconds=5.0,
             rollback_label="RAG document embedding migration",
@@ -166,6 +176,8 @@ def migrate_document_batch(
 
             # Check every captured source row before the first update.
             for path, snapshot in documents.items():
+                if not _complete_standalone(con, workspace, path, snapshot[8]):
+                    return False
                 current_document = con.execute(
                     "SELECT language,route_id,content_hash FROM rag_documents WHERE workspace=? AND path=?",
                     (workspace, path),
