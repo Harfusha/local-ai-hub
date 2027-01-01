@@ -77,3 +77,20 @@ def test_backfill_rejects_revision_changed_during_enqueue(tmp_path, monkeypatch)
     assert result["failed_record_ids"] == [record]
     assert result["queued_ids"] == []
     assert len(plan_teacher_backfill(store, task="embedding")["entries"]) == 1
+
+
+@pytest.mark.parametrize(("task", "bad", "good"), [
+    ("embedding", {"input": {}}, {"input": {"query": "fixture"}}),
+    ("preprocessing", {"input": {}}, {"input": {"source": "fixture"}}),
+    ("decision", {"input": {}, "role": "fixture"}, {"input": {}, "role": "fixture", "allowed_options": []}),
+])
+def test_backfill_skips_records_ineligible_for_teacher(tmp_path, task, bad, good):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    base = {"task_types": [task], "contract_version": "fixture-v1", "provenance": {"source": "synthetic"}}
+    store.record({**base, **bad, "group_id": "bad"}, capture_authorized=True)
+    record = store.record({**base, **good, "group_id": "good"}, capture_authorized=True)["record_id"]
+    plan = plan_teacher_backfill(store, task=task, limit=1)
+    assert [row["record_id"] for row in plan["entries"]] == [record]
+    result = enqueue_teacher_backfill(store, task=task, limit=1, confirm_plan=plan["plan_sha256"],
+                                      capture_authorized=True)
+    assert len(result["queued_ids"]) == 1 and not result["failed_record_ids"]

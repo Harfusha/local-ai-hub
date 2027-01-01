@@ -19,11 +19,17 @@ def plan_teacher_backfill(store, *, task: str, limit: int = 16, offset: int = 0)
         WHERE e.stage IN ('raw', 'normalized')
           AND (EXISTS (SELECT 1 FROM json_each(e.task_types) WHERE value = ?)
                OR (? = 'decision' AND json_extract(e.sample_json, '$.role') IN ({placeholders})))
+          AND CASE ?
+                WHEN 'decision' THEN json_type(e.sample_json, '$.role') = 'text'
+                                     AND json_type(e.sample_json, '$.allowed_options') = 'array'
+                WHEN 'embedding' THEN json_type(e.sample_json, '$.input.query') = 'text'
+                WHEN 'preprocessing' THEN json_type(e.sample_json, '$.input.source') = 'text'
+              END
           AND NOT EXISTS (SELECT 1 FROM teacher_queue q WHERE q.record_id = e.record_id AND q.task = ?)
         ORDER BY e.created_at, e.record_id LIMIT ? OFFSET ?
     """
     with store._connect() as db:
-        rows = db.execute(query, (task, task, *categories, task, limit, offset)).fetchall()
+        rows = db.execute(query, (task, task, *categories, task, task, limit, offset)).fetchall()
     entries = [dict(row) for row in rows]
     plan = {"task": task, "limit": limit, "offset": offset, "entries": entries}
     # Bind confirmation to this store as well as the exact selected revisions.
