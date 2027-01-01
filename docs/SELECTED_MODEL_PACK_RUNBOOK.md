@@ -244,11 +244,18 @@ admission. `selected_pack_installer.py` has a separate local portable staging
 primitive, but it does not fetch files, register a Hub route, or activate a
 model. Every member must already exist and match its digest.
 
-### Existing release APIs do not install these packs
+### CAS staging does not install selected stock packs
+
+The model-management POST API now accepts `stage_model_release_bundle`; the
+`recipe_discovery` CLI also exposes `--stage-model-release-bundle` with explicit
+`--authorize-staging`. Both accept an exact local manifest and member paths,
+require them beneath `C:/AI/models`, and import verified bytes into the shared
+CAS. They do not download, qualify, register, load, or activate a model. Their
+receipt keeps `qualification_verified=false` and `activation_allowed=false`.
 
 - [`select_bundle_members`](../src/local_ai_hub/model_release_bundle.py#L227)
   selects already-declared members for a matching host fingerprint; it does
-  not stage them.
+  not stage or install them.
 - [`inspect_role_assets`](../src/local_ai_hub/model_release_role_assets.py#L174)
   verifies paths supplied by the caller, explicitly never copies, and returns
   a candidate whose `execution_ready` and `promotion_allowed` are false. Its
@@ -269,13 +276,14 @@ model. Every member must already exist and match its digest.
   load, or activate them. Its result hard-codes both readiness and promotion
   to false.
 
-There is still no Hub staging/install endpoint or existing-owner adapter for
-the three selected profiles. The portable primitive can stage only after an
-authorized caller supplies explicit existing artifact paths. A Hub adapter
-must use the existing owner and lease, preserve rollback, verify runtime
-identity, and keep stage receipts separate from activation. Do not add a
-second model manager. Current Nomic local metadata lacks publisher/conversion
-provenance, and Qwen's draft has no source revision in the local pack; neither
+An existing-owner install adapter for the three selected profiles is still
+missing. The portable primitive can stage only after an authorized caller
+supplies explicit existing artifact paths. The adapter must use the existing
+owner and lease, preserve rollback, verify runtime identity, and keep stage
+receipts separate from activation. Do not add a second model manager.
+
+Current Nomic local metadata lacks publisher/conversion provenance, and Qwen's
+draft has no source revision in the local pack; neither
 is approved for public release until provenance is resolved.
 
 This local manifest cannot be reused as a portable capability manifest:
