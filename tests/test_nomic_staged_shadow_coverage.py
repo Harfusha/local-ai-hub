@@ -117,6 +117,10 @@ class _CandidateSQLiteFixture:
 
 @pytest.fixture
 def staged(tmp_path):
+    return _build_stage(tmp_path)
+
+
+def _build_stage(tmp_path, *, inverted_order=False):
     state = tmp_path / "state"
     config = {"server": {"state_dir": str(state)}, "models": {}, "rag": {}}
     store = FixtureStore(config, FixtureEmbeddings())
@@ -130,6 +134,19 @@ def staged(tmp_path):
         result = store.ingest_document(root=str(root), workspace=workspace,
                                        title="notes", content="Original body " + workspace, metadata={})
         assert result["success"], result
+        if inverted_order:
+            from local_ai_hub.rag_workspaces import _original_document_source_id
+
+            # Choose a pair ordered by path but reversed by source ID even
+            # when the temporary workspace root differs across runs.
+            root_sha = result["source_receipt"]["root_path_sha256"]
+            names = [f"record-{i:02}" for i in range(32)]
+            ids = [_original_document_source_id(root_sha, workspace, "doc:" + name) for name in names]
+            index = next(i for i in range(len(ids) - 1) if ids[i] > ids[i + 1])
+            for title in names[index:index + 2]:
+                added = store.ingest_document(root=str(root), workspace=workspace, title=title,
+                                              content="Original body " + workspace, metadata={})
+                assert added["success"], added
         inventory = store.list_original_document_source_receipts(workspace, standalone_only=True)
         assert inventory["status"] == "verified", inventory
         entries.append({"workspace": workspace, "root": str(root), "source_store": store,
@@ -144,6 +161,15 @@ def staged(tmp_path):
         store_factory=lambda config, **kwargs: _CandidateSQLiteFixture(config, source=store))
     assert result["success"], result
     return config, result, roots, sources
+
+
+def test_staged_multiple_receipts_in_path_order_verify_against_source_identity(tmp_path):
+    config, result, roots, sources = _build_stage(tmp_path, inverted_order=True)
+    report = verify_staged_nomic_shadow_coverage(config, staged_result=result,
+                                                 workspace_roots=roots, source_snapshot=sources)
+    assert report["coverage_verified"] is True
+    assert report["standalone_candidate_coverage"]["candidate_count"] == 6
+    assert report["activation_allowed"] is False
 
 
 def test_staged_multiworkspace_verifies_without_writing(staged):

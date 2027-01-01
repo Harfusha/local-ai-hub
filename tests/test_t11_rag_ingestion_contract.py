@@ -1386,6 +1386,17 @@ def test_document_ingest_rejects_content_over_configured_file_limit(tmp_path):
     assert count == 0
 
 
+def test_document_title_with_nul_is_rejected_before_selecting_embedding_route(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    root = tmp_path / "source-root"
+    root.mkdir()
+    monkeypatch.setattr(store, "_embedding_document_route", lambda *_: pytest.fail("unexpected route"))
+    result = store.ingest_document(root=str(root), workspace="specs", content="body", title="bad\0name")
+    assert result["success"] is False
+    assert result["error_code"] == "invalid_document_title"
+    assert "source_receipt" not in result
+
+
 def test_document_ingest_receipt_binds_exact_original_and_remove_cleans_source(tmp_path):
     store = _store(tmp_path)
     root = tmp_path / "source-root"
@@ -1399,6 +1410,7 @@ def test_document_ingest_receipt_binds_exact_original_and_remove_cleans_source(t
     assert result["success"] is True
     receipt = result["source_receipt"]
     assert receipt["schema"] == "hub-rag-original-document-source/1"
+    assert receipt["path"] == "doc:source receipt"
     assert receipt["generation"] == 1
     assert re.fullmatch(r"[a-f0-9]{64}", receipt["root_path_sha256"])
     assert receipt["raw_content_sha256"] == hashlib.sha256(original.encode("utf-8")).hexdigest()
@@ -1558,6 +1570,54 @@ def test_document_source_receipt_rolls_back_when_chunk_insert_fails(tmp_path, mo
             "SELECT 1 FROM chunks WHERE workspace=? AND path=?",
             ("atomic-source", "doc:atomic"),
         ).fetchone() is None
+
+
+def test_document_source_receipt_fts_failure_rolls_back_first_publication(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    root = tmp_path / "source-root"
+    root.mkdir()
+
+    class _Services:
+        def embed(self, texts, **_kwargs):
+            return {
+                "success": True,
+                "embedding_space_id": "atomic-source-fts-test-space",
+                "embeddings": [[1.0, 0.0] for _ in texts],
+            }
+
+    _install_test_embedding_route(store, _Services())
+    workspace = "atomic-source-fts"
+    path = "doc:fts atomic"
+    store._prepare_ingest_workspace(root=str(root), workspace=workspace)
+    store._publish_ingest_workspace_binding(root, workspace)
+    with closing(store._connect()) as con:
+        generation_before = store._workspace_index_generation(con, workspace)
+    injected = _inject_sqlite_write_failure(store, monkeypatch, "INSERT INTO chunk_fts")
+
+    result = store.ingest_document(
+        root=str(root), workspace=workspace, content="FTS failure atomic source.", title="fts atomic",
+    )
+
+    assert result["success"] is False
+    assert result["retryable"] is False
+    assert injected["attempts"] == 1
+    with closing(store._connect()) as con:
+        assert con.execute(
+            "SELECT 1 FROM rag_documents WHERE workspace=? AND path=?", (workspace, path),
+        ).fetchone() is None
+        source_table = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rag_original_sources'"
+        ).fetchone()
+        assert source_table is None or con.execute(
+            "SELECT 1 FROM rag_original_sources WHERE workspace=? AND path=?", (workspace, path),
+        ).fetchone() is None
+        assert con.execute(
+            "SELECT 1 FROM chunks WHERE workspace=? AND path=?", (workspace, path),
+        ).fetchone() is None
+        assert con.execute(
+            "SELECT 1 FROM chunk_fts WHERE workspace=? AND path=?", (workspace, path),
+        ).fetchone() is None
+        assert store._workspace_index_generation(con, workspace) == generation_before
 
 
 @pytest.mark.parametrize(

@@ -274,6 +274,14 @@ remain for review. The direct producer removes its temporary inputs by file
 identity. Unexpected files prevent directory removal and publication, with
 `source_cleanup_unconfirmed` set in the failed producer result.
 
+Each `hub-rag-original-document-source/1` receipt carries the document key
+in `path` (for example, `doc:release notes`). This is the key used in the
+workspace, independent of the checkout path. The reader requires an exact
+workspace, path, source ID and generation match. Missing paths, ambiguous
+rows and non-integer sizes or timestamps cannot authorize a replay. Request
+fresh receipt metadata from the retained store for older replies without
+`path`. If no original exists, leave the document pending.
+
 The finalizer checks the complete inventory before indexing and again under
 all workspace locks after indexing, including workspaces with zero standalone
 sources. It matches each receipt once by source ID and compares every field

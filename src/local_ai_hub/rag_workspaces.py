@@ -39,6 +39,7 @@ class OriginalDocumentSourceReceipt:
 
     schema: str
     workspace: str
+    path: str
     root_path_sha256: str
     source_id: str
     generation: int
@@ -51,6 +52,7 @@ class OriginalDocumentSourceReceipt:
         return {
             "schema": self.schema,
             "workspace": self.workspace,
+            "path": self.path,
             "root_path_sha256": self.root_path_sha256,
             "source_id": self.source_id,
             "generation": self.generation,
@@ -59,6 +61,10 @@ class OriginalDocumentSourceReceipt:
             "content_bytes": self.content_bytes,
             "updated_at_ns": self.updated_at_ns,
         }
+
+
+def _canonical_source_key(value: Any) -> bool:
+    return type(value) is str and bool(value) and value == value.strip() and "\x00" not in value
 
 
 def _original_document_source_id(root_path_sha256: str, workspace: str, path: str) -> str:
@@ -138,6 +144,7 @@ def _write_original_document_source(
           raw_content, title, metadata_json, len(raw_bytes), updated_at_ns))
     return OriginalDocumentSourceReceipt(
         schema="hub-rag-original-document-source/1", workspace=workspace,
+        path=path,
         root_path_sha256=root_path_sha256, source_id=source_id, generation=generation,
         raw_content_sha256=raw_digest, indexed_input_sha256=indexed_digest,
         content_bytes=len(raw_bytes), updated_at_ns=updated_at_ns,
@@ -446,15 +453,19 @@ class RAGWorkspaceMixin(RAGIndexMixin):
     def _read_original_document_source(self, receipt: dict[str, Any]) -> dict[str, Any] | None:
         """Return original text only for the current, fully verified receipt generation."""
         required = {
-            "schema", "workspace", "root_path_sha256", "source_id", "generation",
+            "schema", "workspace", "path", "root_path_sha256", "source_id", "generation",
             "raw_content_sha256", "indexed_input_sha256", "content_bytes", "updated_at_ns",
         }
         if (type(receipt) is not dict or set(receipt) != required
                 or receipt.get("schema") != "hub-rag-original-document-source/1"
-                or type(receipt.get("workspace")) is not str
-                or type(receipt.get("root_path_sha256")) is not str
-                or type(receipt.get("source_id")) is not str
-                or type(receipt.get("generation")) is not int or receipt["generation"] <= 0):
+                or not _canonical_source_key(receipt["workspace"])
+                or not _canonical_source_key(receipt["path"])
+                or type(receipt["source_id"]) is not str
+                or any(type(receipt[key]) is not str or re.fullmatch(r"[a-f0-9]{64}", receipt[key]) is None
+                       for key in ("root_path_sha256", "raw_content_sha256", "indexed_input_sha256"))
+                or type(receipt["generation"]) is not int or receipt["generation"] <= 0
+                or type(receipt["content_bytes"]) is not int or receipt["content_bytes"] < 0
+                or type(receipt["updated_at_ns"]) is not int or receipt["updated_at_ns"] < 1):
             return None
         with closing(self._connect()) as con:
             con.execute("BEGIN")
@@ -463,21 +474,22 @@ class RAGWorkspaceMixin(RAGIndexMixin):
             ).fetchone()
             if table is None:
                 return None
-            row = con.execute("""
+            rows = con.execute("""
                 SELECT path,root_path_sha256,source_id,generation,raw_content_sha256,indexed_input_sha256,
                        raw_content,title,metadata_json,content_bytes,updated_at_ns
-                  FROM rag_original_sources WHERE workspace=? AND source_id=?
-            """, (receipt["workspace"], receipt["source_id"])).fetchone()
-        if row is None:
+                  FROM rag_original_sources WHERE workspace=? AND source_id=? LIMIT 2
+            """, (receipt["workspace"], receipt["source_id"])).fetchall()
+        if len(rows) != 1:
             return None
+        row = rows[0]
         path, root_path_sha256, source_id, generation, raw_digest, indexed_digest, raw_content, title, metadata_json, content_bytes, updated_at_ns = row
-        if (root_path_sha256 != receipt["root_path_sha256"]
+        if (path != receipt["path"] or root_path_sha256 != receipt["root_path_sha256"]
                 or source_id != _original_document_source_id(root_path_sha256, receipt["workspace"], path)
-                or generation != receipt["generation"]
+                or type(generation) is not int or generation != receipt["generation"]
                 or raw_digest != receipt["raw_content_sha256"]
                 or indexed_digest != receipt["indexed_input_sha256"]
-                or content_bytes != receipt["content_bytes"]
-                or updated_at_ns != receipt["updated_at_ns"]
+                or type(content_bytes) is not int or content_bytes != receipt["content_bytes"]
+                or type(updated_at_ns) is not int or updated_at_ns != receipt["updated_at_ns"]
                 or type(raw_content) is not str or type(title) is not str or type(metadata_json) is not str):
             return None
         raw_bytes = raw_content.encode("utf-8")
@@ -507,8 +519,7 @@ class RAGWorkspaceMixin(RAGIndexMixin):
         """List verified original-source receipt metadata without returning content."""
         unknown = {"status": "unknown", "count": None, "receipts": None,
                   "reason": "original_source_inventory_unavailable"}
-        if (type(workspace) is not str or not workspace or workspace != workspace.strip()
-                or "\x00" in workspace or type(standalone_only) is not bool):
+        if not _canonical_source_key(workspace) or type(standalone_only) is not bool:
             return {**unknown, "reason": "original_source_inventory_request_invalid"}
 
         required_columns = {
@@ -555,7 +566,7 @@ class RAGWorkspaceMixin(RAGIndexMixin):
             for row in rows:
                 (path, root_digest, source_id, generation, raw_digest, indexed_digest,
                  content_bytes, updated_at_ns) = row
-                if (type(path) is not str or not path or path in seen_paths
+                if (not _canonical_source_key(path) or path in seen_paths
                         or type(root_digest) is not str
                         or re.fullmatch(r"[a-f0-9]{64}", root_digest) is None
                         or type(source_id) is not str
@@ -579,6 +590,7 @@ class RAGWorkspaceMixin(RAGIndexMixin):
                 receipts.append({
                     "schema": "hub-rag-original-document-source/1",
                     "workspace": workspace,
+                    "path": path,
                     "root_path_sha256": root_digest,
                     "source_id": source_id,
                     "generation": generation,
@@ -681,6 +693,9 @@ class RAGWorkspaceMixin(RAGIndexMixin):
             return {"success": False, "error_code": "invalid_document_language", "error": str(exc), "terminal": True, "retryable": False}
         doc_title = str(title or "").strip() or str(doc_metadata.get("title") or "").strip() or f"doc_{_fragment_hash(clean_text)[:8]}"
         doc_path = f"doc:{doc_title}"
+        if not _canonical_source_key(doc_path):
+            return {"success": False, "error_code": "invalid_document_title",
+                    "error": "document title contains a null character", "terminal": True, "retryable": False}
         source_root_sha256 = hashlib.sha256(os.path.normcase(str(_root_path)).encode("utf-8")).hexdigest()
         source_metadata_json = json_dumps(doc_metadata, sort_keys=True, default=str)
 
