@@ -41,8 +41,17 @@ def _label(task: str, label: Any, inputs: dict) -> Any:
                 or not set(positive + negative) <= allowed):
             raise ValueError("invalid embedding gold")
         return {"positive_ids": sorted(positive), "negative_ids": sorted(negative)}
-    if task == "preprocessing" and label:
-        _digest(label)
+    if task == "preprocessing":
+        from local_ai_hub.teacher_file_card_contract import validate_file_card_proposal
+
+        # Gold cards must satisfy the same source contract as teacher cards.
+        errors = validate_file_card_proposal(
+            inputs["contract_version"],
+            json.dumps(label, ensure_ascii=False, allow_nan=False),
+            label, label.get("evidence"), inputs["source"],
+        )
+        if errors:
+            raise ValueError("invalid or ungrounded preprocessing gold")
         return label
     raise ValueError("unsupported task or empty preprocessing gold")
 
