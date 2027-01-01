@@ -142,6 +142,8 @@ class TrainingCaptureStore:
                                 item = json.loads(raw)
                             except (json.JSONDecodeError, UnicodeDecodeError):
                                 return None
+                            if not isinstance(item, dict):
+                                return None
                             if item.get("event") == "example":
                                 seen.add(item.get("sample_id"))
                             elif item.get("event") == "deleted":
@@ -175,6 +177,8 @@ class TrainingCaptureStore:
                 return False
             try:
                 records = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()]
+                if any(not isinstance(row, dict) for row in records):
+                    return False
                 if not any(row.get("event") == "example" and row.get("sample_id") == sample_id for row in records):
                     return False
                 kept = [row for row in records if row.get("sample_id") != sample_id]
@@ -206,6 +210,8 @@ class TrainingCaptureStore:
                 return False
             try:
                 records = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()]
+                if any(not isinstance(row, dict) for row in records):
+                    return False
                 if not any(row.get("event") == "example" and row.get("sample_id") == sample_id for row in records):
                     return False
                 latest = next((row["status"] for row in reversed(records) if row.get("sample_id") == sample_id), "raw")

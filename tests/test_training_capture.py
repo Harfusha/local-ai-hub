@@ -67,6 +67,17 @@ def test_delete_removes_example_and_events_and_keeps_training_tombstone(tmp_path
     assert not store.delete(sample_id)
 
 
+def test_store_fails_closed_on_non_object_jsonl_records(tmp_path):
+    path = tmp_path / "capture.jsonl"
+    store = TrainingCaptureStore(path, enabled=True)
+    auth = CaptureAuthorization("scope-1", frozenset({"route"}), frozenset({"source-1"}))
+    sample_id = _record(store, auth)
+    path.write_text(path.read_text(encoding="utf-8") + "[]\\n", encoding="utf-8")
+    assert _record(store, auth, text="different request") is None
+    assert not store.set_status(sample_id, "normalized", reviewer="operator")
+    assert not store.delete(sample_id)
+
+
 def test_store_rejects_symlink_path(tmp_path):
     target = tmp_path / "real.jsonl"
     link = tmp_path / "linked.jsonl"
