@@ -36,3 +36,20 @@ def test_record_impact_rejects_malformed_managed_manifest(tmp_path):
     (directory / ("embedding-" + "0" * 64 + ".json")).write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="invalid examples"):
         record_export_impact(store, "0" * 32)
+
+
+def test_impact_cli_never_creates_missing_store(tmp_path, capsys):
+    from tools.model_training.pipeline_cli import main
+
+    assert main(["--state-dir", str(tmp_path), "record-impact", "0" * 32]) == 2
+    assert not (tmp_path / "model_training").exists()
+    assert json.loads(capsys.readouterr().out)["success"] is False
+    store = ModelPipelineStore(tmp_path / "model_training" / "pipeline.sqlite3")
+    record = store.record({
+        "input": {"query": "synthetic"}, "task_types": ["embedding"], "group_id": "fixture",
+        "contract_version": "v1", "provenance": {"source": "synthetic"},
+    }, capture_authorized=True)["record_id"]
+    assert main(["--state-dir", str(tmp_path), "record-impact", record]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["found"] and not result["deleted"]
+    assert store.get_record(record, retrieval_authorized=True) is not None

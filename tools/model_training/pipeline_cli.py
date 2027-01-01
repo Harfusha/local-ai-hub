@@ -37,10 +37,14 @@ def _state_dir(raw: str) -> Path:
     return candidate.resolve()
 
 
-def _store(state_dir: Path) -> ModelPipelineStore:
+def _store(state_dir: Path, *, read_only: bool = False) -> ModelPipelineStore:
     directory = state_dir / "model_training"
     if directory.exists() and (directory.is_symlink() or (hasattr(directory, "is_junction") and directory.is_junction())):
         raise ValueError("model-training directory cannot be a symlink or junction")
+    if read_only:
+        from .data_readiness import _ReadOnlyPipeline
+
+        return _ReadOnlyPipeline(directory / "pipeline.sqlite3")
     return ModelPipelineStore(directory / "pipeline.sqlite3")
 
 
@@ -364,7 +368,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise PermissionError("--confirm-local-import is required")
             result = _import_legacy_retrieval(state_dir)
         else:
-            store = _store(state_dir)
+            store = _store(state_dir, read_only=True) if args.command == "record-impact" else _store(state_dir)
         if args.command == "import-legacy-retrieval":
             pass
         elif args.command == "summary":
