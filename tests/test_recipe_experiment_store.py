@@ -136,6 +136,19 @@ def test_out_of_range_quality_cannot_suppress_future_experiments(tmp_path):
         assert store.should_run_experiment(identity)
 
 
+def test_duplicate_receipt_cannot_count_as_independent_measurements(tmp_path):
+    import pytest
+    from local_ai_hub.recipe_candidate_store import RecipeCandidateStoreError
+
+    store = RecipeCandidateStore(tmp_path)
+    candidate, spec = _candidate(), _spec()
+    identity = canonical_experiment_identity(candidate, spec)
+    rows = [_receipt(candidate, identity, measurement_id=f"repeat-{i}") for i in range(3)]
+    with pytest.raises(RecipeCandidateStoreError, match="duplicate_measurement"):
+        store.record_experiment(candidate, spec, evidence=TrustedRecipeEvidence._from_trusted_caller(rows))
+    assert store.should_run_experiment(identity)
+
+
 def _record(store, spec, *, trusted):
     candidate = _candidate()
     experiment_id = canonical_experiment_identity(candidate, spec)

@@ -199,6 +199,7 @@ def _validated_evidence(
     candidate_id = candidate.get("id")
     result: list[dict[str, Any]] = []
     seen: set[str] = set()
+    seen_receipts: set[str] = set()
     for measurement in measurements:
         if not isinstance(measurement, Mapping):
             raise RecipeCandidateStoreError("recipe_candidate_measurement_invalid")
@@ -208,9 +209,10 @@ def _validated_evidence(
         if not (_text(measurement_id) and _text(experiment_id) and type(receipt_hash) is str
                 and _SHA256_RE.fullmatch(receipt_hash)):
             raise RecipeCandidateStoreError("recipe_candidate_receipt_identity_invalid")
-        if measurement_id in seen:
+        if measurement_id in seen or receipt_hash in seen_receipts:
             raise RecipeCandidateStoreError("recipe_candidate_duplicate_measurement")
         seen.add(measurement_id)
+        seen_receipts.add(receipt_hash)
         required_flags = {
             "completed": True,
             "truncated": False,
