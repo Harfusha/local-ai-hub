@@ -130,6 +130,8 @@ def test_native_smoke_uses_authorized_recipe_command_without_launching():
 def test_combined_command_requires_verified_improvements(tmp_path):
     candidate, spec, _ = _experiment()
     spec = {key: value for key, value in spec.items() if key != "config"}
+    spec["methodology"] = {"id": "test-v1", "retrieval_quality_metric": "ndcg_at_k",
+                           "retrieval_k": 10, "retrieval_query_count": 40}
     store = RecipeCandidateStore(tmp_path)
     policy = {"quality_floor": 0.9, "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1}
 
@@ -144,7 +146,10 @@ def test_combined_command_requires_verified_improvements(tmp_path):
              "runtime_sha256": runtime["closure_sha256"], "receipt_sha256": str(i + 1) * 64,
              "completed": True, "truncated": False, "fallback_used": False, "synthetic": False,
              "native_execution": True, "physical_device_placement": True, "cleanup_confirmed": True,
-             "quality_score": 0.95, "duration_ms": duration + i} for i in range(3)
+             "quality_score": 0.95, "duration_ms": duration + i,
+             "retrieval_quality": {"complete": True, "dataset_sha256": spec["workload"]["data_sha256"],
+                                   "metric": "ndcg_at_k", "k": 10, "query_count": 40, "score": 0.95}}
+            for i in range(3)
         ]
         store.record_experiment(candidate, current, evidence=TrustedRecipeEvidence._from_trusted_caller(measurements))
 

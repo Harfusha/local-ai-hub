@@ -81,6 +81,9 @@ class CpuPreprocessingOwner:
         except (OSError, psutil.Error):
             return False
 
+    def _profile_allowed(self, candidate: dict, spec: dict) -> bool:
+        return candidate.get("source_profile_id") == "gemma-cpu-short-4k" and spec.get("role") == "preprocessing"
+
     def admit(self, candidate: dict, spec: dict, experiment_id: str) -> bool:
         from .recipe_candidate_store import canonical_experiment_identity
 
@@ -88,15 +91,14 @@ class CpuPreprocessingOwner:
             if (os.name != "nt" or experiment_id not in self.authorized_ids
                     or experiment_id not in self.stages or self.authority_current() is not True
                     or canonical_experiment_identity(candidate, spec) != experiment_id
-                    or candidate.get("source_profile_id") != "gemma-cpu-short-4k"
-                    or spec.get("role") != "preprocessing"):
+                    or not self._profile_allowed(candidate, spec)):
                 return False
             if self._experiment == experiment_id:
                 return self.current(experiment_id) and self._listener_owned()
             if not self.close():
                 return False
             stage = self.stages[experiment_id]
-            pack = compose_portable_stock_pack("gemma-cpu-short-4k")
+            pack = compose_portable_stock_pack(candidate["source_profile_id"])
             if (getattr(stage, "profile_id", None) != pack.profile_id
                     or getattr(stage, "manifest_sha256", None) != pack.manifest_sha256):
                 return False
