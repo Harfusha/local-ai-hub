@@ -1095,7 +1095,9 @@ def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
                 or not (0 <= terminal.get("cold_started_ns", -1) <= terminal.get("ready_ns", -1)
                         <= terminal.get("terminal_ns", -1) < 2**63)):
             reasons.append("candidate_nomic_cpu_cleanup_or_measurement_invalid")
-        if (measurement.get("peak_memory_bytes") != terminal.get("retained_job_peak_bytes")
+        if (type(measurement.get("peak_memory_bytes")) is not int
+                or type(measurement.get("preclose_peak_rss_bytes")) is not int
+                or measurement.get("peak_memory_bytes") != terminal.get("retained_job_peak_bytes")
                 or measurement.get("peak_memory_basis") != terminal.get("retained_job_peak_basis")
                 or measurement.get("preclose_peak_rss_bytes") != terminal.get("preclose_peak_rss_bytes")
                 or not _finite_number(measurement.get("cold_load_ms"))
@@ -1125,7 +1127,7 @@ def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
             expected = _holdout_request_identities(dataset, run_id)
         if (type(requests) is not list or type(public_requests) is not list
                 or len(requests) != len(expected) or len(public_requests) != len(expected)
-                or terminal.get("request_count") != len(expected)):
+                or type(terminal.get("request_count")) is not int or terminal.get("request_count") != len(expected)):
             reasons.append("candidate_nomic_cpu_request_count_mismatch")
         else:
             request_rows: dict[str, dict[str, Any]] = {}
@@ -1224,14 +1226,28 @@ def _registered_nomic_report(result, raw_dataset):
             or result["backend"] != "llama_cpp" or result["device"] not in ("cpu", "cuda:0")
             or result["dataset_sha256"] != digest or result["operator_id"] != dataset["operator_id"]
             or result["held_out_claimed_by_operator"] is not True
+            or type(result["request_count"]) is not int or type(result["requests"]) is not list
             or result["request_count"] != len(result["requests"])
+            or result["request_count"] != len(dataset["documents"]) + len(dataset["cases"])
             or result["retrieval_judgment_scope"] != "full_relevance"
+            or result.get("terminal", True) is not True
             or any(result.get(key, False) is not False for key in (
-                "partial", "outcome_unknown", "fallback", "cleanup_unconfirmed", "in_progress", "cancelled", "timed_out"))
+                "partial", "outcome_unknown", "fallback", "cleanup_unconfirmed", "in_progress", "cancelled",
+                "timed_out", "retryable", "request_not_sent", "operation_not_started", "synthetic_only"))
             or measurement["provenance_status"] != "unverified_operator_assertion"
             or not _sha256(measurement["operator_attestation_sha256"])
             or not _sha256(producer["service_sha256"])):
         raise ValueError("invalid registered Nomic measurement")
+    # Service-only reports omit the HTTP counters. If present they must
+    # describe exactly one charged 512-token call per held-out input.
+    if "measurement_budget_usage" in result:
+        count = result["request_count"]
+        expected_usage = {"auxiliary_calls": count, "physical_calls": count,
+                          "auxiliary_input_tokens": count * 512, "physical_input_tokens": count * 512}
+        usage = result["measurement_budget_usage"]
+        if (type(usage) is not dict or usage.keys() != expected_usage.keys()
+                or any(type(usage[key]) is not int or usage[key] != value for key, value in expected_usage.items())):
+            raise ValueError("registered Nomic measurement budget mismatch")
     if cuda:
         from local_ai_hub.nomic_managed_preset import nomic_cuda_embedding_space
 
@@ -1239,6 +1255,8 @@ def _registered_nomic_report(result, raw_dataset):
         space = nomic_cuda_embedding_space(NOMIC_V2_MOE_MODEL)["embedding_space_id"]
         roster = measurement["runtime_manifest_sha256"]
     else:
+        if "cuda_session" in measurement or "observation_sha256" in measurement:
+            raise ValueError("CUDA evidence on a CPU report")
         terminal = measurement["cpu_terminal_receipt"]
         roster = measurement["runtime_roster_sha256"]
         space = canonical_digest({
@@ -1247,8 +1265,10 @@ def _registered_nomic_report(result, raw_dataset):
             "input_protocol": nomic_input_protocol_id(256), "runtime_fingerprint": result["runtime_fingerprint"],
             "cpu_capabilities_sha256": measurement["cpu_capabilities_sha256"], "profile": NOMIC_CPU_PROFILE,
         })
-    return {
-        **result, "candidate_status": "candidate_only", "run_id": terminal["run_id"],
+    if type(terminal["run_id"]) is not str or not re.fullmatch(r"[a-f0-9]{32}", terminal["run_id"]):
+        raise ValueError("invalid registered Nomic run ID")
+    derived = {
+        "candidate_status": "candidate_only", "run_id": terminal["run_id"],
         "source": {"path": "src/local_ai_hub/nomic_candidate_execution.py", "sha256": producer["source_sha256"]},
         "evaluator": {"id": "embedding_retrieval_eval.v1", "sha256": producer["evaluator_sha256"]},
         "dataset": {"sha256": digest, "operator_id": dataset["operator_id"], "held_out_claimed_by_operator": True,
@@ -1262,6 +1282,12 @@ def _registered_nomic_report(result, raw_dataset):
                     "runtime_roster_sha256": roster},
         "purpose": ["embedding_retrieval.query.v1", "embedding_retrieval.document.v1"],
     }
+    # Never silently replace a contradictory identity supplied alongside
+    # the native receipt. Exact duplicates are safe to replay.
+    for key in derived.keys() & result.keys():
+        if canonical_digest(result[key]) != canonical_digest(derived[key]):
+            raise ValueError("registered Nomic identity contradicts the supplied evidence")
+    return {**result, **derived}
 
 
 def _registered_measurement_groups(report: dict[str, Any], budgets: dict[str, Any]) -> list[dict[str, Any]]:

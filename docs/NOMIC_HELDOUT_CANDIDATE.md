@@ -544,6 +544,15 @@ session, then recomputes relevance from the reported rankings. It cannot
 reproduce the ranking from vectors because the service discards them.
 Older CUDA reports containing only digests cannot pass this review.
 
+The reviewer rejects reports that also claim the operation was unsent,
+unfinished, retryable or synthetic. Any additional run, model, source or
+dataset identity must match the identity reconstructed from the supplied
+evidence. CPU and CUDA receipts cannot be mixed. A direct service report
+may omit HTTP accounting. If `measurement_budget_usage` is present, it
+must show exactly one physical and one auxiliary call per input, each
+charged 512 tokens. Counts and byte sizes must be integers. A conflicting
+report cannot produce a host measurement draft.
+
 Set `max_query_embedding_p95_ms` and `max_retained_job_peak_bytes` in
 `candidate_measurement_limits`. The query timing excludes ranking. The Job
 peak includes the managed job, distinct from process working set. Offline
