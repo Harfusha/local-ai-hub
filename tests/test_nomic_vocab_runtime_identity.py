@@ -48,6 +48,21 @@ def test_rejects_drift(fixture_identity, target):
         verify_runtime_identity(**fixture_identity)
 
 
+def test_pinned_manifest_checks_authenticated_core_bytes(fixture_identity, monkeypatch):
+    from tools import nomic_vocab_runtime_identity as identity
+
+    monkeypatch.setattr(identity, "CUDA_MANIFEST_SHA", fixture_identity["pins"].manifest_sha256)
+    seen = []
+    monkeypatch.setattr(identity, "verify_core_exports", seen.append)
+    result = verify_runtime_identity(**fixture_identity)
+    assert seen == [b"core"]
+    assert result["direct_exports_verified"] == 14
+    (fixture_identity["runtime_root"] / "llama.dll").write_bytes(b"fake")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        verify_runtime_identity(**fixture_identity)
+    assert seen == [b"core"]
+
+
 def test_rejects_duplicate_json_even_with_matching_pin(fixture_identity):
     path = fixture_identity["manifest_path"]
     raw = path.read_bytes().replace(b'{"root":', b'{"root":null,"root":', 1)

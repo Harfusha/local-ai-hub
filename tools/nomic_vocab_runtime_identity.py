@@ -40,6 +40,47 @@ def _require(ok, reason):
         raise ValueError(reason)
 
 
+# The carrier links these functions directly. A forwarded name would move
+# execution to an image outside the pinned llama.dll.
+REQUIRED_EXPORTS = frozenset({
+    b"llama_model_default_params", b"llama_model_load_from_file", b"llama_model_free",
+    b"llama_model_get_vocab", b"llama_model_meta_val_str", b"llama_vocab_type",
+    b"llama_vocab_n_tokens", b"llama_vocab_bos", b"llama_vocab_eos", b"llama_vocab_pad",
+    b"llama_vocab_get_add_bos", b"llama_vocab_get_add_eos", b"llama_tokenize", b"llama_log_set",
+})
+
+
+def verify_core_exports(image: bytes) -> None:
+    """Inspect authenticated PE bytes without executing or mapping the DLL."""
+    _require(type(image) is bytes and 0 < len(image) <= CORE["llama.dll"][0], "invalid DLL size")
+    try:
+        import pefile
+    except ImportError as exc:
+        raise ValueError("PE inspection unavailable") from exc
+
+    try:
+        pe = pefile.PE(data=image, fast_load=True)
+        try:
+            _require(pe.FILE_HEADER.Machine == 0x8664 and pe.OPTIONAL_HEADER.Magic == 0x20B
+                     and pe.FILE_HEADER.Characteristics & 0x2002 == 0x2002, "expected AMD64 DLL")
+            pe.parse_data_directories(directories=[0])  # IMAGE_DIRECTORY_ENTRY_EXPORT
+            seen = set()
+            for symbol in pe.DIRECTORY_ENTRY_EXPORT.symbols:
+                if symbol.name not in REQUIRED_EXPORTS:
+                    continue
+                _require(symbol.name not in seen and symbol.forwarder is None
+                         and type(symbol.address) is int and symbol.address > 0, "invalid direct export")
+                section = pe.get_section_by_rva(symbol.address)
+                _require(section is not None and section.Characteristics & 0x20000000,
+                         "nonexecutable export")
+                seen.add(symbol.name)
+            _require(seen == REQUIRED_EXPORTS, "missing carrier exports")
+        finally:
+            pe.close()
+    except (pefile.PEFormatError, AttributeError, IndexError, TypeError, OverflowError) as exc:
+        raise ValueError("invalid carrier PE exports") from exc
+
+
 def _stamp(st):
     # Windows path and handle stat may expose different ctime semantics.
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
@@ -184,8 +225,16 @@ def _verify(model_path, manifest_path, runtime_root, pins, retained):
                      "runtime file size mismatch")
 
     check_roster()
-    for row in rows.values():
-        _file(root / row["name"], row["bytes"], row["sha256"], retained=retained)
+    # Inspect exactly the bytes authenticated by _file. Never reopen the
+    # pathname for the parser. Synthetic test pins may describe non-PE data.
+    export_count = 0
+    for name, row in rows.items():
+        inspect = name == "llama.dll" and pins.manifest_sha256 == CUDA_MANIFEST_SHA
+        image = _file(root / row["name"], row["bytes"], row["sha256"],
+                      capture=inspect, retained=retained)
+        if inspect:
+            verify_core_exports(image)
+            export_count = len(REQUIRED_EXPORTS)
     _file(model, pins.model_bytes, pins.model_sha256, retained=retained)
     check_roster()
     if retained is not None:
@@ -196,6 +245,7 @@ def _verify(model_path, manifest_path, runtime_root, pins, retained):
         "engine_sha256": pins.engine_sha256,
         "runtime_files_verified": len(rows),
         "core_files_verified": len(pins.core),
+        "direct_exports_verified": export_count,
         "snapshot_only": retained is None,
         **({"files_retained": len(rows) + 2} if retained is not None else {}),
     }

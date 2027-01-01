@@ -164,6 +164,13 @@ after successful exit. The exit check detects extra files still present in
 the directory. It cannot prevent temporary additions. Use an isolated DLL
 search path for the carrier.
 
+For the pinned runtime, both identity checks use the optional Python package
+`pefile` to inspect the authenticated bytes of `llama.dll` without loading it.
+They require a 64-bit AMD64 DLL with all 14 carrier functions exported directly
+from executable sections. Missing parser support or a forwarded, duplicate or
+missing required export stops verification. A successful export check cannot
+establish the parameter layout, loaded dependency set or available resources.
+
 Counts from the helper are positional. `project_count_output` accepts exactly
 80 counts against the pinned row order, including each input's ID, role,
 language and wire digest. The limit includes the role prefix and special
