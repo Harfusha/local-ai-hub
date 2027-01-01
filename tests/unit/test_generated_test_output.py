@@ -13,7 +13,7 @@ from local_ai_hub.service_code_assist import generate_tests
 ])
 def test_generated_tests_reject_missing_code(output, code):
     services = SimpleNamespace(
-        code_index=None, config={}, _generate=lambda *_a, **_kw: {"success": True, "text": output},
+        code_index=None, config={"models": {"fast_code": "fixture"}}, _generate=lambda *_a, **_kw: {"success": True, "text": output},
     )
     result = generate_tests(services, {"code": "def f(): return 1", "framework": "pytest"})
     assert result["success"] is False
@@ -22,7 +22,7 @@ def test_generated_tests_reject_missing_code(output, code):
 
 def test_generated_tests_accept_fenced_code():
     services = SimpleNamespace(
-        code_index=None, config={}, _generate=lambda *_a, **_kw: {
+        code_index=None, config={"models": {"fast_code": "fixture"}}, _generate=lambda *_a, **_kw: {
             "success": True, "text": "```python\ndef test_f():\n    assert f() == 1\n```",
         },
     )
@@ -37,7 +37,7 @@ def test_generated_tests_accept_fenced_code():
 ])
 def test_generated_tests_report_invalid_python_without_running_it(output):
     services = SimpleNamespace(
-        code_index=None, config={}, _generate=lambda *_a, **_kw: {"success": True, "text": output},
+        code_index=None, config={"models": {"fast_code": "fixture"}}, _generate=lambda *_a, **_kw: {"success": True, "text": output},
     )
     result = generate_tests(services, {"code": "def f(): return 1", "framework": "pytest"})
     assert result["success"] is False
@@ -54,7 +54,7 @@ def test_generated_tests_use_requested_workspace_file(tmp_path):
         prompts.append(prompt)
         return {"success": True, "text": "def test_answer(): assert answer() == 42"}
 
-    services = SimpleNamespace(code_index=None, config={}, _generate=generate)
+    services = SimpleNamespace(code_index=None, config={"models": {"fast_code": "fixture"}}, _generate=generate)
     result = generate_tests(services, {"root": str(tmp_path), "file": "subject.py", "symbol": "answer"})
     assert result["success"] is True
     assert "def answer(): return 42" in prompts[0]
@@ -78,7 +78,7 @@ def test_generated_tests_use_index_location_only_in_requested_file(tmp_path):
         return {"success": True, "text": "def test_answer(): assert answer() == 42"}
 
     index = SimpleNamespace(inspect_symbol=lambda *_args: {"success": True, "path": "subject.py", "line": 101})
-    services = SimpleNamespace(code_index=index, config={}, _generate=generate)
+    services = SimpleNamespace(code_index=index, config={"models": {"fast_code": "fixture"}}, _generate=generate)
     result = generate_tests(services, {"root": str(tmp_path), "file": "subject.py", "symbol": "answer"})
     assert result["success"] is True
     assert "def answer(): return 42" in prompts[0]
