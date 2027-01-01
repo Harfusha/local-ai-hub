@@ -6,6 +6,23 @@ from local_ai_hub.recipe_experiment_scheduler import (
 import pytest
 
 
+def test_vulkan_optimization_is_never_scheduled():
+    candidate = {
+        "id": "cpu", "model_id": "approved", "backend_id": "cpu",
+        "qualification_status": "qualified", "roles": ["embedding"], "requires": ["cpu"],
+        "recipe": {"threads": 4},
+        "experiment_options": [
+            {"id": "vulkan-required", "parameters": {"threads": 2}, "requires": ["vulkan"]},
+            {"id": "vulkan-device", "parameters": {"device": "Vulkan:0"}},
+            {"id": "cpu-threads", "parameters": {"threads": 2}},
+        ],
+    }
+    result = build_recipe_discovery_plan(
+        hardware={"capabilities": {"cpu": True, "vulkan": True}}, candidates=[candidate], role="embedding",
+    )
+    assert [row["option_id"] for row in result["experiments"]] == ["cpu-threads"]
+
+
 def test_optimization_requires_its_own_trusted_baseline_above_floor():
     candidate = {
         "id": "candidate", "model_id": "approved", "backend_id": "cpu",

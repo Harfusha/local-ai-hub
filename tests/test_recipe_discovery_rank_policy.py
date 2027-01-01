@@ -28,6 +28,22 @@ def plan(measurements, **options):
     )
 
 
+def test_qualified_vulkan_is_never_selected_or_scheduled():
+    cpu = candidate("cpu")
+    vulkan = {**candidate("vulkan"), "backend_id": "llama_cpp:rev:Vulkan"}
+    required = {**candidate("requires-vulkan"), "requires": ["cpu", "vulkan"]}
+    device = {**candidate("device-vulkan"), "recipe": {"device": "Vulkan:0"}}
+    result = build_recipe_discovery_plan(
+        hardware={"capabilities": {"cpu": True, "vulkan": True}},
+        candidates=[vulkan, required, device, cpu], role="embedding",
+    )
+    assert result["baseline"]["candidate_id"] == "cpu"
+    rejected = {row["candidate_id"]: row["reasons"] for row in result["rejected_candidates"]}
+    assert all("backend_not_supported:vulkan" in rejected[name]
+               for name in ("vulkan", "requires-vulkan", "device-vulkan"))
+    assert [row["candidate_id"] for row in result["compatible_candidates"]] == ["cpu"]
+
+
 def test_measured_priority_precedes_preferred_capabilities():
     result = plan([measurement("preferred", 0.8, 200), measurement("other", 0.95, 100)])
     assert result["baseline"]["candidate_id"] == "other"

@@ -331,6 +331,16 @@ def _candidate_failures(
     inferred_requirements, recipe_failures = _recipe_hardware_contract(candidate)
     failures = (_distribution_platform_failures(candidate, hardware)
                 + _qualified_portable_failures(candidate, hardware) + recipe_failures)
+    recipe = candidate.get("recipe")
+    runtime = candidate.get("runtime_identity")
+    backend_markers = [candidate.get("backend_id")]
+    if isinstance(runtime, Mapping):
+        backend_markers.append(runtime.get("id"))
+    if isinstance(recipe, Mapping):
+        backend_markers.extend(recipe.get(key) for key in ("backend", "device", "accelerator"))
+    backend_markers.extend(_requirements(candidate.get("requires")))
+    if any(type(marker) is str and "vulkan" in marker.casefold() for marker in backend_markers):
+        failures.append("backend_not_supported:vulkan")
     if candidate.get("qualification_status") not in _QUALIFIED:
         failures.append("candidate_not_qualified")
     roles = candidate.get("roles", ())
@@ -588,7 +598,13 @@ def build_recipe_discovery_plan(
         for option in options:
             if not isinstance(option, Mapping) or not _text(option.get("id")) or not isinstance(option.get("parameters"), Mapping):
                 continue
-            if any(name not in features for name in _requirements(option.get("requires"))):
+            option_requires = _requirements(option.get("requires"))
+            parameters = option["parameters"]
+            option_backends = [*option_requires, *(parameters.get(key) for key in
+                                ("backend", "backend_id", "device", "accelerator", "runtime"))]
+            if any(type(value) is str and "vulkan" in value.casefold() for value in option_backends):
+                continue
+            if any(name not in features for name in option_requires):
                 continue
             experiment_id, identity_type, scheduler_input = _scheduled_experiment_identity(
                 candidate, option, role=role, benchmark_suite=benchmark_suite,
