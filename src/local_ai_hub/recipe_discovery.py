@@ -951,6 +951,28 @@ def _unmatched_guidance(hardware, candidates, rejected, benchmark):
         forbidden = _requirements(candidate.get("forbids"))
         minimum = candidate.get("min_resources")
         resource_gaps = _resource_failures(minimum, resources) if _valid_resources(minimum) else []
+        supported = candidate.get("runtime_supported_parameters")
+        options = candidate.get("experiment_options", ())
+        declared_options = []
+        if isinstance(supported, (list, tuple)) and isinstance(options, (list, tuple)):
+            for option in options:
+                if not isinstance(option, Mapping) or not _text(option.get("id")):
+                    continue
+                params = option.get("parameters")
+                if not isinstance(params, Mapping) or not params or not all(key in supported for key in params):
+                    continue
+                prerequisites = _requirements(option.get("requires"))
+                backends = [*prerequisites, *(params.get(key) for key in
+                            ("backend", "backend_id", "device", "accelerator", "runtime"))]
+                if any(type(value) is str and "vulkan" in value.casefold() for value in backends):
+                    continue
+                declared_options.append({
+                    "option_id": option["id"], "parameters": dict(params),
+                    "prerequisites": {name: statuses.get(name, "unknown") for name in prerequisites},
+                    "expected_benefit": option.get("expected_benefit"),
+                    "risks": list(option["risks"]) if isinstance(option.get("risks"), (list, tuple)) else [],
+                    "evidence": "candidate_declared_unverified", "requires_approval": True, "runnable": False,
+                })
         rows.append({
             "candidate_id": cid, "model_id": candidate.get("model_id"),
             "backend_id": candidate.get("backend_id"), "rejection_reasons": reasons.get(cid, []),
@@ -958,6 +980,9 @@ def _unmatched_guidance(hardware, candidates, rejected, benchmark):
             "required_capabilities": {name: statuses.get(name, "unknown") for name in required},
             "forbidden_capabilities": {name: statuses.get(name, "unknown") for name in forbidden},
             "resource_gaps": resource_gaps,
+            "portable_requirements": dict(candidate["qualified_portable_requirements"])
+            if isinstance(candidate.get("qualified_portable_requirements"), Mapping) else None,
+            "optimization_options": declared_options,
             "runtime_fingerprint": {"status": "not_observed", "sha256": None,
                                     "declared_identity": candidate.get("runtime_identity")},
             "confidence": "unknown", "runnable": False,

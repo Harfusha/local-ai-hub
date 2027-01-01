@@ -32,7 +32,8 @@ def test_tune_plan_requires_explicit_policy_and_does_not_execute(tmp_path):
                       "runtime_identity": {"id": "runtime", "version": "v", "closure_sha256": "b" * 64},
                       "capability_predicates": {"requires": ["avx2"]}, "recipe": {"threads": 4}},
         "spec": {"role": "embedding", "workload": {"suite_id": "suite", "data_sha256": "c" * 64},
-                 "seed": 0, "methodology": {"id": "quality-v1"}},
+                 "seed": 0, "methodology": {"id": "quality-v1", "retrieval_quality_metric": "recall_at_k",
+                                           "retrieval_k": 1, "retrieval_query_count": 1}},
         "policy": {"quality_floor": 0.9, "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1},
     }
     missing = _run("--tune-plan", "-", input_text=json.dumps(payload))

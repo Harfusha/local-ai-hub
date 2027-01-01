@@ -3,6 +3,44 @@ import pytest
 from local_ai_hub.recipe_discovery_alternatives import plan_discovery_alternatives
 from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
 
+def test_unmatched_guidance_exposes_only_declared_safe_optimization_options(tmp_path):
+    import json
+    from tools.recipe_discovery import _read_input
+    from local_ai_hub.http_routes_post import build_recipe_discovery_response
+
+    payload = {
+        "role": "fast_code",
+        "hardware": {"capabilities": {"avx2": False}, "available_resources": {"ram_gib": 4}},
+        "candidates": [{
+            "id": "cpu", "model_id": "approved", "backend_id": "llama_cpp:cpu",
+            "qualification_status": "candidate", "roles": ["fast_code"], "requires": ["avx2"],
+            "min_resources": {"ram_gib": 8}, "recipe": {"threads": 2},
+            "qualified_portable_requirements": {"os": "windows", "architecture": "amd64",
+                "isa_features": ["avx2"], "minimum_logical_cores": 4,
+                "minimum_physical_ram_bytes": 8 * 1024 ** 3},
+            "runtime_supported_parameters": ["threads", "device"],
+            "experiment_options": [
+                {"id": "threads", "parameters": {"threads": 4}, "expected_benefit": "throughput",
+                 "risks": ["memory"]},
+                {"id": "unknown", "parameters": {"unreported": 1}},
+                {"id": "vulkan", "parameters": {"device": "vulkan"}},
+                {"id": "flash", "parameters": {"threads": 2}, "requires": ["flash_attention"]},
+            ],
+        }],
+    }
+    source = tmp_path / "request.json"
+    source.write_text(json.dumps(payload), encoding="utf-8")
+    cli = _read_input(str(source))["fallback_guidance"]
+    api = build_recipe_discovery_response(payload, config={})["fallback_guidance"]
+    assert cli == api
+    row = cli["candidates"][0]
+    assert row["portable_requirements"]["isa_features"] == ["avx2"]
+    assert [option["option_id"] for option in row["optimization_options"]] == ["threads", "flash"]
+    assert row["optimization_options"][1]["prerequisites"] == {"flash_attention": "unknown"}
+    assert all(not option["runnable"] and option["requires_approval"] for option in row["optimization_options"])
+    assert not row["runnable"] and not cli["execution_authorized"]
+
+
 def test_unmatched_custom_catalog_guidance_reaches_cli_and_api(tmp_path):
     import json
     from tools.recipe_discovery import _read_input
