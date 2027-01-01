@@ -81,23 +81,32 @@ def _classical_decision_result(
     from .tfidf_decisions import TfidfDecisionModel, decision_text
 
     model, revision = resolved
-    model_features = {"text": decision_text(content)} if isinstance(model, TfidfDecisionModel) else features
-    prediction = model.predict(model_features, request.options)
-    if prediction.suggestion is None:
+    try:
+        model_features = {"text": decision_text(content)} if isinstance(model, TfidfDecisionModel) else features
+        prediction = model.predict(model_features, request.options)
+        suggestion = prediction.suggestion
+        reason = "LOW_SIGNAL" if prediction.reason == "low_confidence" else "INVALID_OUTPUT"
+        if suggestion is not None and suggestion not in request.options:
+            suggestion = None
+            reason = "INVALID_OUTPUT"
+    except Exception as exc:
+        logger = getattr(app, "logger", None)
+        if callable(getattr(logger, "debug", None)):
+            logger.debug("Classical decision prediction failed: %s", type(exc).__name__)
+        suggestion, reason = None, "INVALID_OUTPUT"
+    if suggestion is None:
         if not fallback_is_legal:
             return DecisionResult.from_mapping(request, {
                 "success": True, "status": DecisionStatus.ABSTAIN.value,
-                "suggestion": None, "reason_codes": [
-                    "LOW_SIGNAL" if prediction.reason == "low_confidence" else "INVALID_OUTPUT",
-                ],
+                "suggestion": None, "reason_codes": [reason],
             }), revision
         return DecisionResult.from_mapping(request, {
             "success": True, "status": DecisionStatus.SUCCESS.value,
-            "suggestion": fallback_suggestion, "reason_codes": ["LOW_SIGNAL"],
+            "suggestion": fallback_suggestion, "reason_codes": [reason],
         }), revision
     return DecisionResult.from_mapping(request, {
         "success": True, "status": DecisionStatus.SUCCESS.value,
-        "suggestion": prediction.suggestion, "reason_codes": ["EVIDENCE_SUFFICIENT"],
+        "suggestion": suggestion, "reason_codes": ["EVIDENCE_SUFFICIENT"],
     }), revision
 
 
