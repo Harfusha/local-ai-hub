@@ -1,6 +1,7 @@
 """Fail-closed parsing for Git porcelain-v1 NUL-delimited path records."""
 
 import os
+from pathlib import Path
 from typing import Literal, TypedDict
 
 
@@ -16,6 +17,30 @@ class PorcelainStatus(TypedDict):
     untracked: list[str]
     conflicts: list[str]
     renames: list[PorcelainRename]
+
+
+def status_root_prefix(root: str | Path) -> str:
+    """Porcelain paths start at the worktree root even with a directory pathspec."""
+    from .process_utils import hidden_run_kwargs, run_hidden
+
+    if (Path(root) / ".git").exists():
+        return ""
+    result = run_hidden(
+        ["git", "-C", str(root), "rev-parse", "--show-prefix"],
+        capture_output=True, text=False, timeout=3.0, check=False,
+        max_output_bytes=65536, **hidden_run_kwargs(),
+    )
+    if (result.returncode or getattr(result, "stdout_truncated", False)
+            or not isinstance(result.stdout, bytes) or not result.stdout.endswith(b"/\n")):
+        raise ValueError("could not identify Git status directory")
+    return os.fsdecode(result.stdout[:-1])
+
+
+def status_relative_path(path: str, prefix: str) -> str:
+    """Keep the original filename, rejecting unexpected out-of-scope records."""
+    if not path.startswith(prefix) or len(path) == len(prefix):
+        raise ValueError("Git status path outside requested directory")
+    return path[len(prefix):]
 
 
 def parse_porcelain_status(output: bytes) -> PorcelainStatus | None:

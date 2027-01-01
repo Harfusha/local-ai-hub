@@ -18,7 +18,12 @@ Supply the explicit absolute repository `root` for repository, task, memory and
 project RAG operations. Do not infer scope from the agent's current directory or
 copy a path from another machine's historical log.
 
-For `local_ai_repo(action="git_status")`, use the Git working tree root.
+For `local_ai_repo(action="git_status")`, use the Git working tree root
+for a complete checkout view. A subdirectory root limits status to that
+directory. Returned paths are relative to the supplied root. A rename across
+the boundary appears as an addition or deletion on the visible side.
+Both status routes list individual untracked files even when Git is configured
+to hide them. Git ignore rules still apply.
 If the response is truncated, inspect the target with `path` before assuming
 it is clean. The filter runs before the list is shortened. It accepts paths
 such as `./src/main.py`, directories, and absolute names under the supplied

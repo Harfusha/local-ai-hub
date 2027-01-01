@@ -499,7 +499,7 @@ class DeterministicSecurityMixin(DeterministicState):
         git_exe = shutil.which("git") or "git"
         try:
             res = run_hidden(
-                [git_exe, "-C", resolved, "status", "--porcelain=v1", "-z", "-b"],
+                [git_exe, "-C", resolved, "status", "--porcelain=v1", "-z", "-b", "--untracked-files=all", "--", "."],
                 capture_output=True, text=False, timeout=3.0, check=False,
                 max_output_bytes=1_000_000,
                 **hidden_run_kwargs(),
@@ -536,7 +536,7 @@ class DeterministicSecurityMixin(DeterministicState):
                     "terminal": True, "retryable": False,
                 }
             
-            from .git_status_paths import parse_porcelain_status
+            from .git_status_paths import parse_porcelain_status, status_relative_path, status_root_prefix
             parsed = parse_porcelain_status(res.stdout)
             if parsed is None:
                 return {"success": False, "is_git": True, "status_complete": False,
@@ -544,6 +544,14 @@ class DeterministicSecurityMixin(DeterministicState):
             branch = parsed["branch"]
             modified, staged = parsed["modified"], parsed["staged"]
             untracked, conflicts = parsed["untracked"], parsed["conflicts"]
+            if modified or staged or untracked or conflicts or parsed["renames"]:
+                prefix = status_root_prefix(resolved)
+                if prefix:
+                    for paths in (modified, staged, untracked, conflicts):
+                        paths[:] = [status_relative_path(name, prefix) for name in paths]
+                    for pair in parsed["renames"]:
+                        pair["from"] = status_relative_path(pair["from"], prefix)
+                        pair["to"] = status_relative_path(pair["to"], prefix)
                     
             return {
                 "success": True,

@@ -724,8 +724,19 @@ class RepoToolsPatchMixin(RepoToolsContract):
             )
             head = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
 
-            status_output = self._git_snapshot_run(repo, "status", "--porcelain=v2", "--untracked-files=all", "-z")
+            from .git_status_paths import status_relative_path, status_root_prefix
+
+            status_output = self._git_snapshot_run(
+                repo, "status", "--porcelain=v2", "--untracked-files=all", "-z", "--", ".",
+            )
             entries = self._git_parse_status(status_output)
+            prefix = status_root_prefix(repo) if entries else ""
+            if prefix:
+                entries = [
+                    (status_relative_path(name, prefix), x, y, state,
+                     status_relative_path(original, prefix) if original else None)
+                    for name, x, y, state, original in entries
+                ]
 
             changed: list[str] = []
             staged: list[str] = []

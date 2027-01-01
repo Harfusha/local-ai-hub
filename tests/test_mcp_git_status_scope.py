@@ -105,6 +105,21 @@ def git_status_loopback(tmp_path, monkeypatch):
             assert not thread.is_alive()
 
 
+def test_nested_git_root_scopes_real_http_and_mcp_paths(git_status_loopback, tmp_path):
+    root = tmp_path / "repo"
+    src = root / "src"
+    result, observed = git_status_loopback("./conflict.py", root=str(src))
+    assert observed["conflicts"] == ["conflict.py"]
+    assert observed["staged"] == ["old.py"]
+    assert observed["renames"] == []
+    assert result["conflicts"] == ["conflict.py"]
+    assert result["clean"] is False
+    clean, observed = git_status_loopback(None, root=str(root / "clean"), file_offset=0)
+    assert clean["entries"] == []
+    assert observed["conflicts"] == []
+    assert observed["staged"] == []
+
+
 @pytest.mark.parametrize("scope,find,renames,clean", [
     ("src/conflict.py", ["src/conflict.py"], [], False),
     ("src/old.py", [], [{"from": "src/old.py", "to": "dst/new.py", "kind": "rename"}], False),
