@@ -77,6 +77,18 @@ def test_research_dispatch_binds_export_and_requires_admission(tmp_path):
     assert len(calls) == 1
 
 
+def test_research_rejects_re_pinned_but_unsealed_approved_manifest(tmp_path):
+    run, approved, store = fixture(tmp_path)
+    data = json.loads(approved.read_text())
+    data["examples"][0]["sample"]["input"]["source"] += " changed"
+    approved.write_text(json.dumps(data), encoding="utf-8")
+    config = json.loads(run.read_text())
+    config["approved_manifest_sha256"] = hashlib.sha256(approved.read_bytes()).hexdigest()
+    run.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(ValueError, match="seal mismatch"):
+        preprocessing_research_contract(run, approved, target="qwen35_4b_q4_dflash2", model_store=store)
+
+
 def test_gemma_cannot_use_qwen_qlora_research(tmp_path):
     run_path, approved, store = fixture(tmp_path, target="gemma4_e2b_qat_q4")
     with pytest.raises(ValueError, match="Gemma QAT"):

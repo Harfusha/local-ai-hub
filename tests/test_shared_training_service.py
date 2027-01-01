@@ -86,6 +86,38 @@ def test_trainer_validates_the_same_manifest_bytes_it_parses(tmp_path, monkeypat
     assert reads == [manifest]
 
 
+def test_gemma_worker_rejects_unsealed_manifest_before_admission(job):
+    from tools.model_training.train_gemma_qat import train_gemma_qat
+
+    store, _, approved, _ = job
+    data = json.loads(approved.read_text())
+    data["examples"][0]["sample"]["input"]["source"] += " changed"
+    approved.write_text(json.dumps(data), encoding="utf-8")
+    calls = []
+    with pytest.raises(ValueError, match="seal mismatch"):
+        train_gemma_qat(base=store / "base", base_sha256="a" * 64, base_revision="a" * 40,
+                        approved=approved, approved_sha256=sha256_file(approved),
+                        output=store / "output", rank=2, alpha=2, epochs=1,
+                        learning_rate=.001, accumulation=1, max_length=32, seed=7,
+                        data_class="synthetic-fixture", model_store=store,
+                        admitted=lambda value: calls.append(value) or True)
+    assert calls == []
+
+
+def test_qwen_rejects_re_pinned_but_unsealed_approved_manifest(job):
+    from tools.model_training.shared_training_service import validate_qwen_shared_job
+
+    store, manifest, approved, _ = job
+    data = json.loads(approved.read_text())
+    data["examples"][0]["sample"]["input"]["source"] += " changed"
+    approved.write_text(json.dumps(data), encoding="utf-8")
+    config = json.loads(manifest.read_text())
+    config["approved_manifest_sha256"] = sha256_file(approved)
+    manifest.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(ValueError, match="seal mismatch"):
+        validate_qwen_shared_job(manifest, approved, model_store=store)
+
+
 def test_qwen_contract_uses_one_snapshot_per_manifest(job, monkeypatch):
     from pathlib import Path
     from tools.model_training.shared_training_service import validate_qwen_shared_job

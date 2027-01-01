@@ -9,6 +9,7 @@ from typing import Callable
 
 from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.training_orchestrator import TrainingOrchestrator
+from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
 
 from .artifact_identity import read_pinned_json, sha256_file
 from .epoch_checkpoint import base_snapshot_digest
@@ -34,6 +35,7 @@ def _preprocessing_inputs(manifest_path: Path, approved_path: Path, target: str)
     if not isinstance(meta, dict) or (meta.get("model_family"), meta.get("deployment_quantization")) != expected:
         raise ValueError("preprocessing target mismatch")
     approved = read_pinned_json(approved_path, manifest.get("approved_manifest_sha256", ""))
+    validate_pipeline_manifest(approved, task_type="preprocessing")
     training = manifest.get("training")
     if not isinstance(training, dict):
         raise ValueError("preprocessing training settings required")

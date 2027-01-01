@@ -124,22 +124,13 @@ def test_nonfinite_adapter_cannot_be_saved_or_merged(tmp_path):
 
 
 def test_synthetic_pipeline_export_to_cpu_qat_and_dev():
-    examples = []
-    for split in ("train", "dev", "test"):
-        source = f"Synthetic {split} module defines a validated field."
-        examples.append({"record_id": split, "group_id": split, "split": split,
-            "sample": {"input": {"source": source}, "contract_version": "card-v1", "model_version": "fixture",
-                       "provenance": {"source": "synthetic-fixture"}},
-            "events": [{"stage": "candidate", "task": "preprocessing", "proposal_schema_version": 1,
-                "input": {"source": source, "contract_version": "card-v1"}, "raw_output": "synthetic raw",
-                "reason": "Synthetic source checked.", "teacher_verified": True,
-                "validator_version": "fixture-v1",
-                "teacher": {"model": "fixture-teacher", "revision": "fixture-r1"}, "confidence": .9,
-                "evidence": [{"start": 0, "end": len(source), "quote": source}],
-                "ideal_output": '{"name":"card"}', "label": {"name": "card"}},
-                {"stage": "approved", "reviewer": "fixture", "reason": "Synthetic source checked.",
-                 "label": '{"name":"card"}'}]})
-    rows = export_preprocessing_sft_rows({"task_type": "preprocessing", "examples": examples})
+    from test_pipeline_export import _example, _seal
+
+    sources = {"train": "class Alpha: validates arithmetic addition and multiplication.",
+               "dev": "SELECT customer_id FROM invoices WHERE paid = true",
+               "test": "struct Pixel { unsigned char red, green, blue; };"}
+    examples = [_example(split, split, source) for split, source in sources.items()]
+    rows = export_preprocessing_sft_rows(_seal({"task_type": "preprocessing", "examples": examples}))
     model = Tiny()
     session = GemmaQATSession(model, rank=2, alpha=4)
     optimizer = torch.optim.AdamW(list(session.parameters()))

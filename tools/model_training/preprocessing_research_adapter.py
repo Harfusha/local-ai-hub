@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
 from .artifact_identity import artifact_sha256_map
 from .epoch_checkpoint import base_snapshot_digest
 from .manifest import load_run_manifest, validate_dataset_pair
@@ -44,6 +45,7 @@ def preprocessing_research_contract(run_manifest_path, approved_manifest_path, *
     run_sha, approved_sha = _sha(run_path), _sha(approved_path)
     config = load_run_manifest(run_path)
     approved = json.loads(approved_path.read_text(encoding="utf-8"))
+    validate_pipeline_manifest(approved, task_type="preprocessing")
     data_class = config.get("data_class")
     validate_preprocessing_data_class(approved, data_class)
     meta = config.get("preprocessing_target", {})
