@@ -276,11 +276,18 @@ receipt keeps `qualification_verified=false` and `activation_allowed=false`.
   load, or activate them. Its result hard-codes both readiness and promotion
   to false.
 
-An existing-owner install adapter for the three selected profiles is still
-missing. The portable primitive can stage only after an authorized caller
-supplies explicit existing artifact paths. The adapter must use the existing
-owner and lease, preserve rollback, verify runtime identity, and keep stage
-receipts separate from activation. Do not add a second model manager.
+`stage_qualified_stock_recipe` already connects a signed local plan to the
+selected-pack staging primitive. `prepare_qualified_stock_recipe` adds
+resource-gated native smoke; the preprocessing path can separately apply
+settings under explicit authorization. These routes consume the selected
+stock recipe and do not consume `ModelReleaseBundle` CAS receipts.
+
+A model-release-bundle adapter is still missing. It must prove the selected
+bundle preset, model/draft hashes, and route identity match the current signed
+stock plan before passing local CAS files to the existing staging owner. The
+runtime closure stays in its separately pinned portable manifest. Keep package
+staging, qualification, smoke, and activation receipts distinct; do not add a
+second model manager.
 
 Current Nomic local metadata lacks publisher/conversion provenance, and Qwen's
 draft has no source revision in the local pack; neither
