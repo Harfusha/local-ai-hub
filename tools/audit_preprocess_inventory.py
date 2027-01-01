@@ -421,6 +421,31 @@ def stored_vector_witness(database: Path, rag_database: Path, root: str, *, seco
         import numpy as np
         from local_ai_hub.rag_centroids import _decode_centroid_vector, _fine_cosine_scores
 
+        def decode(raw: object, expected: int | None = None) -> Any:
+            if isinstance(raw, bytes):
+                size, extra = divmod(len(raw), 4)
+                if extra:
+                    return None
+            elif isinstance(raw, str):
+                try:
+                    values = json.loads(raw)
+                except (ValueError, RecursionError):
+                    return None
+                # NumPy also accepts booleans, numeric strings and nested
+                # lists. Those are not valid stored embedding coordinates.
+                if type(values) is not list or any(type(v) not in (int, float) for v in values):
+                    return None
+                size = len(values)
+            else:
+                return None
+            if not 0 < size <= 8192 or (expected is not None and size != expected):
+                return None
+            with np.errstate(over="ignore", invalid="ignore"):
+                decoded = _decode_centroid_vector(raw, size, np)
+                if decoded is None or not 0.99 <= float(np.linalg.norm(decoded)) <= 1.01:
+                    return None
+            return decoded
+
         def connect(path: Path) -> sqlite3.Connection:
             con = sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True, timeout=1)
             con.execute("PRAGMA query_only=ON")
@@ -431,25 +456,29 @@ def stored_vector_witness(database: Path, rag_database: Path, root: str, *, seco
             row = projects.execute("SELECT workspace FROM projects WHERE root=?", (root,)).fetchone()
         if not row or not row[0]:
             return {**result, "status": "project_not_registered"}
+        # Keep both reads in the same snapshot. Oversized values remain
+        # part of the sample count without materializing them in Python.
+        payload = "CASE WHEN length(CAST(embedding AS BLOB)) <= 524288 THEN embedding END"
         with closing(connect(rag_database)) as rag:
+            rag.execute("BEGIN")
             first = rag.execute(
-                "SELECT embedding_space,embedding FROM chunks WHERE workspace=? "
+                f"SELECT embedding_space,{payload} FROM chunks WHERE workspace=? "
                 "AND embedding IS NOT NULL AND embedding_space<>'' LIMIT 1", (row[0],),
             ).fetchone()
             if not first:
                 return {**result, "status": "no_stored_vectors"}
-            raw = first[1]
-            dimension = len(raw) // 4 if isinstance(raw, (bytes, memoryview)) else len(json.loads(raw))
-            if not 0 < dimension <= 8192:
+            space, raw = first
+            if type(space) is not str or not space or space.strip() != space or "\x00" in space:
+                return {**result, "status": "invalid_embedding_space"}
+            query = decode(raw)
+            if query is None:
                 return {**result, "status": "invalid_query_vector"}
-            query = _decode_centroid_vector(raw, dimension, np)
-            if query is None or float(np.linalg.norm(query)) < 0.99:
-                return {**result, "status": "invalid_query_vector"}
+            dimension = int(query.size)
             rows = rag.execute(
-                "SELECT embedding FROM chunks WHERE workspace=? AND embedding_space=? "
+                f"SELECT {payload} FROM chunks WHERE workspace=? AND embedding_space COLLATE BINARY=? "
                 "AND embedding IS NOT NULL LIMIT 32", (row[0], first[0]),
             ).fetchall()
-        vectors = [v for (raw,) in rows if (v := _decode_centroid_vector(raw, dimension, np)) is not None]
+        vectors = [v for (raw,) in rows if (v := decode(raw, dimension)) is not None]
         if not vectors:
             return {**result, "status": "no_valid_vectors"}
         scores = _fine_cosine_scores(np.stack([query, *vectors]), query)

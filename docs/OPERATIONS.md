@@ -191,6 +191,13 @@ storage (float32-aligned bytes or a JSON array). These counts cannot prove
 vector values, dimensions, model identity or eligibility for cutover.
 Use a quiescent copy for comparisons between databases.
 
+For a separate scoring check, use `--stored-vector-witness --root <root>`
+with both databases. It samples up to 32 rows in one workspace and exact
+space. Only normalizable vectors with matching dimensions count as valid.
+The check accepts float32 bytes or flat numeric JSON arrays, up to 8,192
+coordinates and 512 KiB per value. It does not verify project ownership,
+model inference or retrieval quality.
+
 For a local operator count of standalone submissions, run
 `python -m tools.audit_preprocess_inventory <preprocess.sqlite3> --rag-database <rag.sqlite3> --standalone-inventory`.
 Use the selected retained database and its matching registry. Prefer quiescent
