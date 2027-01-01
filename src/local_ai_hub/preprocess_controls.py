@@ -19,6 +19,14 @@ from .project_config import ProjectPathPolicy
 OLDEST_FIRST_AFTER_SECONDS = 30 * 60
 OLDEST_FIRST_ORDER = "CASE WHEN updated_at<=? THEN updated_at END ASC NULLS LAST"
 
+# Slot admission and worker selection must agree on CPU redirects. A newer
+# scan alone cannot interrupt publication of an existing RAG snapshot.
+CPU_INDEX_REDIRECT_SQL = """CASE
+    WHEN phase='rag' THEN (inventory_completed_generation=0 AND inventory_request_generation>0) OR EXISTS (
+        SELECT 1 FROM file_refs f WHERE f.root=projects.root AND f.needs_hash=1)
+    ELSE inventory_request_generation>inventory_completed_generation
+END"""
+
 
 @lru_cache(maxsize=4096)
 def _slot_checkout_available(root: str, observation_window: int) -> bool:
@@ -345,7 +353,9 @@ class PreprocessControlsMixin(PreprocessState):
                           f"AND status IN ('queued','waiting') AND phase IN ({bindings}) THEN 0 ELSE 1 END")
             preference_args = (*workspace_focus, now, *phases)
         candidates = con.execute(
-            f"""SELECT root,status,phase,retry_after,next_check_at,last_error FROM projects
+            f"""SELECT root,status,phase,retry_after,next_check_at,last_error,
+                       {CPU_INDEX_REDIRECT_SQL} AS cpu_redirect
+                FROM projects
                WHERE paused=0 AND phase<>?
                  AND status IN ('queued','running','waiting','error')
                ORDER BY force_refresh DESC, {OLDEST_FIRST_ORDER},
@@ -407,18 +417,18 @@ class PreprocessControlsMixin(PreprocessState):
             candidates = runnable
             gpu_blocked = (callable(getattr(getattr(self, "scheduler", None), "background_allowed", None))
                            and self._scheduler_background_allowed() is False)
+
+            def cpu_ready(row: sqlite3.Row) -> bool:
+                return row["phase"] in self.CPU_INDEX_PHASES or bool(row["cpu_redirect"])
+
             candidates.sort(key=lambda row: (
                 not bool(locks.get(str(row["root"])) and locks[str(row["root"])].locked()),
-                cpu_index_only and row["phase"] not in self.CPU_INDEX_PHASES,
-                gpu_blocked and row["phase"] in {"rag", "file_card_enrichment"},
+                cpu_index_only and not cpu_ready(row),
+                gpu_blocked and row["phase"] in {"rag", "file_card_enrichment"} and not cpu_ready(row),
             ))
-            if not cpu_index_only and limit > 1 and not any(
-                row["phase"] in self.CPU_INDEX_PHASES for row in candidates[:limit]
-            ):
-                # GPU and CPU workers share project slots. Keep one slot for
-                # independent indexing even when older GPU work cannot run.
-                cpu_index = next((i for i, row in enumerate(candidates)
-                                  if row["phase"] in self.CPU_INDEX_PHASES), None)
+            if not cpu_index_only and limit > 1 and not any(cpu_ready(row) for row in candidates[:limit]):
+                # Keep one slot for independent indexing even when older GPU work cannot run.
+                cpu_index = next((i for i, row in enumerate(candidates) if cpu_ready(row)), None)
                 replace = next((i for i in range(min(limit, len(candidates)) - 1, -1, -1)
                                 if candidates[i]["root"] != preferred_root
                                 and not (locks.get(str(candidates[i]["root"]))

@@ -7,7 +7,9 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from .preprocess_state import PreprocessState, Registration, project_registration
 from .preprocess_write_actor import BatchRolledBackError, WriteOutcomeUnknown
-from .preprocess_controls import OLDEST_FIRST_AFTER_SECONDS, OLDEST_FIRST_ORDER, structured_synthesis_disabled
+from .preprocess_controls import (
+    CPU_INDEX_REDIRECT_SQL, OLDEST_FIRST_AFTER_SECONDS, OLDEST_FIRST_ORDER, structured_synthesis_disabled,
+)
 from .preprocess_card_store import (
     ENRICHABLE_DETERMINISTIC_MODELS,
     FILE_CARD_ENRICHMENT_BLOCKED,
@@ -392,11 +394,8 @@ class PreprocessSchedulerMixin(PreprocessState):
                    WHERE paused=0 AND retry_after<=?
                      AND status IN ('queued','running')
                      AND phase IN ('inventory', 'hash', 'code_index', 'deterministic', 'lexical', 'rag', 'files', 'serena_optional', 'file_card_enrichment', 'modules', 'project', 'hot_queries', 'diagnostics')
-                     AND (?=0 OR phase IN (""" + ",".join("?" for _ in cpu_phases) + """
-                          ) OR (inventory_request_generation>inventory_completed_generation
-                                AND (phase<>'rag' OR inventory_completed_generation=0))
-                            OR (phase='rag' AND EXISTS (
-                                SELECT 1 FROM file_refs f WHERE f.root=projects.root AND f.needs_hash=1))) """
+                     AND (?=0 OR phase IN (""" + ",".join("?" for _ in cpu_phases) + f"""
+                          ) OR {CPU_INDEX_REDIRECT_SQL}) """
                 + "ORDER BY " + order_sql + " LIMIT ?",
                 (now, int(cpu_index_only), *cpu_phases, *order_params, self._selection_candidate_limit()),
             ).fetchall()

@@ -22,10 +22,12 @@ While background work is suspended, a late watcher event confined to ignored dir
 
 When a source needs hashing during RAG processing, the scheduler can send
 the project back through hashing and code indexing before the remaining
-embedding batches finish. A CPU indexing slot may request this repair. It
-cannot run an embedding batch. A newer watcher request remains queued for
-a subsequent inventory. Pausing, replacing the project, or scheduling a retry
-before the transition prevents the old step from changing the phase.
+embedding batches finish. When GPU work is blocked, the scheduler gives
+this repair the same slot priority as other CPU indexing work. A held
+project slot, pause or retry deadline still takes precedence. The CPU
+indexing worker cannot run an embedding batch. A newer watcher request
+remains queued for a subsequent inventory. Replacing the project prevents
+the old step from changing the phase.
 Check semantic coverage separately after the code graph updates.
 
 When a missing file reappears during RAG cleanup, the Hub requests a new
