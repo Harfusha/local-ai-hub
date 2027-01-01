@@ -85,6 +85,10 @@ def verify_staged_nomic_shadow_coverage(
     state = Path(build_config["server"]["state_dir"]).absolute()
     if (type(staged_result) is not dict or staged_result.get("success") is not True
             or staged_result.get("owner_receipt_verified") is not True
+            or staged_result.get("standalone_inventory_verified") is not True
+            or type(staged_result.get("standalone_receipt_count")) is not int
+            or type(staged_result.get("workspace_count")) is not int
+            or staged_result.get("full_coverage_verified") is not False
             or staged_result.get("candidate_only") is not True
             or staged_result.get("production_authorized") is not False
             or staged_result.get("activation_allowed") is not False):
@@ -94,6 +98,10 @@ def verify_staged_nomic_shadow_coverage(
     binding = staged_result.get("artifact_binding")
     if type(identity) is not dict or type(terminal) is not dict or type(binding) is not dict:
         raise ValueError("Nomic staged identity or terminal binding unavailable")
+    if (binding.get("candidate_only") is not True
+            or binding.get("production_authorized") is not False
+            or binding.get("activation_allowed") is not False):
+        raise ValueError("Nomic staged artifact binding is not candidate-only")
     device = identity.get("device")
     if device not in ("cpu", "cuda:0"):
         raise ValueError("Nomic staged device invalid")
@@ -149,7 +157,8 @@ def verify_staged_nomic_shadow_coverage(
                 raw_content_sha256,indexed_input_sha256,content_bytes,updated_at_ns
                 FROM rag_original_sources ORDER BY workspace,source_id""").fetchall()
             keys = {(r[0], r[1]) for r in rows}
-            if keys != set(source_snapshot) or len(keys) != len(rows):
+            if (keys != set(source_snapshot) or len(keys) != len(rows)
+                    or len(rows) != staged_result["standalone_receipt_count"]):
                 raise ValueError("Nomic staged original source roster differs")
             receipts = []
             for workspace, root in workspace_roots.items():
@@ -187,6 +196,7 @@ def verify_staged_nomic_shadow_coverage(
                 ("stored roster", _meta(new, "nomic_shadow_final_source_roster_sha256"), roster),
                 ("stored terminal", _meta(new, "nomic_shadow_final_terminal_receipt_sha256"), terminal_sha),
                 ("stored binding", _meta(new, "nomic_shadow_final_artifact_binding_sha256"), binding_sha),
+                ("producer roster", staged_result.get("source_roster_sha256"), roster),
                 ("receipt roster", binding.get("source_roster_sha256"), roster),
                 ("receipt terminal", binding.get("terminal_receipt_sha256"), terminal_sha),
                 ("receipt binding", binding.get("artifact_binding_sha256"), binding_sha),

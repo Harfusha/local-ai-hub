@@ -2,6 +2,8 @@ from contextlib import closing
 import hashlib
 import sqlite3
 
+import pytest
+
 from local_ai_hub.nomic_shadow_producer import produce_nomic_shadow_final_index_set
 from local_ai_hub.rag_workspaces import _write_original_document_source
 from tests.test_audit_round3_rag import FixtureEmbeddings, FixtureStore
@@ -45,7 +47,8 @@ class _LazyCandidate(_CandidateSQLiteFixture):
             con.commit()
 
 
-def test_project_only_stage_verifies_empty_standalone_inventory(tmp_path):
+@pytest.fixture
+def project_only_stage(tmp_path):
     config, store, root = _project_store(tmp_path)
     # Establish the canonical schema through its writer, then remove only
     # this synthetic source. Missing schema alone cannot prove an empty set.
@@ -67,6 +70,36 @@ def test_project_only_stage_verifies_empty_standalone_inventory(tmp_path):
         owner=_Owner(), deadline=123.0,
         store_factory=lambda config, **kwargs: _LazyCandidate(config, source=store))
     assert result["success"], result
+    return config, result, root, store, legacy_before
+
+
+def test_project_only_stage_rejects_contradictory_summary_or_binding(project_only_stage):
+    config, result, root, _, _ = project_only_stage
+    binding = result["artifact_binding"]
+    accepted = []
+    for key, value in (
+        ("workspace_count", True),
+        ("standalone_receipt_count", False),
+        ("standalone_receipt_count", 1),
+        ("standalone_inventory_verified", False),
+        ("source_roster_sha256", "0" * 64),
+        ("full_coverage_verified", True),
+        ("artifact_binding", {**binding, "candidate_only": False}),
+        ("artifact_binding", {**binding, "activation_allowed": True}),
+        ("artifact_binding", {**binding, "production_authorized": True}),
+    ):
+        try:
+            verify_staged_nomic_shadow_coverage(
+                config, staged_result={**result, key: value},
+                workspace_roots={"project-only": str(root)}, source_snapshot={})
+        except ValueError:
+            continue
+        accepted.append(key)
+    assert not accepted, accepted
+
+
+def test_project_only_stage_verifies_empty_standalone_inventory(project_only_stage):
+    config, result, root, store, legacy_before = project_only_stage
     report = verify_staged_nomic_shadow_coverage(
         config, staged_result=result, workspace_roots={"project-only": str(root)}, source_snapshot={})
     assert report["coverage_verified"] is True
