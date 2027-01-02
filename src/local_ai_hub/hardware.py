@@ -382,14 +382,32 @@ def _intel() -> list[dict[str, Any]]:
         data = json.loads(cp.stdout)
     except Exception:
         return []
-    devices = data.get("device_list", data if isinstance(data, list) else [])
+    devices = data.get("device_list", []) if isinstance(data, dict) else data
     out: list[dict[str, Any]] = []
-    if isinstance(devices, list):
-        for item in devices:
-            if isinstance(item, dict):
-                name = str(item.get("device_name") or item.get("name") or "Intel GPU")
-                vram_mb = int(item.get("memory_physical_size_byte", 0) or 0) // (1024 * 1024)
-                out.append({"vendor": "intel", "name": name, "vram_mb": vram_mb, "backend": "oneapi", "integrated": _is_integrated_gpu("intel", name, vram_mb), "shared_memory": _is_integrated_gpu("intel", name, vram_mb)})
+    if not isinstance(devices, list):
+        return out
+    for item in devices:
+        if not isinstance(item, dict):
+            continue
+        raw_name = item.get("device_name") or item.get("name")
+        named = isinstance(raw_name, str) and bool(raw_name.strip())
+        name = raw_name if named else "Intel GPU"
+        memory = item.get("memory_physical_size_byte")
+        if isinstance(memory, str) and re.fullmatch(r"[0-9]{1,20}", memory.strip()):
+            memory = int(memory)
+        row = {"vendor": "intel", "name": name, "backend": "oneapi"}
+        if type(memory) is int and 0 <= memory < 2**64:
+            vram_mb = memory // (1024 * 1024)
+            integrated = _is_integrated_gpu("intel", name, vram_mb)
+            row.update(vram_mb=vram_mb, integrated=integrated, shared_memory=integrated)
+        elif named:
+            # Missing/invalid memory is not a zero-byte integrated device.
+            kind = _intel_gpu_kind(_device_name_key(name))
+            if kind != "unknown":
+                row.update(integrated=kind == "integrated", shared_memory=kind == "integrated")
+        else:
+            continue
+        out.append(row)
     return out
 
 

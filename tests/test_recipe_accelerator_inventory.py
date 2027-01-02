@@ -195,6 +195,103 @@ def test_amd_family_stays_unknown_when_agent_mapping_is_ambiguous(monkeypatch, a
     assert match_portable_capability(target, snapshot)["status"] == "unknown"
 
 
+def _mock_intel_tools(monkeypatch, response):
+    import json
+
+    monkeypatch.setattr(hardware.shutil, "which", lambda name: "xpu-smi" if name == "xpu-smi" else None)
+    monkeypatch.setattr(
+        hardware, "_run",
+        lambda command, timeout=2.5: subprocess.CompletedProcess(command, 0, json.dumps(response), ""),
+    )
+
+
+def test_intel_unavailable_provider_stays_empty(monkeypatch):
+    monkeypatch.setattr(hardware.shutil, "which", lambda name: None)
+    assert hardware._intel() == []
+    monkeypatch.setattr(hardware.shutil, "which", lambda name: "xpu-smi")
+    for result in (None, subprocess.CompletedProcess([], 1, "failed", ""),
+                   subprocess.CompletedProcess([], 0, "not json", "")):
+        monkeypatch.setattr(hardware, "_run", lambda *args, **kwargs: result)
+        assert hardware._intel() == []
+
+
+def test_intel_discovery_accepts_both_reported_device_list_shapes(monkeypatch):
+    devices = [
+        {"device_name": "Intel Arc A770", "memory_physical_size_byte": 8 * 1024**3},
+        {"name": "Intel Arc Graphics", "memory_physical_size_byte": str(512 * 1024**2)},
+    ]
+    expected = [
+        {"vendor": "intel", "name": "Intel Arc A770", "vram_mb": 8192, "backend": "oneapi",
+         "integrated": False, "shared_memory": False},
+        {"vendor": "intel", "name": "Intel Arc Graphics", "vram_mb": 512, "backend": "oneapi",
+         "integrated": True, "shared_memory": True},
+    ]
+    for response in ({"device_list": devices}, devices):
+        _mock_intel_tools(monkeypatch, response)
+        assert hardware._intel() == expected
+
+
+def test_intel_discovery_ignores_non_device_json(monkeypatch):
+    for response in (None, True, 123, "unavailable", {}, {"device_list": "N/A"}, [None, 42, {}]):
+        _mock_intel_tools(monkeypatch, response)
+        assert hardware._intel() == []
+
+
+def test_intel_invalid_memory_stays_unknown_and_other_devices_survive(monkeypatch):
+    prefix = {"vendor": "intel", "name": "Intel GPU", "backend": "oneapi"}
+    valid = {"name": "Intel Arc A770", "memory_physical_size_byte": str(8 * 1024**3)}
+    invalid = (None, True, -1, 1.5, "N/A", "nan", "", 2**64, str(2**64))
+    for value in invalid:
+        _mock_intel_tools(monkeypatch, {"device_list": [
+            {"name": "Intel GPU", "memory_physical_size_byte": value}, valid,
+        ]})
+        first, second = hardware._intel()
+        assert first == prefix
+        assert second == {"vendor": "intel", "name": "Intel Arc A770", "backend": "oneapi",
+                          "vram_mb": 8192, "integrated": False, "shared_memory": False}
+    _mock_intel_tools(monkeypatch, {"device_list": [
+        {"name": "Intel Arc Graphics"}, {"name": "Intel Arc A770", "memory_physical_size_byte": "N/A"},
+        {"memory_physical_size_byte": "N/A"},
+    ]})
+    assert hardware._intel() == [
+        {"vendor": "intel", "name": "Intel Arc Graphics", "backend": "oneapi",
+         "integrated": True, "shared_memory": True},
+        {"vendor": "intel", "name": "Intel Arc A770", "backend": "oneapi",
+         "integrated": False, "shared_memory": False},
+    ]
+
+
+def test_optional_intel_probe_does_not_lose_cpu_or_amd_fallback(monkeypatch):
+    amd = {"vendor": "amd", "name": "AMD Radeon 780M Graphics", "backend": "windows",
+           "integrated": True, "shared_memory": True, "vram_mb": 512}
+    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * 1024**3, 8 * 1024**3))
+    monkeypatch.setattr(hardware, "_nvidia", lambda: [])
+    monkeypatch.setattr(hardware, "_amd", lambda: [])
+    monkeypatch.setattr(hardware, "_generic_windows", lambda: [dict(amd)])
+    monkeypatch.setattr(hardware, "_windows_npus", lambda: [])
+    monkeypatch.setattr(hardware, "_openvino_devices", lambda: [])
+    monkeypatch.setattr(hardware, "sys_platform", lambda: "win32")
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(hardware.platform, "version", lambda: "fixture")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(hardware.platform, "processor", lambda: "AMD fixture")
+    monkeypatch.setattr(hardware.os, "cpu_count", lambda: 8)
+    for response in ("unavailable", {"device_list": [{"memory_physical_size_byte": "N/A"}]}):
+        _mock_intel_tools(monkeypatch, response)
+        snapshot = hardware._detect_hardware_snapshot.__wrapped__("auto", False, 0)
+        assert snapshot["cpu"] == {"name": "AMD fixture", "logical_cores": 8}
+        assert snapshot["ram"] == {"total_gb": 16.0, "available_gb": 8.0}
+        assert snapshot["gpus"] == [amd] and snapshot["npus"] == []
+        assert snapshot["openvino_devices"] == []
+        config = hardware.profile_overrides("auto", snapshot)
+        assert config["models"]["embedding_device"] == "cpu"
+        assert config["models"]["embedding_backend"] == "llama_cpp"
+        assert config["preprocessing"]["model"] == "gemma4:e2b-it-qat-q4_0"
+        assert config["background_gpu"]["enabled"] is False
+        assert config["background_gpu"]["cpu_fallback_enabled"] is True
+        assert config["ollama"]["enable_vulkan"] is False
+
+
 def test_apple_soc_family_connects_to_metal_matcher(monkeypatch):
     monkeypatch.setattr(hardware, "sys_platform", lambda: "darwin")
     monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
