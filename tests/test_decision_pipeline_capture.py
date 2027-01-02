@@ -32,6 +32,7 @@ def _app(tmp_path: Path, monkeypatch, *, enabled: bool, personal: bool = True, s
     observed = []
     app.training_collector = SimpleNamespace(
         personal_roots=frozenset({str(root.resolve())}) if personal else frozenset(),
+        decision_personal_roots=frozenset({str(root.resolve())}) if personal else frozenset(),
         observe_metadata=observed.append,
     )
     app.laya_candidates = SimpleNamespace(
@@ -240,3 +241,93 @@ def test_decision_capture_rejects_missing_or_conflicting_git_project_identity(tm
         assert result["capture_status"] == "not_eligible"
     assert writes == []
     assert observed == ["laya", "laya"]
+
+
+def test_decision_typed_capture_does_not_require_or_expand_retrieval_scope(tmp_path, monkeypatch):
+    import os
+
+    from local_ai_hub import retrieval_candidates
+    from local_ai_hub.app_laya_runtime import _capture_typed_decision_example
+    from local_ai_hub.laya_training_collector import LayaTrainingCollector
+
+    roots = {name: tmp_path / name for name in
+             ("local-ai-hub", "manual-approved", "unapproved", "unregistered", "scan2cad", "woodtycoon")}
+    for root in roots.values():
+        (root / ".git").mkdir(parents=True)
+    project_id = "11111111-1111-4111-8111-111111111111"
+    monkeypatch.setattr(retrieval_candidates, "project_scope_id", lambda *_: project_id)
+    monkeypatch.setattr(retrieval_candidates, "read_git_project_id", lambda *_: project_id)
+    store = ModelPipelineStore(tmp_path / "model-training" / "pipeline.sqlite3")
+    collector = LayaTrainingCollector(
+        enabled=True, mode="personal",
+        personal_roots=[str(roots[name]) for name in ("local-ai-hub", "unapproved", "woodtycoon")],
+        manual_personal_roots=[str(roots[name]) for name in ("manual-approved", "unregistered")],
+    )
+    app = SimpleNamespace(
+        config={"training_capture": {"enabled": True, "mode": "personal", "decision_text_enabled": True}},
+        training_collector=collector, model_pipeline=store,
+    )
+    def capture(name):
+        return _capture_typed_decision_example(
+            app,
+            request=SimpleNamespace(session_id="session-1", task_id=f"task-{name}",
+                                    category=SimpleNamespace(value="context_budget"),
+                                    options=("compact", "standard"), repository_id="repo-1",
+                                    evidence_ids=()),
+            task=object(), root=os.path.normcase(str(roots[name].resolve())),
+            features={"current_tokens": 1200}, baseline={"suggestion": "standard"},
+            decision=SimpleNamespace(status=SimpleNamespace(value="ok"), suggestion="standard",
+                                     reason_codes=("MODEL_UNAVAILABLE",)),
+            model_revision=None, content={"task_input": "fixture request context"},
+        )
+
+    # Complete registered scope must be established first.
+    assert capture("local-ai-hub") == ("not_eligible", None)
+    collector.restrict_personal_roots([str(roots[name]) for name in
+                                      ("local-ai-hub", "manual-approved", "unapproved", "scan2cad")])
+    assert collector.personal_roots == frozenset()
+    assert collector._personal_code_routes == {}
+    for name in ("unapproved", "unregistered", "scan2cad", "woodtycoon"):
+        assert capture(name) == ("not_eligible", None)
+    for name in ("local-ai-hub", "manual-approved"):
+        assert not collector.content_allowed(roots[name])
+        status, record_id = capture(name)
+        assert status == "captured"
+        row = store.get_record(record_id, retrieval_authorized=True)
+        assert row["stage"] == "raw"
+        assert set(row["sample"]["input"]) == {"features", "baseline"}
+        assert row["sample"]["quality"] == {"status": "unreviewed"}
+        assert capture(name) == ("duplicate", record_id)
+    assert len(store.list_teacher_queue()) == 2
+
+    # A configured collector cannot bypass capture mode or enrolled Git identity.
+    monkeypatch.setattr(retrieval_candidates, "read_git_project_id", lambda *_: None)
+    assert capture("local-ai-hub") == ("not_eligible", None)
+    monkeypatch.setattr(retrieval_candidates, "read_git_project_id", lambda *_: project_id)
+    for enabled, mode in ((False, "personal"), (True, "metadata")):
+        inactive = LayaTrainingCollector(enabled=enabled, mode=mode,
+                                         personal_roots=[str(roots["local-ai-hub"])])
+        inactive.restrict_personal_roots([str(roots["local-ai-hub"])])
+        app.training_collector = inactive
+        assert capture("local-ai-hub") == ("not_eligible", None)
+    app.training_collector = collector
+
+    # Incomplete registry readback revokes even the typed-only scope.
+    collector.restrict_personal_roots(())
+    assert capture("local-ai-hub") == ("not_eligible", None)
+    assert len(store.list_teacher_queue()) == 2
+
+    # Ordinary separately approved code-root and optional text behavior is unchanged.
+    code_root = roots["local-ai-hub"] / "src"
+    code_root.mkdir()
+    with_code = LayaTrainingCollector(
+        enabled=True, mode="personal", personal_roots=[str(roots["local-ai-hub"])],
+        personal_code_roots=[str(code_root)],
+    )
+    with_code.restrict_personal_roots([str(roots["local-ai-hub"])])
+    app.training_collector = with_code
+    status, record_id = capture("local-ai-hub")
+    assert status == "captured"
+    assert store.get_record(record_id, retrieval_authorized=True)["sample"]["input"]["text"] == (
+        "fixture request context")
+    assert len(store.list_teacher_queue()) == 3

@@ -210,6 +210,9 @@ class LayaTrainingCollector:
             resolved for root in (*personal_roots, *manual_personal_roots)
             if (resolved := _canonical_personal_root(root)) is not None
         ) if self.enabled and self.mode == "personal" else frozenset()
+        # Typed Decision capture binds registered project roots independently of retrieval code paths.
+        self._requested_personal_roots = requested_roots
+        self.decision_personal_roots: frozenset[str] = frozenset()
         code_routes: dict[str, set[str]] = {}
         for item in personal_code_roots if requested_roots else ():
             code_root = _canonical_personal_root(item)
@@ -254,6 +257,7 @@ class LayaTrainingCollector:
             and (Path(canonical).name.casefold() in _APPROVED_PERSONAL_ROOT_NAMES
                  or canonical in self._manual_personal_roots)
         )
+        self.decision_personal_roots = self._requested_personal_roots & registered
         self._personal_code_routes = {
             root: paths for root, paths in self._personal_code_routes.items() if root in registered
         }

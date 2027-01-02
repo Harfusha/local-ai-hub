@@ -142,7 +142,7 @@ def _capture_typed_decision_example(
 
     config = getattr(app, "config", {})
     capture_cfg = config.get("training_capture", {}) if isinstance(config, Mapping) else {}
-    roots = getattr(collector, "personal_roots", ())
+    roots = getattr(collector, "decision_personal_roots", ())
     session_id = getattr(request, "session_id", None)
     if (not isinstance(capture_cfg, Mapping) or capture_cfg.get("enabled") is not True
             or capture_cfg.get("mode") != "personal" or not isinstance(roots, (set, frozenset, tuple, list))
@@ -194,7 +194,10 @@ def _capture_typed_decision_example(
     }
     from .training_capture import capture_payload_is_safe
 
-    if capture_cfg.get("decision_text_enabled") is True:
+    # Typed-only root enrollment must not widen the existing optional text scope.
+    text_roots = getattr(collector, "personal_roots", ())
+    if (capture_cfg.get("decision_text_enabled") is True
+            and isinstance(text_roots, (set, frozenset, tuple, list)) and root in text_roots):
         from .tfidf_decisions import decision_text
 
         text = decision_text(content)
