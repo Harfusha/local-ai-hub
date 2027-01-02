@@ -565,8 +565,12 @@ fn background_worker_parts(locale: settings::Locale, snapshot: Option<&Value>) -
     let cpu = &status["cpu_fallback"];
     let mut parts = Vec::new();
     let mut verified_gpu_model = None;
-    let gpu_absent = status["lease"] == false && status["server_online"] == false;
-    if !gpu_absent {
+    // A held qualification Job is outside the ordinary worker inventory.
+    let cleanup_unconfirmed = status["cleanup_unconfirmed"] == true;
+    let gpu_absent = !cleanup_unconfirmed && status["lease"] == false && status["server_online"] == false;
+    if cleanup_unconfirmed {
+        parts.push(t("Worker cleanup unconfirmed").into());
+    } else if !gpu_absent {
         let backend = match (accelerator["reason"].as_str(), accelerator["device"].as_str()) {
             (Some("verified_owned_cuda_device"), Some("CUDA0")) => Some("llama.cpp-cuda"),
             (Some("verified_owned_sycl_device"), Some(device)) if device.starts_with("SYCL") => Some("llama.cpp-sycl"),
@@ -598,7 +602,7 @@ fn background_worker_parts(locale: settings::Locale, snapshot: Option<&Value>) -
             parts.push(t("CPU worker unverified").into());
         }
     }
-    let active = status["active"].as_u64();
+    let active = if cleanup_unconfirmed { None } else { status["active"].as_u64() };
     if gpu_absent && cpu_absent && active == Some(0) {
         parts.push(t(if status["enabled"] == false && cpu["enabled"] == false { "Workers disabled" } else { "No worker loaded" }).into());
     } else if let Some(active) = active {
@@ -633,7 +637,7 @@ fn background_worker_parts(locale: settings::Locale, snapshot: Option<&Value>) -
             // Startup state is route-specific. A foreign model's circuit is
             // not the configured primary's blocker. Never show a stale
             // retry interval as a current countdown.
-            if !stale && status["enabled"] == true && status["startup_circuit_model"].as_str() == Some(configured) {
+            if !stale && !cleanup_unconfirmed && status["enabled"] == true && status["startup_circuit_model"].as_str() == Some(configured) {
                 let retry = status["retry_after_seconds"].as_f64().filter(|seconds| seconds.is_finite() && *seconds > 0.0 && *seconds <= 86400.0);
                 if status["startup_circuit_open"] == true && status["startup_recovery_used"] == true {
                     parts.push(t("GPU startup blocked after failures").into());

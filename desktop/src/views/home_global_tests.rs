@@ -983,6 +983,94 @@ fn background_worker_summary_never_labels_unverified_or_foreign_models_as_loaded
     }
 }
 
+fn background_cleanup_hold_sample() -> Value {
+    // Actual paired-cleanup status: ordinary server is hidden but the separate
+    // owned Job has not been proven drained.
+    json!({"background_gpu":{
+        "enabled":true, "model":"configured-q4", "lease":false,
+        "server_online":false, "ready":false, "active":0, "cleanup_unconfirmed":true,
+        "preprocessing_accelerator":{"preferred":"cuda","qualified":false,
+            "reason":"paired_qualification_cleanup_unconfirmed","device":null},
+        "models":[],
+        "cpu_fallback":{"enabled":true,"server_online":false,"capacity_reserved":false,"cleanup_unconfirmed":false},
+        "startup_circuit_model":"configured-q4","retry_after_seconds":12.1
+    }})
+}
+
+#[test]
+fn background_worker_cleanup_hold_never_reports_idle_or_loaded() {
+    let mut snapshot = background_cleanup_hold_sample();
+    for locale in [settings::Locale::English, settings::Locale::Czech] {
+        let t = |label| translations::text(locale, label);
+        let (worker, active) = background_worker_summary(locale, Some(&snapshot)).unwrap();
+        assert_eq!(active, None);
+        assert!(worker.contains(t("Worker cleanup unconfirmed")));
+        assert!(worker.contains(&format!("{}: configured-q4", t("Configured model"))));
+        assert!(!worker.contains(t("No worker loaded")));
+        assert!(!worker.contains(t("Workers disabled")));
+        assert!(!worker.contains(t("Last verified load")));
+        assert!(!worker.contains(t("Active jobs")));
+        assert!(!worker.contains(&t("GPU startup deferred: {seconds} s").replace("{seconds}", "13")));
+    }
+
+    // Independently verified CPU remains visible; stale GPU fields cannot
+    // override the explicit cleanup hold.
+    snapshot["background_gpu"]["cpu_fallback"]["server_online"] = json!(true);
+    snapshot["background_gpu"]["cpu_fallback"]["capacity_reserved"] = json!(true);
+    snapshot["background_gpu"]["lease"] = json!(true);
+    snapshot["background_gpu"]["server_online"] = json!(true);
+    snapshot["background_gpu"]["preprocessing_accelerator"] = json!({
+        "preferred":"cuda","qualified":true,"reason":"verified_owned_cuda_device","device":"CUDA0"
+    });
+    snapshot["background_gpu"]["models"] = json!([{
+        "name":"configured-q4","model":"configured-q4","status":"loaded","backend":"llama.cpp-cuda"
+    }]);
+    let (worker, active) = background_worker_summary(settings::Locale::English, Some(&snapshot)).unwrap();
+    assert_eq!(active, None);
+    assert!(worker.contains("Worker cleanup unconfirmed") && worker.contains("CPU worker online"));
+    assert!(!worker.contains("Last verified load"));
+
+    snapshot["snapshot_cached"] = json!(true);
+    let stale = background_worker_summary(settings::Locale::English, Some(&snapshot)).unwrap();
+    assert_eq!(stale.1, None);
+    assert!(stale.0.ends_with("Last reported"));
+
+    // Explicit confirmed cleanup restores the ordinary verified state.
+    snapshot["snapshot_cached"] = json!(false);
+    snapshot["background_gpu"]["cleanup_unconfirmed"] = json!(false);
+    let verified = background_worker_summary(settings::Locale::English, Some(&snapshot)).unwrap();
+    assert_eq!(verified.1, Some(0));
+    assert!(verified.0.contains("configured-q4 · CUDA0 · Last verified load"));
+}
+
+#[test]
+fn overview_background_cleanup_hold_never_reports_false_idle() {
+    let mut snapshot = observed();
+    snapshot["overview_resident_models"] = json!({"success": true, "loaded_models": []});
+    snapshot["observability"]["active_request_count"] = json!(0);
+    snapshot["observability"]["active_requests"] = json!([]);
+    snapshot["scheduler"]["inflight"] = json!(0);
+    snapshot["scheduler"]["inflight_jobs"] = json!([]);
+    snapshot["scheduler"]["pending_jobs_total"] = json!(0);
+    snapshot["scheduler"]["pending_jobs"] = json!([]);
+    snapshot["background_gpu"] = background_cleanup_hold_sample()["background_gpu"].clone();
+    for locale in [settings::Locale::English, settings::Locale::Czech] {
+        let t = |label| translations::text(locale, label);
+        let (worker, _) = background_worker_summary(locale, Some(&snapshot)).unwrap();
+        let status = format!("{}: {worker}", t("Background worker"));
+        for width in [800.0, 1200.0] {
+            let mut desktop = app(snapshot.clone());
+            desktop.locale = locale;
+            let output = frame(&mut desktop, &context(), egui::vec2(width, 1800.0), vec![], false);
+            let visible = labels(&output);
+            assert!(visible.contains(&status.as_str()), "missing cleanup status {visible:?}");
+            assert!(visible.contains(&t("No API or scheduler work reported")));
+            assert!(!visible.contains(&t("No current work reported")));
+            assert!(desktop.pending.is_none());
+        }
+    }
+}
+
 #[test]
 fn overview_shows_isolated_worker_when_main_inventory_empty_without_false_idle_badge() {
     let mut snapshot = observed();

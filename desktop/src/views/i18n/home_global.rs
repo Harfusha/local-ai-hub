@@ -98,6 +98,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Background worker", "Zpracování na pozadí"),
     ("Last verified load", "Naposledy ověřené načtení"),
     ("GPU worker unverified", "GPU proces neověřen"),
+    ("Worker cleanup unconfirmed", "Ukončení procesu nepotvrzeno"),
     ("CPU worker online", "CPU proces běží"),
     ("CPU worker unverified", "CPU proces neověřen"),
     ("Workers disabled", "Zpracování vypnuto"),
