@@ -1,5 +1,7 @@
 # Local AI Hub — contributor and agent guide
 
+Complete the current end-to-end capability in the installed Hub before expanding scope; prioritize turning merged source into a working runtime over new advisory gates, receipts, and benchmark matrices. Keep only the resource and compatibility checks needed for genuine runtime safety.
+
 ## Start with the checked-out source
 
 This file governs work **on this repository**. Instructions generated for a
