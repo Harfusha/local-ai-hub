@@ -322,7 +322,7 @@ def test_cpu_rechecks_publication_after_cleanup(monkeypatch, split, change):
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda:0"])
-def test_managed_route_requires_one_reviewed_dataset_and_distinct_receipts(monkeypatch, device):
+def test_managed_route_uses_configured_cuda_and_cpu_receipts(monkeypatch, device):
     from local_ai_hub import model_capability_matrix as matrix
     from local_ai_hub.nomic_managed_retrieval import qualified_nomic_retrieval_route
 
@@ -393,7 +393,11 @@ def test_managed_route_requires_one_reviewed_dataset_and_distinct_receipts(monke
     def dispatch(owner, texts, **kwargs):
         assert owner is service.embeddings and service._embedding_candidate_route_calls == 1
         assert kwargs["expected_device"] == device and not kwargs["cancel_event"].is_set()
-        calls.append(kwargs["retrieval_route"]["qualification_id"])
+        route = kwargs["retrieval_route"]
+        if device == "cuda:0":
+            assert "qualification_id" not in route
+            assert "paired_qualification_id" not in route
+        calls.append(route["operation"])
         return {"success": True}
 
     monkeypatch.setattr(nomic_candidate_execution, "_run_owned_nomic", dispatch)
@@ -408,8 +412,13 @@ def test_managed_route_requires_one_reviewed_dataset_and_distinct_receipts(monke
         with execution_budget_scope(budget):
             query = service.embed(["alpha"], query=True, language="cs")
             chunks = service.prepare_nomic_document_chunks(["alpha"], language="cs", splitter=lambda: None)
-        assert query["success"] is allowed and chunks["success"] is allowed, (query, chunks)
-        assert calls == (["query", "document"] if allowed else [])
+        features = cfg.get("features")
+        configured_enabled = ("features" not in cfg or
+                              (isinstance(features, dict) and features.get("rag", True) is True
+                               and features.get("local_models", True) is True))
+        expected = configured_enabled if device == "cuda:0" else allowed
+        assert query["success"] is expected and chunks["success"] is expected, (query, chunks)
+        assert calls == (["query", "document"] if expected else [])
         assert service._embedding_candidate_route_calls == service._embedding_route_calls == 0
 
     through_service(True)

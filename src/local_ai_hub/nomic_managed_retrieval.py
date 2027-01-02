@@ -8,7 +8,7 @@ from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
 from .nomic_managed_preset import NOMIC_Q5_SHA256
 from .nomic_retrieval_config import (
     declared_nomic_device, nomic_cpu_retrieval_declared, nomic_cpu_retrieval_space_id,
-    nomic_cuda_retrieval_declared, nomic_cuda_retrieval_space_id,
+    nomic_cuda_owner_config, nomic_cuda_retrieval_declared, nomic_cuda_retrieval_space_id,
     nomic_cuda_runtime_fingerprint,
     parse_nomic_cpu_runtime_receipt,
 )
@@ -36,6 +36,64 @@ def _reviewed_pair_matches(evidence: dict[str, Any], query_id: str, document_id:
     return (query[0]["dataset_hash"] == document[0]["dataset_hash"]
             and query[0].get("paired_qualification_id", document_id) == document_id
             and document[0].get("paired_qualification_id", query_id) == query_id)
+
+
+def configured_nomic_retrieval_route(config: dict[str, Any], *, operation: str,
+                                     language: str | None = None) -> dict[str, Any] | None:
+    """Resolve an explicitly configured production route without quality receipts.
+
+    This describes the declared backend and pinned artifact only. The caller still
+    has to establish owner identity, runtime readiness, resource admission and
+    successful execution before using the route.
+    """
+    if operation not in {"query", "document"}:
+        return None
+    language = language.strip().casefold() if isinstance(language, str) and language.strip() else "und"
+    try:
+        if declared_nomic_device(config) != "cuda:0":
+            return None
+        features = config.get("features", {})
+        if (type(features) is not dict or features.get("rag", True) is not True
+                or features.get("local_models", True) is not True):
+            return None
+        models = config.get("models")
+        if type(models) is not dict or models.get("embedding") != NOMIC_V2_MOE_MODEL:
+            return None
+
+        # Reuse the production owner's complete declaration validator. It checks
+        # the canonical loopback URL and port, state directory, CUDA0 selector,
+        # no-download policy, exact filename and SHA, and managed preset contract.
+        owner_config = nomic_cuda_owner_config(config)
+        owner_models = owner_config.get("llama_cpp", {}).get("models", {})
+        owner_entry = owner_models.get(NOMIC_V2_MOE_MODEL) if type(owner_models) is dict else None
+        if (type(owner_entry) is not dict or owner_entry.get("served_model") != NOMIC_V2_MOE_MODEL
+                or owner_entry.get("model_sha256") != NOMIC_Q5_SHA256):
+            return None
+        return {
+            "operation": operation,
+            "language": language,
+            "model": NOMIC_V2_MOE_MODEL,
+            "backend": "llama_cpp",
+            "device": "cuda:0",
+            "model_digest": NOMIC_Q5_SHA256,
+            "embedding_space_id": nomic_cuda_retrieval_space_id(config),
+        }
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+        return None
+
+
+def active_nomic_retrieval_route(config: dict[str, Any], *, operation: str,
+                                 language: str | None = None) -> dict[str, Any] | None:
+    """Resolve configured CUDA production or the separately declared CPU route."""
+    try:
+        device = declared_nomic_device(config)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    if device == "cuda:0":
+        return configured_nomic_retrieval_route(config, operation=operation, language=language)
+    # The CPU declaration still uses its own held-out/runtime receipt contract.
+    # The qualified resolver fails closed for absent or contradictory declarations.
+    return qualified_nomic_retrieval_route(config, operation=operation, language=language)
 
 
 def qualified_nomic_retrieval_route(config: dict[str, Any], *, operation: str,
@@ -253,14 +311,14 @@ def run_nomic_managed_retrieval(embedder: Any, texts: list[str], *, query: bool,
                                 priority: int, wait_timeout_seconds: float,
                                 cancel_event: Any, language: str | None,
                                 document_splitter: Any = None) -> dict[str, Any]:
-    """Enter the same exact native owner lifecycle under a separately qualified route."""
+    """Enter the exact native owner lifecycle for an explicitly configured route."""
     from .nomic_candidate_execution import _run_owned_nomic, native_nomic_candidate_required
     if type(query) is not bool:
         return native_nomic_candidate_required()
-    route = qualified_nomic_retrieval_route(embedder.config,
+    route = active_nomic_retrieval_route(embedder.config,
                 operation="query" if query else "document", language=language)
     if route is None:
-        return {"success": False, "error_code": "nomic_retrieval_qualification_unavailable",
+        return {"success": False, "error_code": "nomic_embedding_route_unavailable",
                 "operation_not_started": True, "request_not_sent": True,
                 "terminal": True, "retryable": False}
     result = _run_owned_nomic(embedder, texts, expected_model_digest=NOMIC_Q5_SHA256,

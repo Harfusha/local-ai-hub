@@ -398,7 +398,7 @@ class ServiceRepositoryMixin:
         if not no_dispatch:
             configured = self.config if _selected_embedder is None else owner.config
             from .nomic_contract import NOMIC_V2_MOE_MODEL
-            from .nomic_managed_retrieval import qualified_nomic_retrieval_route
+            from .nomic_managed_retrieval import active_nomic_retrieval_route
             from .nomic_candidate_execution import native_nomic_candidate_required
             models = configured.get("models", {}) if isinstance(configured, dict) else {}
             selected = models.get("embedding", NOMIC_V2_MOE_MODEL) if isinstance(models, dict) else None
@@ -412,10 +412,12 @@ class ServiceRepositoryMixin:
                         "candidate_only": True, "production_authorized": False, "fallback": False,
                         "operation_not_started": True, "request_not_sent": True,
                         "terminal": True, "retryable": False}
+            route = active_nomic_retrieval_route(
+                configured, operation="query" if query is True else "document" if query is False else "",
+                language=language,
+            )
             if (_selected_embedder is not None or owner is None or owner.config is not configured
-                    or qualified_nomic_retrieval_route(configured,
-                        operation="query" if query is True else "document" if query is False else "",
-                        language=language) is None):
+                    or route is None):
                 return native_nomic_candidate_required()
             return self._run_managed_nomic_retrieval(
                 texts, query=query, priority=priority, wait_timeout=wait_timeout,

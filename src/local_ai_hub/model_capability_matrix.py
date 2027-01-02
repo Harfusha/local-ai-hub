@@ -1272,11 +1272,11 @@ def current_embedding_retrieval_route(
     model = model_value.strip() if isinstance(model_value, str) else ""
     if model != NOMIC_V2_MOE_MODEL or "\0" in model:
         return None
-    from .nomic_managed_retrieval import nomic_managed_retrieval_requested, qualified_nomic_retrieval_route
+    from .nomic_managed_retrieval import active_nomic_retrieval_route, nomic_managed_retrieval_requested
     if nomic_managed_retrieval_requested(config):
-        return qualified_nomic_retrieval_route(config, operation=operation, language=language)
-    # A model/backend declaration cannot create an unmanaged route. CPU and
-    # CUDA routes both require the same current paired query/document gate.
+        return active_nomic_retrieval_route(config, operation=operation, language=language)
+    # A model/backend declaration cannot create an unmanaged route. Candidate
+    # qualification remains separate from explicitly configured production use.
     return None
 
 

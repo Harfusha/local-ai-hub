@@ -512,11 +512,11 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
             owner_state_dir = config["server"]["state_dir"]
             logical = NOMIC_V2_MOE_MODEL
         if production:
-            from .nomic_managed_retrieval import qualified_nomic_retrieval_route
+            from .nomic_managed_retrieval import configured_nomic_retrieval_route
             from .nomic_retrieval_config import nomic_cuda_owner_config
-            if retrieval_route != qualified_nomic_retrieval_route(
+            if retrieval_route != configured_nomic_retrieval_route(
                     config, operation="query" if query else "document", language=language):
-                return _rejection("nomic_retrieval_qualification_unavailable")
+                return _rejection("nomic_embedding_route_unavailable")
             config = nomic_cuda_owner_config(config)
             owner_state_dir = config["server"]["state_dir"]
         settings = config["llama_cpp"]
