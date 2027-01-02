@@ -2062,6 +2062,21 @@ class LlamaCppManagedRuntime:
             child_env = os.environ.copy()
             env_name, env_value = OPENVINO_NPU_PREPROCESSING_ENV
             child_env[env_name] = env_value
+            archive_sha = OPENVINO_NPU_PREPROCESSING_WINDOWS_X64[1]
+            cache_dir = (
+                self.state_dir / "cache" / "openvino-compiled"
+                / f"llama.cpp-{OPENVINO_NPU_PREPROCESSING_VERSION}-{archive_sha}" / "NPU"
+            )
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            resolved_state = self.state_dir.resolve(strict=True)
+            resolved_cache = cache_dir.resolve(strict=True)
+            if not resolved_cache.is_relative_to(resolved_state):
+                raise ValueError("OpenVINO NPU compiled cache escapes managed state")
+            child_env["GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR"] = str(resolved_cache)
+            # NPU supports the disk cache, but not cache-only admission: a missing
+            # graph must compile normally instead of making the route unavailable.
+            child_env["GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY"] = "0"
+            child_env["GGML_OPENVINO_SELF_CONTAINED_MMAP"] = "0"
         if device.startswith("SYCL"):
             child_env = os.environ.copy()
             # Intel Arc's Level Zero VMM pool can fail during startup on Windows.

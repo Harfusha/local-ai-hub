@@ -41,6 +41,26 @@ def test_exact_npu_pin_and_isolated_runtime_paths(tmp_path):
     assert runtime.pid_path != fore.pid_path and runtime.log_path != fore.log_path
 
 
+def test_npu_compiled_cache_is_persistent_and_scoped_to_runtime(tmp_path, monkeypatch):
+    runtime = LlamaCppManagedRuntime(_cfg(tmp_path))
+    monkeypatch.setenv("GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY", "1")
+    monkeypatch.setenv("GGML_OPENVINO_SELF_CONTAINED_MMAP", "1")
+
+    env = runtime._child_environment("OPENVINO2")
+    expected = (
+        tmp_path / "cache" / "openvino-compiled"
+        / f"llama.cpp-b13871-{NPU_SHA}" / "NPU"
+    )
+    assert env is not None
+    assert env["GGML_OPENVINO_DEVICE"] == "NPU"
+    assert env["GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR"] == str(expected.resolve())
+    assert expected.is_dir()
+    assert env["GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY"] == "0"
+    assert env["GGML_OPENVINO_SELF_CONTAINED_MMAP"] == "0"
+    assert os.environ["GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY"] == "1"
+    assert runtime._child_environment("OPENVINO2")["GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR"] == str(expected.resolve())
+
+
 def test_npu_marker_is_exclusive_and_typed(tmp_path):
     cfg = _cfg(tmp_path)
     cfg["_preprocessing_npu"]["device"] = "NPU"
