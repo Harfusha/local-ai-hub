@@ -255,7 +255,13 @@ def generate_model_card(
         raise ValueError("model card needs an exact public owner/repository base model ID")
     if not isinstance(license_id, str) or not license_id.strip():
         raise ValueError("model card needs explicit license from publication approval")
-    task_type = _safe_public_token(train_data.get("task_type")) or ("decision_model" if is_laya else "unspecified")
+    if is_laya:
+        raise ValueError("Publishing retired neural Decision models is no longer supported")
+    task_type = _safe_public_token(train_data.get("task_type"))
+    if not task_type:
+        raise ValueError("model card needs exact task_type from training receipt")
+    if task_type == "decision_model":
+        raise ValueError("Publishing retired neural Decision models is no longer supported")
     if task_type == "preprocess_card":
         raise ValueError("Publishing retired preprocessing fine-tuned models is no longer supported")
 

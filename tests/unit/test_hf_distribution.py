@@ -26,6 +26,33 @@ from tools.model_training.qualification import (
 )
 
 
+def test_model_card_requires_exact_training_task_identity(tmp_path: Path) -> None:
+    (tmp_path / "training_run.json").write_text(
+        json.dumps({"task_type": "", "base_model": "org/base"}), encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="model card needs exact task_type"):
+        generate_model_card(tmp_path, "org/candidate", license_id="MIT", base_model_id="org/base")
+
+
+@pytest.mark.parametrize(
+    ("is_laya", "task_type"),
+    [(True, "embedding"), (False, "decision_model")],
+)
+def test_model_card_rejects_retired_neural_decision_identity(
+    tmp_path: Path, is_laya: bool, task_type: str,
+) -> None:
+    (tmp_path / "training_run.json").write_text(
+        json.dumps({"task_type": task_type, "base_model": "org/base"}), encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="retired neural Decision"):
+        generate_model_card(
+            tmp_path, "org/candidate", is_laya=is_laya,
+            license_id="MIT", base_model_id="org/base",
+        )
+
+
 def _write_publish_approval(
     run_dir: Path, artifact_dir: Path, *, repo_id: str = "myuser/my-model", private: bool = True,
     task_type: str = "preprocessing_sft",
@@ -113,7 +140,7 @@ def test_generate_model_card_for_lora(tmp_path: Path) -> None:
 
     training_run = {
         "base_model": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
-        "task_type": "decision_model",
+        "task_type": "embedding",
         "epochs": 3,
         "quantization": "4bit",
         "gpu": "NVIDIA GeForce RTX 5070 Ti",
@@ -153,12 +180,9 @@ def test_generate_model_card_for_laya(tmp_path: Path) -> None:
     }
     (run_dir / "training-run.json").write_text(json.dumps(training_run), encoding="utf-8")
 
-    card = generate_model_card(run_dir, "testuser/laya-decision", is_laya=True, license_id="Apache-2.0")
-
-    assert "license: Apache-2.0" in card
-    assert "base_model: convaiinnovations/laya-multilingual" in card
-    assert "pipeline_tag: text-classification" in card
-    assert "checkpoint_path = \"testuser/laya-decision\"" in card
+    with pytest.raises(ValueError, match="retired neural Decision"):
+        generate_model_card(run_dir, "testuser/laya-decision", is_laya=True, license_id="Apache-2.0")
+    assert not (run_dir / "README.md").exists()
 
 
 def test_publish_run_to_hf_validates_and_uploads(tmp_path: Path) -> None:
