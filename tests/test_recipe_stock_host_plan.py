@@ -142,7 +142,8 @@ def test_local_plan_uses_ceiling_and_never_invents_gpu_attestation(tmp_path, mon
         seen.update(kwargs)
         assert state_dir == tmp_path
         assert role == "embedding"
-        return {"plan_sha256": "digest"}
+        return {"plan_sha256": "digest", "install_eligibility_status": "eligible",
+                "runtime_qualification_status": "not_established", "runtime_ready": False}
 
     monkeypatch.setattr(installation, "plan_qualified_stock_installation", select)
     inventory = {
@@ -160,6 +161,9 @@ def test_local_plan_uses_ceiling_and_never_invents_gpu_attestation(tmp_path, mon
     }]
     assert result["execution_performed"] is False
     assert result["accelerator_attestation"] == "not_established"
+    assert result["plan"]["install_eligibility_status"] == "eligible"
+    assert result["plan"]["runtime_qualification_status"] == "not_established"
+    assert result["plan"]["runtime_ready"] is False
     assert result["plan"]["target_hardware_fingerprint"]
     assert result["plan"]["plan_sha256"] != "digest"
 

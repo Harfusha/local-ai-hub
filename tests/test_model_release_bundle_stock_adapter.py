@@ -68,6 +68,8 @@ class BundleStockAdapterTests(unittest.TestCase):
             "schema": "hub-qualified-stock-install-plan/1", "role": "preprocessing",
             "profile_id": self.pack.profile_id, "manifest_sha256": self.pack.manifest_sha256,
             "qualified_version": "qualified-1", "actual_capability": {"backend": "cpu"},
+            "install_eligibility_status": "eligible",
+            "runtime_qualification_status": "not_established", "runtime_ready": False,
         }
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
@@ -310,7 +312,10 @@ class BundleStockAdapterTests(unittest.TestCase):
                        bundle_manifest_sha256=bundle.manifest_sha256, preset_id=preset.preset_id,
                        role="embedding", profile_id="stock-embedding", stock_plan_sha256="9" * 64,
                        stock_manifest_sha256="8" * 64, qualification_version="qualified-1",
+                       producer_hardware_fingerprint=self.hardware, target_hardware_fingerprint=self.hardware,
                        members=(self.model,), route_settings_sha256="7" * 64,
+                       install_eligibility_status="eligible", runtime_qualification_status="not_established",
+                       runtime_ready=False,
                    )):
             result = stage_bound_stock_bundle(
                 bundle, preset_id=preset.preset_id, hardware_fingerprint=self.hardware,
@@ -373,7 +378,30 @@ class BundleStockAdapterTests(unittest.TestCase):
         )
 
         self.assertEqual(result.members, (self.model,))
+        self.assertEqual(result.producer_hardware_fingerprint, self.hardware)
+        self.assertEqual(result.target_hardware_fingerprint, "1" * 64)
+        self.assertEqual(result.install_eligibility_status, "eligible")
+        self.assertEqual(result.runtime_qualification_status, "not_established")
+        self.assertFalse(result.runtime_ready)
         self.assertFalse(result.activation_allowed)
+
+    def test_binding_rejects_unproven_runtime_ready_claim(self) -> None:
+        payload = {
+            key: value for key, value in self.plan.items()
+            if key not in {"plan_sha256", "install_authorized", "activation_authorized"}
+        }
+        payload["runtime_ready"] = True
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        plan = {**payload, "plan_sha256": digest,
+                "install_authorized": False, "activation_authorized": False}
+        with self.assertRaisesRegex(BundleStockBindingError, "runtime_status_invalid"):
+            bind_bundle_preset_to_stock_plan(
+                self.bundle, preset_id=self.preset.preset_id,
+                hardware_fingerprint=self.hardware, current_route=self.route,
+                stock_plan=plan, stock_pack=self.pack,
+            )
 
     def test_portable_qualification_still_rejects_missing_required_isa(self) -> None:
         payload = {

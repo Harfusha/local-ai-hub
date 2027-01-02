@@ -42,8 +42,13 @@ class BundleStockBinding:
     stock_plan_sha256: str
     stock_manifest_sha256: str
     qualification_version: str
+    producer_hardware_fingerprint: str
+    target_hardware_fingerprint: str
     members: tuple[BundleMember, ...]
     route_settings_sha256: str
+    install_eligibility_status: str
+    runtime_qualification_status: str
+    runtime_ready: bool = False
     activation_allowed: bool = False
     staging_authorized: bool = False
 
@@ -122,6 +127,10 @@ def bind_bundle_preset_to_stock_plan(
           "stock_plan_invalid")
     _fail(type(stock_plan.get("qualified_version")) is str
           and bool(stock_plan["qualified_version"]), "stock_plan_qualification_missing")
+    _fail(stock_plan.get("install_eligibility_status") == "eligible"
+          and stock_plan.get("runtime_qualification_status") == "not_established"
+          and stock_plan.get("runtime_ready") is False,
+          "stock_plan_runtime_status_invalid")
 
     _fail(hashlib.sha256(stock_pack.manifest_bytes).hexdigest() == stock_pack.manifest_sha256,
           "stock_manifest_digest_mismatch")
@@ -173,8 +182,13 @@ def bind_bundle_preset_to_stock_plan(
         stock_plan_sha256=stock_plan["plan_sha256"],
         stock_manifest_sha256=stock_pack.manifest_sha256,
         qualification_version=stock_plan["qualified_version"],
+        producer_hardware_fingerprint=preset.hardware_fingerprint,
+        target_hardware_fingerprint=hardware_fingerprint,
         members=selected,
         route_settings_sha256=route_digest,
+        install_eligibility_status="eligible",
+        runtime_qualification_status="not_established",
+        runtime_ready=False,
     )
 
 

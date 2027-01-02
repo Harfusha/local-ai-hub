@@ -15,7 +15,9 @@ def test_staging_revalidates_exact_selection_policy_before_writes(tmp_path, monk
 
     def select(state, role, **kwargs):
         seen.update(kwargs)
-        return {"plan": {"plan_sha256": "a" * 64}, "hardware_evidence": {}}
+        return {"plan": {"plan_sha256": "a" * 64, "install_eligibility_status": "eligible",
+                          "runtime_qualification_status": "not_established", "runtime_ready": False},
+                "hardware_evidence": {}}
 
     monkeypatch.setattr(staging, "plan_local_qualified_stock_installation", select)
     monkeypatch.setattr(staging, "compose_portable_stock_pack",
@@ -49,6 +51,8 @@ def test_cli_staging_forwards_selection_policy(tmp_path, monkeypatch, capsys):
 def test_staging_rechecks_plan_and_records_only_pending_evidence(tmp_path, monkeypatch):
     plan = {"profile_id": "fixture", "manifest_sha256": "a" * 64,
             "plan_sha256": "b" * 64, "qualified_version": "c" * 64,
+            "install_eligibility_status": "eligible",
+            "runtime_qualification_status": "not_established", "runtime_ready": False,
             "actual_capability": {"backend": "cpu"}}
     hardware = {"static_capabilities": {"installed_physical_ram_bytes": 8 * 1024**3}}
     monkeypatch.setattr(staging, "plan_local_qualified_stock_installation",
@@ -82,6 +86,9 @@ def test_staging_rechecks_plan_and_records_only_pending_evidence(tmp_path, monke
     assert not calls and not records
     result = staging.stage_local_qualified_stock_recipe(tmp_path, "preprocessing", **args, staging_authorized=True)
     assert result["status"] == "staged_pending_smoke" and not result["runtime_active"]
+    assert result["install_eligibility_status"] == "eligible"
+    assert result["runtime_qualification_status"] == "not_established"
+    assert result["runtime_ready"] is False
     assert not result["smoke_performed"] and not result["activation_authorized"]
     assert records == [(tmp_path, "stage", b"stage", "d" * 64)]
 
@@ -107,7 +114,9 @@ def test_staging_materializes_trusted_bundle_before_install(tmp_path, monkeypatc
     key = signature["public_key"]
     monkeypatch.setattr(signatures, "bundled_signed_recipes", lambda **_kw: [bundle])
     plan = {"profile_id": "fixture", "manifest_sha256": "a" * 64, "plan_sha256": "b" * 64,
-            "qualified_version": version, "actual_capability": {}}
+            "qualified_version": version, "actual_capability": {},
+            "install_eligibility_status": "eligible",
+            "runtime_qualification_status": "not_established", "runtime_ready": False}
     monkeypatch.setattr(staging, "plan_local_qualified_stock_installation", lambda *_a, **_kw: {
         "plan": plan, "hardware_evidence": {}, "hardware_ceiling": {}})
     monkeypatch.setattr(staging, "compose_portable_stock_pack", lambda _: SimpleNamespace(
@@ -146,7 +155,9 @@ def test_cli_requires_explicit_staging_authorization(tmp_path):
 
 def test_staging_receipt_failure_preserves_stage_for_recovery(tmp_path, monkeypatch):
     plan = {"profile_id": "fixture", "manifest_sha256": "a" * 64,
-            "plan_sha256": "b" * 64, "qualified_version": "c" * 64, "actual_capability": {}}
+            "plan_sha256": "b" * 64, "qualified_version": "c" * 64, "actual_capability": {},
+            "install_eligibility_status": "eligible",
+            "runtime_qualification_status": "not_established", "runtime_ready": False}
     monkeypatch.setattr(staging, "plan_local_qualified_stock_installation", lambda *_a, **_kw: {
         "plan": plan, "hardware_evidence": {"static_capabilities": {"installed_physical_ram_bytes": 1024**3}},
         "hardware_ceiling": {"ram_mib": 1024}})

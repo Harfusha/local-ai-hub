@@ -167,7 +167,10 @@ def test_bundle_preparation_revalidates_binding_then_uses_existing_prepare_owner
         bundle_manifest_sha256="c" * 64, preset_id="preprocess-preset", role="preprocessing",
         profile_id="gemma-cpu-short-4k", stock_plan_sha256=payload["expected_plan_sha256"],
         stock_manifest_sha256="e" * 64, qualification_version="qualified-v1",
+        producer_hardware_fingerprint="a" * 64, target_hardware_fingerprint="b" * 64,
         members=(), route_settings_sha256="f" * 64,
+        install_eligibility_status="eligible", runtime_qualification_status="not_established",
+        runtime_ready=False,
     )
     calls = {}
     monkeypatch.setattr(http_server, "APP", app)

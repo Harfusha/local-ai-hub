@@ -108,7 +108,12 @@ def plan_qualified_stock_installation(
     portable_requirements = candidate.get("qualified_portable_requirements")
     plan = {"schema": "hub-qualified-stock-install-plan/1", "role": role,
             "profile_id": pack.profile_id, "manifest_sha256": pack.manifest_sha256,
+            # This version attests the signed stock recipe source. It does not
+            # attest a running or natively smoke-qualified target route.
             "qualified_version": candidate["qualification_evidence"],
+            "install_eligibility_status": "eligible",
+            "runtime_qualification_status": "not_established",
+            "runtime_ready": False,
             "actual_capability": actual_by_id[candidate["id"]],
             "qualified_portable_requirements": dict(portable_requirements)
             if isinstance(portable_requirements, Mapping) else None,

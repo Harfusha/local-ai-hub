@@ -47,6 +47,10 @@ def stage_local_qualified_stock_recipe(
         **({"selection_policy": selection_policy} if selection_policy is not None else {}),
     )
     plan, hardware = local["plan"], local["hardware_evidence"]
+    if (plan.get("install_eligibility_status") != "eligible"
+            or plan.get("runtime_qualification_status") != "not_established"
+            or plan.get("runtime_ready") is not False):
+        raise PortablePackError("qualified_install_runtime_status_invalid")
     if plan["plan_sha256"] != expected_plan_sha256:
         raise PortablePackError("qualified_install_plan_changed")
     pack = compose_portable_stock_pack(plan["profile_id"])
@@ -70,5 +74,8 @@ def stage_local_qualified_stock_recipe(
         raise QualifiedStageReceiptUnconfirmed(stage) from exc
     return {"status": "staged_pending_smoke", "stage_receipt_sha256": digest,
             "plan_sha256": plan["plan_sha256"], "qualified_version": plan["qualified_version"],
+            "install_eligibility_status": plan["install_eligibility_status"],
+            "runtime_qualification_status": plan["runtime_qualification_status"],
+            "runtime_ready": False,
             **({"selection_policy": plan["selection_policy"]} if "selection_policy" in plan else {}),
             "activation_authorized": False, "runtime_active": False, "smoke_performed": False}
