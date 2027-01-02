@@ -765,6 +765,55 @@ def test_mcp_startup_does_not_probe_hardware_for_historical_qualifications(tmp_p
     assert config["_hardware"].get("inventory_deferred") is True
 
 
+@pytest.mark.parametrize("legacy_label", [False, True])
+def test_mcp_host_snapshot_refreshes_when_late_qualification_appears(tmp_path, monkeypatch, legacy_label):
+    from local_ai_hub import hardware, model_capability_matrix
+    from local_ai_hub.config import refresh_mcp_host_snapshot
+
+    evidence = tmp_path / "model-capability-evidence.json"
+    initial = {"inventory_deferred": True}
+    if legacy_label:
+        initial["profile"] = "high"
+    config = {"_hardware": initial, "_assist_evidence_path": str(evidence),
+              "models": {"primary": "explicit-model"},
+              "_execution_manifest": {"initial": "execution"},
+              "_assist_manifest": {"initial": "assist"}}
+    observed = {"gpus": [], "ram": {"total_gb": 16}}
+    execution, assist = {"refreshed": "execution"}, {"refreshed": "assist"}
+    calls = []
+
+    def detect(*_args, **_kwargs):
+        calls.append("detect")
+        return observed
+
+    def projections(current):
+        assert current is config
+        assert current["_hardware"] is observed
+        calls.append("project")
+        return execution, assist
+
+    monkeypatch.setattr(hardware, "detect_hardware", detect)
+    monkeypatch.setattr(model_capability_matrix, "load_capability_projections", projections)
+    assert not refresh_mcp_host_snapshot(config)
+    evidence.write_text('{"qualifications":[]}', encoding="utf-8")
+    assert not refresh_mcp_host_snapshot(config)
+    assert calls == [] and "_mcp_host_snapshot_attempted" not in config
+    assert config["_execution_manifest"] == {"initial": "execution"}
+    assert config["_assist_manifest"] == {"initial": "assist"}
+
+    # Same deferred MCP client, after a qualification is recorded.
+    # Projection loading still owns qualification decisions, not this refresh.
+    evidence.write_text('{"qualifications":[{}]}', encoding="utf-8")
+    assert refresh_mcp_host_snapshot(config)
+    assert config["_hardware"] is observed
+    assert config["_execution_manifest"] is execution
+    assert config["_assist_manifest"] is assist
+    assert config["models"] == {"primary": "explicit-model"}
+    assert config["_mcp_host_snapshot_attempted"] is True
+    assert not refresh_mcp_host_snapshot(config)
+    assert calls == ["detect", "project"]
+
+
 def test_presets_do_not_advertise_unused_capability_switches():
     from local_ai_hub.hardware import PROFILE_OVERRIDES
 

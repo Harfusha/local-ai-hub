@@ -1485,8 +1485,8 @@ def refresh_mcp_host_snapshot(config: dict[str, Any]) -> bool:
     """Take one host snapshot once host-bound evidence is present.
 
     This supports evidence added after MCP startup without probing on every
-    request/list refresh. The selected profile is retained; no profile tuning
-    or model selection is applied here.
+    request/list refresh. No saved hardware tier, profile tuning or model
+    selection is applied here.
     """
     if not isinstance(config, dict) or config.get("_mcp_host_snapshot_attempted") is True:
         return False
@@ -1514,7 +1514,7 @@ def refresh_mcp_host_snapshot(config: dict[str, Any]) -> bool:
     try:
         from .hardware import detect_hardware
 
-        snapshot = detect_hardware(str(hardware["profile"]))
+        snapshot = detect_hardware()
         if not isinstance(snapshot, dict):
             return False
         config["_hardware"] = snapshot
