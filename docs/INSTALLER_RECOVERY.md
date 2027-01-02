@@ -201,6 +201,34 @@ Project intelligence also has repository-backed canonical records. Preserve `.lo
 
 Migration callbacks must close database/state handles before directory publication, particularly on Windows. Never edit `state_version.json` by hand, delete a store to suppress a conflict, or start old code against newer state.
 
+## Publish an already staged Nomic CPU runtime (local owner only)
+
+This is a publication-only maintenance operation for Windows x64, not a
+model install, qualification, activation, reindex or ordinary Hub update.
+Use a clean, independently verified source checkout with its exact revision.
+The owning local user must first stop the managed Hub using the supported
+service control and leave it stopped. Keep the existing state and all
+previous manifests, staged candidate, plan and review receipts intact.
+
+In a local interactive terminal, run `python tools/setup.py --interactive
+--expected-revision <exact-revision>` with the installed configuration
+(`--config <install-root>/config.toml` if needed to select the existing
+installation). When the exact candidate is present, choose `nomic-runtime`
+rather than ordinary setup. Supply the reviewed plan file and independently
+retained SHA-256, exact retained stage and candidate-review files, verified
+pinned GitHub CLI executable, release ZIP, attestation bundle, and private
+scratch outside installation/state. Review the displayed install, source
+and destination, then explicitly type `PUBLISH <exact-plan-sha256>` only
+if you authorize this one operation, including official publisher trust
+metadata retrieval. A plan digest, saved setup choices or remote JSON
+confirmation alone cannot authorize it.
+
+A successful terminal receipt is `canonical_published_pending_qualification`.
+The manager stays stopped; separate qualification/registration and activation
+remain required. A failed operation does not fall through to setup or restart.
+Preserve any publisher-output, intent or terminal journal and inspect recovery
+before another attempt; never delete the journal or retry an uncertain rename.
+
 ## Full reinstall and data deletion
 
 Full reinstall is a separate destructive operation, not a routine update or error workaround. The wizard or `--full-reinstall` prints deletion paths and requires the exact confirmation `DELETE <resolved state directory>` before proceeding.

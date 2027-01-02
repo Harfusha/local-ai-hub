@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from local_ai_hub import nomic_cpu_runtime_canonical_publication as sut
 from local_ai_hub.nomic_cpu_runtime_publisher import NomicCpuPublisherVerification
+from local_ai_hub import nomic_cpu_runtime_maintenance as maintenance
 
 
 def _raw(value):
@@ -22,19 +23,26 @@ class _Path(PurePosixPath):
     def stat(self):
         return SimpleNamespace(st_dev=1)
 
+    def is_file(self):
+        return self.name == ".local-ai-hub-install-ownership.json"
+
 
 class TransactionTests(unittest.TestCase):
     def _case(self, kind):
         install, state = _Path("/install"), _Path("/state")
         runtime = state / "runtime"
-        candidate, canonical = runtime / "nomic-cpu-candidate", runtime / "llama.cpp-nomic-cpu"
+        candidate, canonical = runtime / ("nomic-cpu-candidate-" + "c" * 64), runtime / "llama.cpp-nomic-cpu"
         owner = SimpleNamespace(install_id="fixture-owner", install_root=install)
         gh, archive, bundle, scratch = map(_Path, ("/gh.exe", "/archive", "/bundle", "/scratch"))
         manifest = "a" * 64
         stage_raw = _raw({"runtime_manifest_sha256": manifest})
         review_raw = _raw({"runtime_manifest_sha256": manifest})
         stage_sha, review_sha = sut._sha(stage_raw), sut._sha(review_raw)
-        plan = {"stage_receipt_sha256": stage_sha, "review_receipt_sha256": review_sha,
+        plan = {"schema": maintenance._PLAN_SCHEMA, "status": "publication_plan_pending_separate_authorization",
+                "install_root": str(install), "state_dir": str(state), "candidate_dir": str(candidate),
+                "publication_authorized": False, "publication_performed": False, "runtime_active": False,
+                "activation_allowed": False, "qualification_receipt_issued": False,
+                "stage_receipt_sha256": stage_sha, "review_receipt_sha256": review_sha,
                 "runtime_manifest_sha256": manifest, "runtime_closure_sha256": "b" * 64,
                 "runtime_catalog_roster_sha256": "c" * 64, "archive_sha256": "d" * 64,
                 "install_id": owner.install_id, "runtime_member_count": 51,
@@ -181,6 +189,19 @@ class TransactionTests(unittest.TestCase):
         if kind == "stage_wrong":
             raw = _raw({"runtime_manifest_sha256": "e" * 64})
             kwargs.update(stage_receipt=raw, expected_stage_receipt_sha256=sut._sha(raw))
+        stopped_checks = 0
+
+        def stopped_manager(*args):
+            nonlocal stopped_checks
+            stopped_checks += 1
+            if kind == "manager_running" or kind == "manager_changed" and stopped_checks > 1:
+                raise ValueError("fixture manager running")
+            if kind == "manager_changed_after_intent" and stopped_checks >= 3:
+                raise ValueError("fixture manager changed")
+            if kind == "manager_changed_after_rename" and stopped_checks >= 4:
+                raise ValueError("fixture manager changed")
+            return ("same config", "same disabled marker")
+
         fake_os = SimpleNamespace(name="posix" if kind == "posix" else "nt", rename=rename)
         with ExitStack() as stack:
             for name, value in {
@@ -192,10 +213,32 @@ class TransactionTests(unittest.TestCase):
                 "_identity": lambda p: [1, 2] if p == runtime else [1, 3],
                 "validate_runtime_identity": validate, "_verify_publisher_under_lease": verify_publisher,
                 "_write_new": write, "_verify_file": verify_file,
+                "_require_stopped_manager": stopped_manager,
             }.items():
                 stack.enter_context(patch.object(sut, name, value))
-            if kind == "success":
-                result = sut._execute_owner_approved_nomic_cpu_runtime_publication(install, state, **kwargs)
+            if kind in {"success", "ui_success"}:
+                if kind == "ui_success":
+                    selected = iter(("nomic-runtime", "/plan", plan_sha, "/stage", "/review",
+                                     str(gh), str(archive), str(bundle), str(scratch), "PUBLISH " + plan_sha))
+                    receipt_files = {_Path("/plan"): plan_raw, _Path("/stage"): stage_raw, _Path("/review"): review_raw}
+                    for name, value in {
+                        "Path": _Path, "os": fake_os, "platform": SimpleNamespace(machine=lambda: "AMD64"),
+                        "sys": SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: True), stdout=SimpleNamespace(isatty=lambda: True)),
+                        "_stock_spec": lambda: SimpleNamespace(catalog_roster_sha256="c" * 64),
+                        "_directory": lambda p: p, "_exists": exists,
+                        "_configuration": lambda p: ({"server": {"state_dir": str(state)}}, ()),
+                        "read_install_identity": lambda p: owner, "read_state_owner_identity": lambda p: owner,
+                        "_read_selected_receipt": lambda p, digest: (receipt_files[p], sut._read_receipt(receipt_files[p], digest)),
+                        "_ordinary_file": lambda *p: None, "_verify_file": lambda *p: None,
+                    }.items():
+                        stack.enter_context(patch.object(maintenance, name, value))
+                    stack.enter_context(patch("builtins.input", side_effect=lambda *a: next(selected)))
+                    stack.enter_context(patch("builtins.print"))
+                    self.assertEqual(maintenance.maybe_run_local_nomic_cpu_maintenance(
+                        install, install / "config.toml", state), 0)
+                    result = json.loads(files[terminal_path])
+                else:
+                    result = sut._execute_owner_approved_nomic_cpu_runtime_publication(install, state, **kwargs)
                 self.assertEqual(result["status"], "canonical_published_pending_qualification")
                 self.assertIs(result["publication_performed"], True)
                 self.assertIsNone(result["failure_phase"])
@@ -217,8 +260,8 @@ class TransactionTests(unittest.TestCase):
             else:
                 with self.assertRaises((sut.NomicCpuCanonicalPublicationError, ValueError)):
                     sut._execute_owner_approved_nomic_cpu_runtime_publication(install, state, **kwargs)
-        attempted = kind in {"success", "destination_race", "rename_return_uncertain",
-                             "postobserve_bad", "terminal_failed",
+        attempted = kind in {"success", "ui_success", "destination_race", "rename_return_uncertain",
+                             "postobserve_bad", "terminal_failed", "manager_changed_after_rename",
                              "post_intent_readback_changed", "post_output_readback_changed"}
         self.assertEqual(events.count("rename_once"), int(attempted))
         if attempted:
@@ -227,13 +270,14 @@ class TransactionTests(unittest.TestCase):
             self.assertEqual(events, [])
         else:
             self.assertEqual(events[-2:], ["state_exit", "install_exit"])
-        if kind in {"previous_journal", "existing_canonical"}:
+        if kind in {"previous_journal", "existing_canonical", "manager_running"}:
             self.assertNotIn("publisher_live", events)
         if kind in {"approval_wrong", "stage_wrong", "posix", "existing_canonical",
-                    "publisher_failed", "publisher_wrong_binding", "candidate_changed"}:
+                    "publisher_failed", "publisher_wrong_binding", "candidate_changed",
+                    "manager_running", "manager_changed"}:
             self.assertEqual(files, {})
         if kind in {"destination_race", "rename_return_uncertain", "postobserve_bad",
-                    "owner_changed", "journal_changed",
+                    "owner_changed", "journal_changed", "manager_changed_after_intent", "manager_changed_after_rename",
                     "post_intent_readback_changed", "post_output_readback_changed"}:
             hold = json.loads(files[terminal_path])
             self.assertEqual(hold["status"], "publication_hold")
@@ -241,7 +285,7 @@ class TransactionTests(unittest.TestCase):
             self.assertIs(hold["manager_resume_authorized"], False)
             phase = ("rename" if kind in {"destination_race", "rename_return_uncertain"} else
                      "canonical_postobservation" if kind == "postobserve_bad" else
-                     "post_rename_journal_recheck" if kind in {"post_intent_readback_changed", "post_output_readback_changed"}
+                     "post_rename_journal_recheck" if kind in {"post_intent_readback_changed", "post_output_readback_changed", "manager_changed_after_rename"}
                      else "pre_rename_recheck")
             self.assertEqual(hold["failure_phase"], phase)
         if kind == "destination_race":
@@ -256,12 +300,16 @@ class TransactionTests(unittest.TestCase):
     def test_exact_approved_plan_durable_success_and_repeat_denial(self):
         self._case("success")
 
+    def test_local_console_calls_actual_transaction(self):
+        self._case("ui_success")
+
     def test_denials_precommit_and_uncertain_publication(self):
         for kind in ("approval_wrong", "stage_wrong", "posix", "previous_journal", "existing_canonical",
                      "publisher_failed", "publisher_wrong_binding", "candidate_changed",
                      "output_failed", "intent_failed", "owner_changed", "journal_changed",
                      "destination_race", "rename_return_uncertain", "postobserve_bad", "terminal_failed",
-                     "post_intent_readback_changed", "post_output_readback_changed"):
+                     "post_intent_readback_changed", "post_output_readback_changed", "manager_running",
+                     "manager_changed", "manager_changed_after_intent", "manager_changed_after_rename"):
             with self.subTest(kind=kind):
                 self._case(kind)
 

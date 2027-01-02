@@ -22,6 +22,7 @@ from .nomic_cpu_runtime_provisioning import (
 from .nomic_cpu_runtime_publication import _read_receipt
 from .nomic_cpu_runtime_publication_plan import _scope, _identity, _exists, _location, _observe_recovery
 from .nomic_cpu_runtime_publisher import NomicCpuPublisherVerification, _verify_publisher_under_lease
+from .nomic_cpu_runtime_maintenance import _require_stopped_manager
 
 # One transaction namespace for this one canonical path. A partial write or
 # dangling name also fences every later attempted publication (no auto-retry).
@@ -153,6 +154,7 @@ def _execute_owner_approved_nomic_cpu_runtime_publication(
     with installation_update_lock(install_root, timeout=0):
         with state_directory_lease(state_dir, timeout=0) as lease:
             owner, state, runtime, candidate, managed = _scope(lease, install_root, spec)
+            stopped = _require_stopped_manager(lease, install_root, owner, state)
             output_path, intent_path, terminal_path = (state / name for name in (_OUTPUT, _INTENT, _TERMINAL))
             _need(not any(_exists(path) for path in (output_path, intent_path, terminal_path)),
                   "previous_transaction_recovery_required")
@@ -167,6 +169,8 @@ def _execute_owner_approved_nomic_cpu_runtime_publication(
             observed = _observe_recovery(lease, install_root, spec, plan, expected_plan_receipt_sha256)
             _need(_matches(observed, "candidate", plan), "candidate_changed_after_publisher_verification")
 
+            _need(_require_stopped_manager(lease, install_root, owner, state) == stopped,
+                  "manager_stop_observation_changed")
             raw_output = publisher.verified_stdout
             output_sha = _sha(raw_output)
             # Retain exact live verification bytes and the approved plan, not a
@@ -203,6 +207,8 @@ def _execute_owner_approved_nomic_cpu_runtime_publication(
                 # durable journal and namespace immediately before Windows rename.
                 _verify_file(output_path, len(raw_output), output_sha)
                 _verify_file(intent_path, len(intent_raw), intent_sha)
+                _need(_require_stopped_manager(lease, install_root, owner, state) == stopped,
+                      "manager_stop_observation_changed")
                 _need(not _exists(terminal_path) and _location(candidate, managed) == "candidate"
                       and _identity(runtime) == plan["runtime_directory_identity"]
                       and _identity(candidate) == plan["candidate_directory_identity"]
@@ -221,6 +227,8 @@ def _execute_owner_approved_nomic_cpu_runtime_publication(
                 # The success terminal must bind the current journal bytes,
                 # not only their pre-rename snapshot.
                 failure_phase = "post_rename_journal_recheck"
+                _need(_require_stopped_manager(lease, install_root, owner, state) == stopped,
+                      "manager_stop_observation_changed")
                 _verify_file(output_path, len(raw_output), output_sha)
                 _verify_file(intent_path, len(intent_raw), intent_sha)
             except BaseException:

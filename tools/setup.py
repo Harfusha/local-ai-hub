@@ -6902,6 +6902,16 @@ def main() -> int:
         if not args.generate_only:
             state_dir = expand(str(cfg.get("server", {}).get("state_dir", install_dir / "state")))
             validate_install_paths(install_dir, state_dir, source_root=SOURCE_ROOT)
+            # This local maintenance choice is separate from the setup transaction.
+            # It has no unattended flag and never falls through after selection.
+            if (args.interactive is True and not args.non_interactive and not args.full_reinstall
+                    and not args.allow_dirty_source and args.expected_revision
+                    and VERIFIED_INSTALL_ROOT == install_dir and VERIFIED_SOURCE_REVISION == args.expected_revision
+                    and config_source == install_dir / "config.toml"):
+                from local_ai_hub.nomic_cpu_runtime_maintenance import maybe_run_local_nomic_cpu_maintenance
+                maintenance_exit = maybe_run_local_nomic_cpu_maintenance(install_dir, config_source, state_dir)
+                if maintenance_exit is not None:
+                    return maintenance_exit
         agent_path_overrides(cfg)
         with installation_update_lock(install_dir):
             if args.expected_install_config:
