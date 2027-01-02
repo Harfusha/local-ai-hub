@@ -1293,6 +1293,36 @@ def load_config(
                 # whose operator selected Ollama, without overriding its roles.
                 explicit_provider = {"mode", "backend", "managed_with_ollama", "managed_model_logical", "managed_model_logicals", "managed_model_filename", "managed_model_sha256", "models", "lazy_load_models", "allow_cpu_fallback"}
                 configured = deep_merge(user, runtime)
+                configured_llama = configured.get("llama_cpp", {})
+                configured_models = configured.get("models", {})
+                configured_features = configured.get("features", {})
+                vision_model = configured_models.get("vision") if isinstance(configured_models, dict) else None
+                vision_routes = configured_llama.get("models", {}) if isinstance(configured_llama, dict) else {}
+                vision_route = vision_routes.get(vision_model) if isinstance(vision_model, str) and isinstance(vision_routes, dict) else None
+                managed_logicals = configured_llama.get("managed_model_logicals", []) if isinstance(configured_llama, dict) else []
+                if not isinstance(managed_logicals, list):
+                    managed_logicals = []
+                single_logical = configured_llama.get("managed_model_logical") if isinstance(configured_llama, dict) else None
+                if isinstance(single_logical, str):
+                    managed_logicals = [*managed_logicals, single_logical]
+                exact_explicit_vision = (
+                    isinstance(configured_llama, dict)
+                    and configured_llama.get("mode") == "on"
+                    and configured_llama.get("backend") == "cuda"
+                    and configured_llama.get("explicit_model_loads") is True
+                    and isinstance(vision_model, str) and bool(vision_model)
+                    and vision_model in managed_logicals
+                    and isinstance(vision_route, dict)
+                    and all(isinstance(vision_route.get(key), str) and vision_route.get(key)
+                            for key in ("model_filename", "model_sha256", "mmproj_filename"))
+                )
+                # Explicit strict vision is an operator opt-in; runtime preflight still gates dispatch.
+                if exact_explicit_vision and not (
+                    isinstance(configured_features, dict) and configured_features.get("vision") is False
+                ):
+                    overlay_features = hardware_overlay.get("features")
+                    if isinstance(overlay_features, dict):
+                        overlay_features.pop("vision", None)
                 chosen_provider = str(configured.get("models", {}).get("provider", "") or "").strip().casefold()
                 if (effective.get("ollama", {}).get("enabled") is True
                         and effective.get("smart_ollama", {}).get("enabled") is not True

@@ -158,6 +158,101 @@ def test_hardware_inventory_is_deferred_for_all_transport_configs(
     assert (cfg["models"]["fast_code"] == "tuned:test") is (probe_hardware and auto_tune)
 
 
+def test_explicit_strict_vision_route_survives_auto_capability_default(tmp_path: Path, monkeypatch):
+    from local_ai_hub import hardware
+
+    monkeypatch.setattr(
+        hardware, "detect_hardware",
+        lambda _profile: {
+            "platform": "win32", "arch": "AMD64", "ram": {"total_gb": 32},
+            "gpus": [{"vendor": "nvidia", "integrated": False, "vram_mb": 16384}],
+        },
+    )
+    monkeypatch.setattr(hardware, "profile_overrides", lambda *_args: {"features": {"vision": False}})
+    path = tmp_path / "vision.toml"
+    digest = "a" * 64
+    path.write_text(
+        f"""[local_ai_hub]
+config_schema_version = 1
+[hardware]
+auto_tune = true
+[models]
+vision = "vision-model"
+[llama_cpp]
+mode = "on"
+backend = "cuda"
+explicit_model_loads = true
+fallback_to_ollama = false
+allow_cpu_fallback = false
+managed_model_logicals = ["vision-model"]
+[llama_cpp.models.vision-model]
+model_filename = "vision.gguf"
+model_sha256 = "{digest}"
+mmproj_filename = "vision-mmproj.gguf"
+url = "http://127.0.0.1:8080"
+""",
+        encoding="utf-8",
+    )
+
+    config = load_config(path, include_runtime_overrides=False)
+
+    assert config["features"]["vision"] is True
+
+
+def test_explicit_vision_opt_out_survives_auto_capability_default(tmp_path: Path, monkeypatch):
+    from local_ai_hub import hardware
+
+    monkeypatch.setattr(hardware, "detect_hardware", lambda _profile: {"ram": {"total_gb": 64}, "gpus": []})
+    monkeypatch.setattr(hardware, "profile_overrides", lambda *_args: {"features": {"vision": False}})
+    path = tmp_path / "vision-off.toml"
+    path.write_text(
+        """[local_ai_hub]
+config_schema_version = 1
+[hardware]
+auto_tune = true
+[features]
+vision = false
+""",
+        encoding="utf-8",
+    )
+
+    config = load_config(path, include_runtime_overrides=False)
+
+    assert config["features"]["vision"] is False
+
+
+def test_unqualified_vision_route_stays_disabled_by_auto_capability_default(tmp_path: Path, monkeypatch):
+    from local_ai_hub import hardware
+
+    monkeypatch.setattr(hardware, "detect_hardware", lambda _profile: {"ram": {"total_gb": 64}, "gpus": []})
+    monkeypatch.setattr(hardware, "profile_overrides", lambda *_args: {"features": {"vision": False}})
+    path = tmp_path / "vision-unqualified.toml"
+    digest = "b" * 64
+    path.write_text(
+        f"""[local_ai_hub]
+config_schema_version = 1
+[hardware]
+auto_tune = true
+[models]
+vision = "vision-model"
+[llama_cpp]
+mode = "on"
+backend = "auto"
+managed_model_logicals = ["vision-model"]
+[llama_cpp.models.vision-model]
+model_filename = "vision.gguf"
+model_sha256 = "{digest}"
+mmproj_filename = "vision-mmproj.gguf"
+url = "http://127.0.0.1:8080"
+""",
+        encoding="utf-8",
+    )
+
+    config = load_config(path, include_runtime_overrides=False)
+
+    assert config["features"]["vision"] is False
+
+
 @pytest.mark.parametrize("requested_profile", ["high", "HIGH"])
 def test_transport_config_ignores_saved_profile_for_default_model_selection(tmp_path: Path, monkeypatch, requested_profile):
     from local_ai_hub import hardware
