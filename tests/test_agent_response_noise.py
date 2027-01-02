@@ -8,11 +8,13 @@ from local_ai_hub.token_accounting import json_tokens
 
 
 @pytest.mark.parametrize("profile", ["minimal", "compact"])
-def test_live_status_contract_accepts_brief_without_internal_metrics(monkeypatch, profile):
+@pytest.mark.parametrize("reconnect", [False, True])
+def test_live_status_contract_accepts_brief_without_internal_metrics(monkeypatch, profile, reconnect):
     import asyncio
     import json
 
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
+    monkeypatch.setattr(mcp_server, "_STATIC_RECONNECT_REVISION", "source-revision" if reconnect else None)
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kw: None)
     monkeypatch.setattr(mcp_server.CLIENT, "get", lambda path: {
         "success": True, "hub_online": True, "version": "4.0.0", "ollama_online": True,
@@ -28,15 +30,22 @@ def test_live_status_contract_accepts_brief_without_internal_metrics(monkeypatch
     assert result == structured
     assert mcp_server.validate_operation_output("local_ai_status", "brief", result) is None
     assert result["hub_online"] is True
-    assert result["truncated"] is True
-    assert result["capabilities_truncated"] is True
-    source_capabilities = mcp_server.FEATURES.capability_status()
-    assert result["capabilities"]
-    for name, capability in result["capabilities"].items():
-        assert {key: capability[key] for key in ("available", "state", "operational_state")} == {
-            key: source_capabilities[name][key]
-            for key in ("available", "state", "operational_state")
-        }
+    assert "hardware_profile" not in result
+    if reconnect:
+        assert result["mcp_catalog_reconnect_required"] is True
+        assert result["mcp_capability_observation"] == "unavailable"
+        assert result["capabilities"] == {}
+    else:
+        assert result["truncated"] is True
+        assert result["capabilities_truncated"] is True
+        assert "mcp_catalog_reconnect_required" not in result
+        source_capabilities = mcp_server.FEATURES.capability_status()
+        assert result["capabilities"]
+        for name, capability in result["capabilities"].items():
+            assert {key: capability[key] for key in ("available", "state", "operational_state")} == {
+                key: source_capabilities[name][key]
+                for key in ("available", "state", "operational_state")
+            }
     assert json_tokens({
         "content": [{"type": "text", "text": contents[0].text}],
         "structuredContent": structured,

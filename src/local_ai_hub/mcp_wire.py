@@ -2037,7 +2037,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         # budgets, return an explicitly partial capability map instead of a
         # generic budget error that drops those required fields.
         status_fields = (
-            "success", "version", "ollama_online", "active_model", "degraded", "hardware_profile",
+            "success", "version", "ollama_online", "active_model", "degraded",
         )
         if all(field in value for field in status_fields) and isinstance(value.get("capabilities"), dict):
             candidate = {field: value[field] for field in status_fields}
