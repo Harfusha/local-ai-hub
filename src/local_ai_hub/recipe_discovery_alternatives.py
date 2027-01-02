@@ -537,6 +537,34 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                 isinstance(row, Mapping) and row.get("qualification_evidence") == "signed_verified"
                 for row in nearest) else "declared_qualified_recipes")
     rejected = {row["candidate_id"]: row.get("reasons", []) for row in plan.get("rejected_candidates", [])}
+    # CLI and HTTP can rebuild this advisory after loading local evidence. Keep
+    # the pinned role reference here so an empty stock catalog still explains
+    # the exact backend gap, without making it an experiment candidate.
+    role_candidate = plan.get("selected_role_candidate_reference")
+    if isinstance(role_candidate, Mapping):
+        role_candidate_id = f"selected-role:{role_candidate['tier_id']}"
+        exact_identity_present = any(
+            candidate.get("model_id") == role_candidate.get("model_id")
+            and candidate.get("artifact_sha256") == role_candidate.get("artifact_sha256")
+            and candidate.get("revision", candidate.get("model_revision")) == role_candidate.get("revision")
+            and type(candidate.get("backend_id")) is str
+            and candidate["backend_id"].split(":", 1)[0].casefold() == role_candidate["provider"].casefold()
+            for candidate in candidates
+        )
+        if not exact_identity_present and not any(candidate.get("id") == role_candidate_id for candidate in candidates):
+            candidates = [*candidates, {
+                "id": role_candidate_id,
+                "role": role_candidate["role"],
+                "model_id": role_candidate["model_id"],
+                "revision": role_candidate["revision"],
+                "artifact_kind": role_candidate["artifact_kind"],
+                "artifact_sha256": role_candidate["artifact_sha256"],
+                "backend_id": f"{role_candidate['provider']}:unverified",
+                "qualification_status": "candidate",
+                "runtime_identity": None,
+                "recipe": {},
+            }]
+            rejected[role_candidate_id] = ["candidate_not_qualified"]
     guidance = plan.get("fallback_guidance")
     fingerprints = {}
     if isinstance(guidance, Mapping):

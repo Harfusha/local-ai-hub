@@ -1114,37 +1114,7 @@ def build_recipe_discovery_plan(
         from .recipe_discovery_alternatives import plan_discovery_alternatives
 
         discovery_candidates = [dict(candidate) for candidate in candidates if _text(candidate.get("id"))]
-        discovery_plan = dict(result)
-        if role_candidate is not None:
-            role_candidate_id = f"selected-role:{role_candidate['tier_id']}"
-            exact_identity_present = any(
-                candidate.get("model_id") == role_candidate.get("model_id")
-                and candidate.get("artifact_sha256") == role_candidate.get("artifact_sha256")
-                and candidate.get("revision", candidate.get("model_revision")) == role_candidate.get("revision")
-                and type(candidate.get("backend_id")) is str
-                and candidate["backend_id"].split(":", 1)[0].casefold() == role_candidate["provider"].casefold()
-                for candidate in discovery_candidates
-            )
-            if not exact_identity_present:
-                discovery_candidates.append({
-                    "id": role_candidate_id,
-                    "role": role_candidate["role"],
-                    "model_id": role_candidate["model_id"],
-                    "revision": role_candidate["revision"],
-                    "artifact_kind": role_candidate["artifact_kind"],
-                    "artifact_sha256": role_candidate["artifact_sha256"],
-                    "backend_id": f"{role_candidate['provider']}:unverified",
-                    "qualification_status": "candidate",
-                    "runtime_identity": None,
-                    "recipe": {},
-                })
-                rejected = discovery_plan.get("rejected_candidates", [])
-                if isinstance(rejected, list):
-                    discovery_plan["rejected_candidates"] = [
-                        *rejected,
-                        {"candidate_id": role_candidate_id, "reasons": ["candidate_not_qualified"]},
-                    ]
-        result["discovery_next_steps"] = plan_discovery_alternatives(discovery_plan, discovery_candidates)
+        result["discovery_next_steps"] = plan_discovery_alternatives(result, discovery_candidates)
     return result
 
 

@@ -860,3 +860,65 @@ def test_capability_matrix_distinguishes_source_candidates_theory_and_unknowns()
 
     matrix["automatic_promotion"] = True
     assert capability_recipe_matrix()["automatic_promotion"] is False
+
+
+@pytest.mark.parametrize("role,provider,tier", [
+    ("fast_code", "basalt", "fast"),
+    ("primary", "basalt", "main"),
+    ("max", "magnitude", "max"),
+])
+def test_stock_catalog_missing_role_recipes_retain_exact_backend_guidance(tmp_path, role, provider, tier):
+    import json
+    from local_ai_hub.http_routes_post import build_recipe_discovery_response
+    from local_ai_hub.model_tiers import selected_role_candidate_reference
+    from tools.recipe_discovery import _read_input
+
+    assert selected_stock_recipe_candidates(role) == []
+    request = {"candidate_catalog": "selected_stock_models", "role": role,
+               "hardware": {"capabilities": {"cuda": None}, "available_resources": {}}}
+    source = tmp_path / "request.json"
+    source.write_text(json.dumps(request), encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")}}
+    cli = _read_input(str(source))
+    api = build_recipe_discovery_response(request, config=config)
+    expected = selected_role_candidate_reference(role)
+    for result in (cli, api):
+        assert result["selected_role_candidate_reference"] == expected
+        assert result["baseline"] is None
+        assert result["catalog_sources"]["profiles"] == []
+        assert result["benchmark"]["schedule"] == []
+        assert result["experiments"] == []
+        guidance = result["discovery_next_steps"]
+        assert guidance["status"] == "backend_evidence_required"
+        assert guidance["alternatives"] == []
+        assert len(guidance["backend_evidence_gaps"]) == 1
+        gap = guidance["backend_evidence_gaps"][0]
+        assert gap["candidate_id"] == f"selected-role:{tier}"
+        assert gap["backend_id"] == f"{provider}:unverified"
+        assert gap["model_id"] == expected["model_id"]
+        assert gap["model_revision"] == expected["revision"]
+        assert gap["artifact_kind"] == expected["artifact_kind"]
+        assert gap["artifact_sha256"] == expected["artifact_sha256"]
+        assert gap["supported_runtime_parameters"] == []
+        assert gap["command_templates"] == []
+        assert gap["missing_evidence"]
+        assert all(gap[key] is False and guidance[key] is False for key in
+                   ("execution_authorized", "installation_authorized", "activation_authorized"))
+    assert cli["discovery_next_steps"] == api["discovery_next_steps"]
+
+
+def test_selected_role_existing_exact_declaration_is_not_duplicated():
+    from local_ai_hub.model_tiers import selected_role_candidate_reference
+
+    reference = selected_role_candidate_reference("fast_code")
+    candidate = {"id": "existing-fast", "model_id": reference["model_id"],
+                 "revision": reference["revision"], "artifact_sha256": reference["artifact_sha256"],
+                 "artifact_kind": reference["artifact_kind"], "backend_id": "basalt:unverified",
+                 "qualification_status": "candidate", "role": "fast_code"}
+    plan = {"baseline": None, "selected_role_candidate_reference": reference,
+            "rejected_candidates": [{"candidate_id": "existing-fast", "reasons": ["candidate_not_qualified"]}]}
+    result = plan_discovery_alternatives(plan, [candidate])
+    assert [row["candidate_id"] for row in result["backend_evidence_gaps"]] == ["existing-fast"]
+    assert len(plan["rejected_candidates"]) == 1
+    assert candidate["id"] == "existing-fast"
+    assert result["execution_authorized"] is False
