@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -137,8 +138,12 @@ def test_synthetic_decision_fixture_runs_through_shared_training_job_receipt(tmp
     assert code == 0
     assert trained["state"] == "complete"
     assert trained["qualification"] == "training_only_not_qualified"
-    assert Path(model_store, trained["artifact"]).is_file()
-    assert Path(tmp_path, trained["report"]).is_file()
+    artifact_path = Path(model_store, trained["artifact"])
+    report_path = Path(tmp_path, trained["report"])
+    assert artifact_path.is_file()
+    assert report_path.is_file()
+    assert hashlib.sha256(artifact_path.read_bytes()).hexdigest() == trained["artifact_sha256"]
+    assert hashlib.sha256(report_path.read_bytes()).hexdigest() == trained["report_sha256"]
     job = store.get_job("synthetic-context-budget")
     assert job["state"] == "complete"
     assert job["manifest_sha256"] == trained["manifest_sha256"]
@@ -148,6 +153,8 @@ def test_synthetic_decision_fixture_runs_through_shared_training_job_receipt(tmp
         "--job-id", "synthetic-context-budget", "--seed", "17",
     )
     assert code == 0 and reused["reused"] is True
+    assert reused["artifact_sha256"] == trained["artifact_sha256"]
+    assert reused["report_sha256"] == trained["report_sha256"]
 
 
 def test_teacher_queue_cli_persists_claim_and_grounded_response_in_state_dir(tmp_path, capsys):
