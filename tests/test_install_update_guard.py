@@ -184,3 +184,109 @@ def test_setup_sibling_bootstrap_does_not_import_runtime_until_entry(tmp_path,mo
     install=tmp_path/"install";install.mkdir()
     with module.installation_update_lock(install):
         assert (tmp_path/".install.hub-install.lock").is_file()
+
+
+def _incomplete_recovery(install: Path) -> tuple[Path, dict[str, bytes]]:
+    recovery = shared.update_recovery_path(install)
+    venv = recovery / ".venv"
+    (venv / "Scripts").mkdir(parents=True)
+    (venv / "Lib" / "site-packages").mkdir(parents=True)
+    files = {
+        venv / "Scripts" / "python.exe": b"partial python payload",
+        venv / "Lib" / "site-packages" / "partial.py": b"partial package payload",
+    }
+    for path, content in files.items():
+        path.write_bytes(content)
+    return recovery, {str(path.relative_to(recovery)): content for path, content in files.items()}
+
+
+@pytest.mark.parametrize("lock", [setup.installation_update_lock, shared.installation_update_lock])
+def test_explicit_archive_preserves_incomplete_recovery_bytes(tmp_path, lock):
+    install = tmp_path / "install"
+    install.mkdir()
+    recovery, expected = _incomplete_recovery(install)
+    calls = []
+
+    with lock(
+        install,
+        archive_incomplete_recovery=True,
+        recovery_archive_preflight=lambda: calls.append("verified"),
+    ) as archived:
+        assert not recovery.exists()
+        assert archived is not None
+        archive_path, digest = archived
+        assert archive_path.is_dir()
+        assert len(digest) == 64
+        actual = {
+            str(path.relative_to(archive_path)): path.read_bytes()
+            for path in archive_path.rglob("*") if path.is_file()
+        }
+        assert actual == expected
+
+    assert calls == ["verified"]
+    assert not recovery.exists()
+
+
+@pytest.mark.parametrize("lock", [setup.installation_update_lock, shared.installation_update_lock])
+def test_failed_archive_preflight_leaves_recovery_untouched(tmp_path, lock):
+    install = tmp_path / "install"
+    install.mkdir()
+    recovery, expected = _incomplete_recovery(install)
+
+    def reject():
+        raise RuntimeError("old service is not proven idle")
+
+    with pytest.raises(RuntimeError, match="not proven idle"):
+        with lock(
+            install,
+            archive_incomplete_recovery=True,
+            recovery_archive_preflight=reject,
+        ):
+            pytest.fail("failed preflight must not enter the update")
+
+    assert recovery.is_dir()
+    assert {
+        str(path.relative_to(recovery)): path.read_bytes()
+        for path in recovery.rglob("*") if path.is_file()
+    } == expected
+    assert not tuple(recovery.parent.glob(recovery.name + ".incomplete-*"))
+
+
+@pytest.mark.parametrize("lock", [setup.installation_update_lock, shared.installation_update_lock])
+def test_complete_recovery_requires_normal_recovery_not_archive(tmp_path, lock):
+    install = tmp_path / "install"
+    install.mkdir()
+    recovery, _ = _incomplete_recovery(install)
+    venv = recovery / ".venv"
+    (venv / "pyvenv.cfg").write_text("home = python", encoding="utf-8")
+    (venv / "Lib" / "site-packages" / "local_ai_hub-8.2.1.dist-info").mkdir()
+
+    with pytest.raises(RuntimeError, match="complete Hub venv"):
+        with lock(
+            install,
+            archive_incomplete_recovery=True,
+            recovery_archive_preflight=lambda: pytest.fail("complete recovery must not archive"),
+        ):
+            pytest.fail("complete recovery requires normal recovery")
+
+    assert recovery.is_dir()
+    assert (venv / "Scripts" / "python.exe").read_bytes() == b"partial python payload"
+
+
+@pytest.mark.parametrize("lock", [setup.installation_update_lock, shared.installation_update_lock])
+def test_unknown_recovery_contents_refuse_automatic_archive(tmp_path, lock):
+    install = tmp_path / "install"
+    install.mkdir()
+    recovery, _ = _incomplete_recovery(install)
+    extra = recovery / "unknown.txt"
+    extra.write_bytes(b"keep")
+
+    with pytest.raises(RuntimeError, match="unknown contents"):
+        with lock(
+            install,
+            archive_incomplete_recovery=True,
+            recovery_archive_preflight=lambda: pytest.fail("unknown contents must not be archived"),
+        ):
+            pytest.fail("unknown recovery contents must refuse")
+
+    assert extra.read_bytes() == b"keep"

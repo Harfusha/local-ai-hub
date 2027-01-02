@@ -359,6 +359,46 @@ def verify_service_ready(install_dir: Path) -> None:
         raise RuntimeError(f"Hub did not report readiness for the selected installation at version {expected}")
 
 
+def verify_migration_archive_preflight(
+    install_dir: Path, state_dir: Path, config: dict[str, Any], install_identity: Any,
+) -> None:
+    """Verify the old owned Hub is ready and idle, and state can remain in place."""
+    from local_ai_hub.client import HubClient
+
+    with closing(HubClient(config_path=str(install_dir / "config.toml"), auto_start=False)) as client:
+        ready = client.get("/ready", timeout=5, requires_heavy_work=False)
+        status = client.get("/api/status", timeout=5, requires_heavy_work=False)
+    if ready.get("ready") is not True or ready.get("install_id") != install_identity.install_id:
+        raise RuntimeError("incomplete recovery archival requires the verified old Hub to be ready")
+    if status.get("hub_online") is not True or status.get("active_model") is not None:
+        raise RuntimeError("incomplete recovery archival requires the old Hub to be online and model-idle")
+    scheduler = status.get("scheduler")
+    if not isinstance(scheduler, dict) or scheduler.get("switching") is not False or scheduler.get("active_model") is not None:
+        raise RuntimeError("incomplete recovery archival requires a complete idle scheduler snapshot")
+    idle_counts = (
+        "queued", "inflight", "inflight_background", "foreground_inflight",
+        "background_queued", "foreground_queued", "pending_jobs_total", "active_batch_dispatched",
+    )
+    if any(type(scheduler.get(key)) is not int or scheduler[key] != 0 for key in idle_counts):
+        raise RuntimeError("incomplete recovery archival refuses queued or in-flight Hub work")
+    if scheduler.get("pending_jobs_truncated") is not False:
+        raise RuntimeError("incomplete recovery archival requires an untruncated scheduler snapshot")
+    if scheduler.get("pending_jobs") not in ([], None) or scheduler.get("inflight_jobs") not in ([], None):
+        raise RuntimeError("incomplete recovery archival refuses listed Hub work")
+    background_cpu = scheduler.get("background_cpu")
+    cpu_execution = scheduler.get("cpu_execution")
+    if (not isinstance(background_cpu, dict) or background_cpu.get("active_leases") != 0
+            or not isinstance(cpu_execution, dict) or cpu_execution.get("inflight") != 0
+            or cpu_execution.get("preparing") is not False
+            or scheduler.get("background_gpu_lease") is not False):
+        raise RuntimeError("incomplete recovery archival refuses active CPU or background leases")
+
+    with state_directory_lease(state_dir):
+        if inspect_setup_state_ownership(state_dir, install_identity) != "claimed":
+            raise InstallIdentityError("incomplete recovery archival requires unchanged verified state ownership")
+        _verify_preservable_current_state(state_dir, config)
+
+
 def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE_ROOT,
                            install_root: Path | None = None,
                            allow_dirty_source: bool = False,
@@ -6798,6 +6838,8 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=None, help="Import/replace config from this path. Without it, reruns preserve the installed config.")
     parser.add_argument("--install-dir", type=Path, help="Explicit managed installation target; only with --migrate-from.")
     parser.add_argument("--migrate-from", type=Path, help="Verified existing installation root to migrate to --install-dir.")
+    parser.add_argument("--archive-incomplete-recovery", action="store_true",
+                        help="After idle, ownership, and state preflight, archive one incomplete venv recovery intact.")
     parser.add_argument("--skip-model-pull", action="store_true", default=None)
     parser.add_argument("--provision-basalt", action="store_true", help="Explicitly provision the registered Basalt candidate without routing or inference activation")
     parser.add_argument("--basalt-uv", type=Path, help="Existing absolute uv executable")
@@ -6879,6 +6921,8 @@ def main() -> int:
         parser.error("--install-dir and --migrate-from must be used together")
     if args.migrate_from is not None and args.config is None:
         parser.error("--migrate-from requires --config pointing to the existing installation's config.toml")
+    if args.archive_incomplete_recovery and args.migrate_from is None:
+        parser.error("--archive-incomplete-recovery requires --migrate-from")
     if args.migrate_from is not None and not args.preserve_current_state:
         parser.error("install-root migration requires --preserve-current-state")
     if args.migrate_from is not None and (
@@ -7014,7 +7058,22 @@ def main() -> int:
             if migration_from is not None:
                 lock_paths.append(migration_from)
             for lock_path in sorted(lock_paths, key=lambda item: str(item).casefold()):
-                locks.enter_context(installation_update_lock(lock_path))
+                if (migration_from is not None and lock_path == migration_from
+                        and args.archive_incomplete_recovery):
+                    old_identity = read_install_identity(migration_from)
+                    lock = installation_update_lock(
+                        lock_path,
+                        archive_incomplete_recovery=True,
+                        recovery_archive_preflight=lambda: verify_migration_archive_preflight(
+                            migration_from, state_dir, cfg, old_identity,
+                        ),
+                    )
+                else:
+                    lock = installation_update_lock(lock_path)
+                archived_recovery = locks.enter_context(lock)
+                if archived_recovery is not None:
+                    archive_path, archive_digest = archived_recovery
+                    log(f"Archived incomplete prior recovery intact: {archive_path} sha256={archive_digest}")
             if args.expected_install_config:
                 verify_install_config_revision(install_dir, args.expected_install_config)
             if args.candidate_runtime_overlay:

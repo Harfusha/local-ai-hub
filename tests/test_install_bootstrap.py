@@ -238,6 +238,7 @@ def test_powershell_forwards_config_choices_desktop_and_model_arguments(powershe
         "Config": str(config), "SetupChoices": str(choices), "NonInteractive": True,
         "InstallDir": str(tmp_path / "managed install"), "MigrateFrom": str(tmp_path / "old install"),
         "SkipDesktop": True, "SkipService": True, "LeaveManagedOllamaRunning": True, "AdoptExistingHubBlocks": True,
+        "ArchiveIncompleteRecovery": True,
         "OllamaModel": ["one:small", "two:large"], "ProgressEvents": True,
     }, setup_exit_code=setup_exit_code)
     assert completed.returncode == setup_exit_code, completed.stdout + completed.stderr
@@ -250,7 +251,7 @@ def test_powershell_forwards_config_choices_desktop_and_model_arguments(powershe
     ):
         assert argv[argv.index(flag) + 1] == value
     assert [argv[index + 1] for index, flag in enumerate(argv) if flag == "--ollama-model"] == ["one:small", "two:large"]
-    assert {"--skip-desktop", "--skip-service", "--leave-managed-ollama-running", "--adopt-existing-hub-blocks", "--progress-events", "--non-interactive"} <= set(argv)
+    assert {"--skip-desktop", "--skip-service", "--leave-managed-ollama-running", "--adopt-existing-hub-blocks", "--archive-incomplete-recovery", "--progress-events", "--non-interactive"} <= set(argv)
 
 
 @pytest.mark.parametrize("options", [
@@ -260,6 +261,7 @@ def test_powershell_forwards_config_choices_desktop_and_model_arguments(powershe
     {"ConfirmFullReinstall": "DELETE C:\\state"},
     {"InstallDir": "C:\\managed"},
     {"MigrateFrom": "C:\\old", "Config": "C:\\old\\config.toml"},
+    {"ArchiveIncompleteRecovery": True},
     {"Config": "missing.toml"},
     {"Profile": "unknown"},
 ])

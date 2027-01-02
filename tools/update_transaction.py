@@ -135,13 +135,21 @@ def _write_transaction_status(stage: Path, install_dir: Path, status: str) -> No
 
 
 @contextmanager
-def installation_update_lock(install_dir: Path, *, timeout: float = 2):
+def installation_update_lock(
+    install_dir: Path, *, timeout: float = 2,
+    archive_incomplete_recovery: bool = False,
+    recovery_archive_preflight: Callable[[], None] | None = None,
+):
     # Setup loads this sibling module before adding the current source
     # package to sys.path. Resolve the common guard only on entry.
     from local_ai_hub.install_update_guard import installation_update_lock as shared_lock
 
-    with shared_lock(install_dir, timeout=timeout):
-        yield
+    with shared_lock(
+        install_dir, timeout=timeout,
+        archive_incomplete_recovery=archive_incomplete_recovery,
+        recovery_archive_preflight=recovery_archive_preflight,
+    ) as archived:
+        yield archived
 
 def _tree_digest(root: Path, ignored: tuple[str, ...] = ()) -> str:
     digest = hashlib.sha256()

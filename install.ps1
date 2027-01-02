@@ -8,6 +8,7 @@ param(
     [string]$InstallDir,
     [ValidateNotNullOrEmpty()]
     [string]$MigrateFrom,
+    [switch]$ArchiveIncompleteRecovery,
     [ValidateNotNullOrEmpty()]
     [string]$StateBackupParent,
     [ValidateNotNullOrEmpty()]
@@ -48,6 +49,7 @@ if ($SkipDesktop -and $WithDesktop) { throw '-SkipDesktop and -WithDesktop are m
 if ($SetupChoices -and -not $NonInteractive) { throw '-SetupChoices requires -NonInteractive.' }
 if ([bool]$InstallDir -ne [bool]$MigrateFrom) { throw '-InstallDir and -MigrateFrom must be supplied together.' }
 if ($MigrateFrom -and -not $Config) { throw '-MigrateFrom requires -Config pointing to the existing installed config.toml.' }
+if ($ArchiveIncompleteRecovery -and -not $MigrateFrom) { throw '-ArchiveIncompleteRecovery requires -MigrateFrom.' }
 if ($ConfirmFullReinstall -and -not $FullReinstall) { throw '-ConfirmFullReinstall requires -FullReinstall.' }
 if ($FullReinstall -and $NonInteractive -and -not $ConfirmFullReinstall) { throw 'Non-interactive full reinstall requires -ConfirmFullReinstall.' }
 if ($PreserveCurrentState -and ($FullReinstall -or $NoBackupExistingState -or $StateBackupParent)) {
@@ -139,6 +141,7 @@ $argsList = @($PythonPrefix) + @((Join-Path $Root 'tools\setup.py'), '--expected
 if ($Config) { $argsList += @('--config', $Config) }
 if ($InstallDir) { $argsList += @('--install-dir', $InstallDir) }
 if ($MigrateFrom) { $argsList += @('--migrate-from', $MigrateFrom) }
+if ($ArchiveIncompleteRecovery) { $argsList += '--archive-incomplete-recovery' }
 if ($StateBackupParent) { $argsList += @('--state-backup-parent', $StateBackupParent) }
 if ($SetupChoices) { $argsList += @('--setup-choices', $SetupChoices) }
 foreach ($model in $OllamaModel) { $argsList += @('--ollama-model', $model) }

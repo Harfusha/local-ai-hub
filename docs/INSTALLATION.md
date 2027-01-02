@@ -186,6 +186,17 @@ after separately reviewing its remaining files.
   -SkipModelPull -SkipOllamaInstall -SkipLocalNlpPreload -SkipLayaRuntime
 ```
 
+Use `-ArchiveIncompleteRecovery` only when the previous-update guard reports the
+exact sibling recovery path and inspection confirms it contains one incomplete
+`.venv` only. Setup first verifies the old Hub is ready under its recorded install
+identity, reports no active model or queued/in-flight work, and confirms the
+existing state owner. A complete recovery environment, unknown files, links,
+changed ownership, or failed idle check still stops migration. After that
+preflight, setup atomically moves the recovery directory to a digest-named
+sibling archive and verifies every entry and file hash. It never deletes or
+rewrites the archived bytes; if verification fails, setup attempts to restore
+the original path and reports both paths if restoration fails.
+
 Setup checks the installation and data paths before replacing files. Neither may
 overlap the source checkout or replace the user's home directory. The data
 directory can live under the installation as `state/` or on a separate drive;
