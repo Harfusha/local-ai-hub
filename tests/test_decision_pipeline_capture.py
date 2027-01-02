@@ -13,6 +13,10 @@ def _app(tmp_path: Path, monkeypatch, *, enabled: bool, personal: bool = True, s
          session_id: str | None = "session-1"):
     root = tmp_path / "repo"
     root.mkdir()
+    (root / ".git").mkdir()
+    project_id = "11111111-1111-4111-8111-111111111111"
+    monkeypatch.setattr("local_ai_hub.retrieval_candidates.project_scope_id", lambda *_: project_id)
+    monkeypatch.setattr("local_ai_hub.retrieval_candidates.read_git_project_id", lambda *_: project_id)
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     task = SimpleNamespace(task_id="task-1")
@@ -88,8 +92,12 @@ def test_authorized_personal_capture_stores_only_typed_features_and_provenance(t
     assert sample["role"] == "context_budget"
     assert sample["allowed_options"] == ["compact", "standard"]
     assert sample["contract_version"] == "laya-decision-v1"
+    from local_ai_hub.retrieval_candidates import RETRIEVAL_GROUP_ID_SCHEME, retrieval_project_group_id
+
+    assert sample["group_id"] == retrieval_project_group_id(root)
     assert sample["provenance"] == {
         "source": "typed_decision_runtime",
+        "group_id_scheme": RETRIEVAL_GROUP_ID_SCHEME,
         "repository_id": "repo-1",
         "task_id": "task-1",
         "session_id": "session-1",
@@ -196,3 +204,39 @@ def test_missing_pipeline_store_is_reported_without_claiming_capture(tmp_path, m
     assert result["decision"]["suggestion"] == "standard"
     assert result["capture_status"] == "unavailable"
     assert observed == ["laya"]
+
+
+def test_decision_group_is_stable_across_enrolled_git_clones(tmp_path, monkeypatch):
+    from local_ai_hub import retrieval_candidates
+
+    roots = [tmp_path / name for name in ("clone-a", "clone-b", "other-project")]
+    for root in roots:
+        (root / ".git").mkdir(parents=True)
+    project_ids = {
+        roots[0].resolve(): "11111111-1111-4111-8111-111111111111",
+        roots[1].resolve(): "11111111-1111-4111-8111-111111111111",
+        roots[2].resolve(): "22222222-2222-4222-8222-222222222222",
+    }
+    monkeypatch.setattr(retrieval_candidates, "project_scope_id", lambda root: project_ids[Path(root).resolve()])
+    monkeypatch.setattr(retrieval_candidates, "read_git_project_id", lambda root: project_ids[Path(root).resolve()])
+
+    groups = [retrieval_candidates.retrieval_project_group_id(root) for root in roots]
+    assert groups[0] == groups[1]
+    assert groups[0] != groups[2]
+    assert all(len(group) == 64 and set(group) <= set("0123456789abcdef") for group in groups)
+
+
+def test_decision_capture_rejects_missing_or_conflicting_git_project_identity(tmp_path, monkeypatch):
+    writes = []
+    app, root, observed = _app(
+        tmp_path, monkeypatch, enabled=True,
+        store=SimpleNamespace(record=lambda *args, **kwargs: writes.append((args, kwargs))),
+    )
+    from local_ai_hub import retrieval_candidates
+
+    for git_id in (None, "33333333-3333-4333-8333-333333333333"):
+        monkeypatch.setattr(retrieval_candidates, "read_git_project_id", lambda _root, value=git_id: value)
+        result = _evaluate(app, root)
+        assert result["capture_status"] == "not_eligible"
+    assert writes == []
+    assert observed == ["laya", "laya"]

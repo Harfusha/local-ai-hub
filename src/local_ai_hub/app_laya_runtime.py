@@ -157,6 +157,14 @@ def _capture_typed_decision_example(
         observe_skip()
         return "unavailable", None
 
+    try:
+        from .retrieval_candidates import RETRIEVAL_GROUP_ID_SCHEME, retrieval_project_group_id
+
+        group_id = retrieval_project_group_id(root)
+    except (OSError, ValueError):
+        observe_skip()
+        return "not_eligible", None
+
     sample = {
         "task_types": ["decision", request.category.value],
         "role": request.category.value,
@@ -167,9 +175,10 @@ def _capture_typed_decision_example(
         "allowed_options": list(request.options),
         "contract_version": "laya-decision-v1",
         "model_version": f"decision-manifest-{model_revision}" if model_revision is not None else "deterministic-baseline",
-        "group_id": f"{request.repository_id}:{request.task_id}",
+        "group_id": group_id,
         "provenance": {
             "source": "typed_decision_runtime",
+            "group_id_scheme": RETRIEVAL_GROUP_ID_SCHEME,
             "repository_id": request.repository_id,
             "task_id": request.task_id,
             "session_id": session_id,
