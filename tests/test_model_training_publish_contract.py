@@ -158,6 +158,24 @@ def test_qualified_private_publish_stages_only_redacted_allowlisted_files(tmp_pa
     monkeypatch.setattr(publish_hf, "resolve_hf_token", lambda token: "stub-token")
 
     approval_path = run_dir / "publish_approval.json"
+
+    def rebind_qualification(evidence_class):
+        qualification["provenance"]["evidence_class"] = evidence_class
+        unsigned = {key: value for key, value in qualification.items() if key != "qualification_id"}
+        qualification["qualification_id"] = hashlib.sha256(
+            json.dumps(unsigned, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        qualification_path.write_text(json.dumps(qualification, ensure_ascii=False) + "\n", encoding="utf-8")
+        approval["qualification_sha256"] = hashlib.sha256(qualification_path.read_bytes()).hexdigest()
+        approval["qualification_id"] = qualification["qualification_id"]
+        approval_path.write_text(json.dumps(approval), encoding="utf-8")
+
+    for evidence_class in ("synthetic-fixture", "unverified"):
+        rebind_qualification(evidence_class)
+        with pytest.raises(ValueError, match="qualification manifest provenance does not bind exact inputs"):
+            publish_run_to_hf(run_dir, "org/candidate")
+        assert captured == {}
+    rebind_qualification("operator-reviewed-local")
     approval["unreviewed_extra"] = "reject"
     approval_path.write_text(json.dumps(approval), encoding="utf-8")
     with pytest.raises(ValueError, match="fields do not match"):
