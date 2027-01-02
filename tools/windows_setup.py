@@ -66,7 +66,7 @@ INSTALLER_SETTINGS = {
 MODEL_ROLES = {
     "background_code": "Background work", "fast_code": "Fast code", "heavy_code": "Heavy code",
     "reasoning": "Reasoning", "general": "General", "opencode": "OpenCode", "vision": "Vision",
-    "embedding": "Embeddings", "draft_code": "Draft code",
+    "embedding": "Embeddings", "draft_code": "Draft code", "max": "Maximum tier",
 }
 
 
@@ -96,7 +96,7 @@ def _settings_changes(selected: Any) -> dict[str, Any]:
         elif type(default) is int:
             valid = type(value) is int and 1 <= value <= 65535
         elif isinstance(default, str):
-            valid = isinstance(value, str) and 0 < len(value) <= 256 and not any(c.isspace() or ord(c) < 32 for c in value)
+            valid = isinstance(value, str) and len(value) <= 256 and not any(c.isspace() or ord(c) < 32 for c in value)
         else:
             valid = type(value) is bool
         if not valid:
@@ -251,11 +251,6 @@ def _config(request: dict[str, Any], work: Path) -> tuple[dict[str, Any], str, s
         raise ValueError("Choose an empty directory or an existing Hub installation.")
 
     changes: dict[str, Any] = {"setup": {"install_dir": str(root)}, "server": {"state_dir": str(state_dir)}}
-    profile = request.get("profile")
-    if profile is not None:
-        if profile not in setup_wizard.PROFILES:
-            raise ValueError("Unknown hardware profile.")
-        changes["hardware"] = {"profile": profile}
     port = request.get("port")
     if port is not None:
         if type(port) is not int or not 1 <= port <= 65535:
@@ -337,48 +332,78 @@ def _selection(request: dict[str, Any], cfg: dict[str, Any], existing: bool, age
     choices = setup_wizard.remembered_choices(
         cfg, setup_wizard.load_preferences() if existing else {}, preserve_config=preserve_config,
     )
+    choices.pop("profile", None)
     if not preserve_config:
         choices.update({f"agent_{agent}": detected for agent, detected in agents.items()})
         choices.update({"download_hf_models": False, "pull_ollama_models": False})
+    choices["pull_ollama_models"] = bool(
+        cfg.get("features", {}).get("pull_models_during_setup", True)
+        and (
+            cfg.get("llama_cpp", {}).get("lazy_load_models") is True
+            or (
+                cfg.get("ollama", {}).get("enabled") is True
+                and cfg.get("server", {}).get("auto_start_ollama") is True
+                and (
+                    cfg.get("llama_cpp", {}).get("fallback_to_ollama") is True
+                    or (
+                        cfg.get("llama_cpp", {}).get("mode") == "on"
+                        and cfg.get("llama_cpp", {}).get("backend") == "cuda"
+                        and cfg.get("llama_cpp", {}).get("managed_with_ollama") is True
+                    )
+                )
+            )
+        )
+    )
     choices.update(setup_wizard.parse_explicit_choices(request.get("choices", {})))
-    choices["profile"] = cfg["hardware"]["profile"]
     return choices
 
 
 def _recommendations(cfg: dict[str, Any], agents: dict[str, bool]) -> tuple[str, dict[str, bool], dict[str, str]]:
-    defaults = setup_wizard.defaults_from_config(cfg)
-    hardware = cfg["_hardware"]
-    profile = hardware.get("profile")
-    dedicated = [gpu for gpu in hardware.get("gpus", []) if not gpu.get("integrated")]
-    vram = max((gpu.get("vram_mb", 0) or 0 for gpu in dedicated), default=0)
-    from local_ai_hub.hardware import native_only_text_profile
-    native_candidate = native_only_text_profile(hardware)
-    backend = ("ollama" if cfg.get("ollama", {}).get("enabled") is True
-               else "preserve" if cfg.get("llama_cpp", {}).get("lazy_load_models") is True or native_candidate else "off")
+    features = cfg.get("features", {})
+    setup_config = cfg.get("setup", {})
+    code_intelligence = cfg.get("code_intelligence", {})
+    models = cfg.get("models", {})
+    llama_cfg = cfg.get("llama_cpp", {})
+    ollama_cfg = cfg.get("ollama", {})
+
+    effective_backend = llama_cpp_backend_selection(cfg)
+    if ollama_cfg.get("enabled") is True:
+        backend = "ollama"
+        backend_reason = "An Ollama provider is configured. Setup preserves it; this review does not establish runtime availability."
+    elif effective_backend != "disabled":
+        backend = "preserve"
+        backend_reason = "A llama.cpp route is configured. Setup preserves it; this review does not establish runtime readiness."
+    else:
+        backend = "off"
+        backend_reason = "No exact foreground route is configured; route availability is unknown."
+
+    openvino_route = str(models.get("embedding_backend", "")).lower() == "openvino"
     ov_cfg = cfg.get("openvino", {})
     openvino = (
-        defaults["openvino"] and setup.needs_openvino_for_setup(cfg)
-        and ov_cfg.get("enabled", True) and ov_cfg.get("auto_install", True)
+        openvino_route and features.get("install_openvino_dependencies", True) is True
+        and ov_cfg.get("enabled", True) is True and ov_cfg.get("auto_install", True) is True
     )
-    search = bool(cfg["features"].get("rag", True))
-    companion = defaults["companion_skills"] and any(agents.values())
+    search = bool(features.get("rag", True))
+    companion = bool(setup_config.get("install_companion_skills", True)) and any(agents.values())
     choices = {
         "pull_ollama_models": False, "download_hf_models": False,
-        "local_nlp": search and defaults["local_nlp"], "openvino": bool(openvino),
-        "ast_index": defaults["ast_index"], "performance": defaults["performance"], "profiling": False,
-        "serena": defaults["serena"], "token_economy": defaults["token_economy"],
-        "companion_skills": companion, "antigravity_style_policy": defaults["antigravity_style_policy"],
+        "local_nlp": search and bool(features.get("install_local_nlp_dependencies", True)),
+        "openvino": bool(openvino),
+        "ast_index": True, "performance": True, "profiling": False,
+        "serena": bool(setup_config.get("install_optional_tools", True) and code_intelligence.get("serena_enabled", True)),
+        "token_economy": True,
+        "companion_skills": companion,
+        "antigravity_style_policy": bool(setup_config.get("install_antigravity_style_policy", False)),
     }
     reasons = {
-        "backend": (
-            f"The selected {profile} profile uses the configured Ollama provider." if backend == "ollama"
-            else f"The {profile} profile and {vram / 1024:.1f} GiB dedicated VRAM allow an on-demand native CUDA candidate when model provisioning is selected. Existing explicit routes are preserved."
-                if backend == "preserve" else "Auxiliary and deterministic tools only by default; no qualified automatic foreground route for this hardware."
-        ),
-        "pull_ollama_models": "Opt in to provision the selected local models. Native candidates are listed before review; inference starts only when requested.",
+        "backend": backend_reason,
+        "pull_ollama_models": "Opt in to provision the selected local models. Inference starts only when requested.",
         "download_hf_models": "Opt in to download models for semantic search." if search else "Semantic search is disabled.",
         "local_nlp": "Install dependencies for local search when enabled.",
-        "openvino": "Selected for the Intel accelerator or the configured backend." if openvino else "No enabled OpenVINO route for this hardware and profile.",
+        "openvino": (
+            "An OpenVINO embedding route is configured; dependency selection does not establish runtime qualification."
+            if openvino else "No exact OpenVINO embedding route is configured; device/runtime compatibility is unknown."
+        ),
         "ast_index": "Adds language-aware code navigation.",
         "performance": "Installs optional packages that speed up Hub operations.",
         "profiling": "Diagnostics for performance investigations. Leave off for everyday use.",
@@ -465,7 +490,7 @@ def inspect_installation(request: dict[str, Any], work: Path) -> dict[str, Any]:
     recommended_backend, recommended_choices, reasons = _recommendations(cfg, agents)
     return {
         "existing": existing, "install_dir": str(root), "state_dir": str(state),
-        "profile": choices["profile"], "port": cfg["server"]["port"], "service": choices["service"],
+        "port": cfg["server"]["port"], "service": choices["service"],
         "desktop": request.get("desktop", not (root / ".desktop-disabled").exists()),
         "ollama_installed": bool(setup.find_ollama_executable()),
         "whisper_available": bool(shutil.which("whisper")),
@@ -473,7 +498,7 @@ def inspect_installation(request: dict[str, Any], work: Path) -> dict[str, Any]:
         "effective_backend": llama_cpp_backend_selection(cfg),
         "recommended_backend": recommended_backend, "recommended_choices": recommended_choices,
         "recommendation_reasons": reasons,
-        "hardware": {key: hardware[key] for key in ("profile", "cpu", "ram", "gpus", "npus", "detection_error") if key in hardware},
+        "hardware": {key: hardware[key] for key in ("cpu", "ram", "gpus", "npus", "detection_error") if key in hardware},
         "disk_free": _disk_free(root), "state_disk_free": _disk_free(state),
         "choices": choices, "options": option_labels(), "agents": agents, "agent_names": AGENT_NAMES,
         "agent_locations": location_fields,

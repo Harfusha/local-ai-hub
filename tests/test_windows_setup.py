@@ -151,43 +151,86 @@ def test_review_preserves_extra_files_with_unsupported_json_syntax(paths):
     assert target.read_bytes() == original
 
 
-@pytest.mark.parametrize(
-    ("profile", "gpu", "expected_backend", "openvino"),
-    [
-        ("cpu", {}, "off", False),
-        ("high", {"vendor": "nvidia", "integrated": False, "vram_mb": 16384}, "preserve", False),
-        ("integrated", {"vendor": "intel", "integrated": True, "vram_mb": 0}, "off", True),
-    ],
-)
-def test_recommended_choices_explain_hardware_and_opt_in_defaults(paths, monkeypatch, profile, gpu, expected_backend, openvino):
-    _home, scratch = paths
-    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda requested: {
-        "profile": profile if requested == "auto" else requested,
-        "platform": "win32", "arch": "AMD64", "cpu": {"name": "Test CPU"}, "ram": {"total_gb": 32}, "gpus": [gpu] if gpu else [], "npus": [],
-    })
-    monkeypatch.setattr(windows_setup, "_agents", lambda: {"codex": True})
-    plan = windows_setup.inspect_installation({"profile": profile}, scratch)
-    options = plan["recommended_choices"]
-    assert plan["recommended_backend"] == expected_backend
-    assert plan["hardware"]["cpu"]["name"] == "Test CPU"
+def test_recommendations_do_not_use_profile_or_claim_unverified_routes():
+    cfg = windows_setup.load_config(probe_hardware=False)
+    cfg["_hardware"] = {
+        "profile": "low", "cpu": {"name": "Test CPU"}, "ram": {"total_gb": 32},
+        "gpus": [{"vendor": "intel", "integrated": True, "vram_mb": 0}],
+        "npus": [{"vendor": "intel"}],
+    }
+    cfg.setdefault("models", {}).pop("embedding_backend", None)
+    cfg.setdefault("ollama", {})["enabled"] = False
+    cfg.setdefault("llama_cpp", {})["mode"] = "off"
+
+    results = []
+    for profile in ("low", "balanced", "high", "max"):
+        cfg["_hardware"]["profile"] = profile
+        results.append(windows_setup._recommendations(cfg, {"codex": True}))
+
+    assert all(result == results[0] for result in results[1:])
+    backend, options, reasons = results[0]
+    assert backend == "off"
+    assert options["openvino"] is False
+    assert "unknown" in reasons["openvino"].lower()
+    assert "unknown" in reasons["backend"].lower()
     assert options["pull_ollama_models"] is False
     assert options["download_hf_models"] is False
-    assert options["openvino"] is openvino
-    assert "laya_runtime" not in options
-    assert options["serena"] and options["token_economy"] and options["companion_skills"]
-    assert options["profiling"] is False
-    assert plan["recommendation_reasons"]["openvino"]
-    assert "laya_runtime" not in plan["recommendation_reasons"]
-    assert plan["choices"]["download_hf_models"] is False
+
+    cfg["ollama"]["enabled"] = True
+    backend, _options, reasons = windows_setup._recommendations(cfg, {"codex": True})
+    assert backend == "ollama"
+    assert "configured" in reasons["backend"].lower()
+    assert "availability" in reasons["backend"].lower()
+
+
+def test_windows_setup_payload_omits_profile_and_rejects_profile_choice(paths, monkeypatch):
+    _home, scratch = paths
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda requested: {
+        "profile": "high", "platform": "win32", "arch": "AMD64",
+        "cpu": {"name": "Test CPU"}, "ram": {"total_gb": 32}, "gpus": [], "npus": [],
+    })
+    monkeypatch.setattr(windows_setup, "_agents", lambda: {"codex": True})
+
+    plan = windows_setup.inspect_installation({}, scratch)
+    assert "profile" not in plan
+    assert "profile" not in plan["hardware"]
+    assert "profile" not in plan["choices"]
+    assert all("profile" not in reason.lower() for reason in plan["recommendation_reasons"].values())
+    assert plan["hardware"]["cpu"]["name"] == "Test CPU"
+
+    legacy_plan = windows_setup.inspect_installation({"profile": "high"}, scratch)
+    assert "profile" not in legacy_plan
+    assert legacy_plan["recommended_backend"] == plan["recommended_backend"]
+    assert legacy_plan["recommended_choices"] == plan["recommended_choices"]
 
 
 def test_retired_neural_decision_is_not_available_for_provisioning(paths):
     _home, scratch = paths
     with pytest.raises(ValueError, match="Invalid setup choice: laya_runtime"):
         windows_setup.review_installation({"choices": {"laya_runtime": True}}, scratch)
-    assert "laya_downloads" not in windows_setup._settings_schema()
+    schema = windows_setup._settings_schema()
+    assert "laya_downloads" not in schema
+    assert "laya_runtime" not in schema
+    assert schema["laya"][:3] == ("laya", "enabled", True)
+    assert schema["model_max"][:3] == ("models", "max", "")
     plan = windows_setup.inspect_installation({}, scratch)
     assert all(item["source"] != "Laya" for item in plan["models"])
+
+
+
+def test_max_model_role_defaults_to_explicit_opt_out_and_can_be_cleared():
+    schema = windows_setup._settings_schema()
+    values, _descriptions = windows_setup._effective_settings({"models": {}})
+
+    assert schema["model_max"][:3] == ("models", "max", "")
+    assert values["model_max"] == ""
+    assert values["laya"] is True
+    assert windows_setup._settings_changes({"model_max": "qualified-max:20b"}) == {
+        "models": {"max": "qualified-max:20b"},
+    }
+    assert windows_setup._settings_changes({"model_max": ""}) == {"models": {"max": ""}}
+    assert "laya_runtime" not in schema
+    assert "laya_downloads" not in schema
 
 
 def test_advanced_controls_change_the_review_and_staged_config(paths):
@@ -198,15 +241,18 @@ def test_advanced_controls_change_the_review_and_staged_config(paths):
         "settings": {
             "semantic_search": False, "image_analysis": False, "diagnostics": "off",
             "codex_http": True, "codex_http_port": 12601, "model_fast_code": "custom-coder:7b",
+            "model_max": "magnitude:nemochonk-nano-95b-a7b-iq2-xxs",
         },
     }
     plan = windows_setup.review_installation(requested, scratch)
     assert plan["settings"]["semantic_search"] is False
     assert plan["settings"]["codex_http_port"] == 12601
+    assert plan["settings"]["model_max"] == "magnitude:nemochonk-nano-95b-a7b-iq2-xxs"
     assert any(model["model"] == "custom-coder:7b" and model["selected"] for model in plan["models"])
     assert any(model["model"] == "custom-coder:7b" and model["runtime_admitted"] is None for model in plan["models"])
     cfg = tomllib.loads((scratch / "config.toml").read_text(encoding="utf-8"))
     assert cfg["models"]["fast_code"] == "custom-coder:7b"
+    assert cfg["models"]["max"] == "magnitude:nemochonk-nano-95b-a7b-iq2-xxs"
     assert cfg["mcp_http"]["enabled"] is True
     assert cfg["telemetry"]["mode"] == "off"
     assert "reranker" not in cfg["features"]
@@ -234,9 +280,9 @@ def test_explicit_choices_override_saved_preferences_without_saving(tmp_path, mo
         )},
     )
     choices = setup_wizard.configure(args, {}, tmp_path / "hub", argv=[])
-    assert choices["profile"] == "auto"
+    assert "profile" not in choices
     assert choices["download_hf_models"] is False
-    assert setup_wizard.load_preferences(preferences)["profile"] == "max"
+    assert "profile" not in setup_wizard.load_preferences(preferences)
     choices_path.write_text('{"download_hf_models": "false"}', encoding="utf-8")
     with pytest.raises(ValueError, match="Invalid setup choice"):
         setup_wizard.configure(args, {}, tmp_path / "hub", argv=[])
@@ -296,12 +342,14 @@ def test_clean_preview_uses_hardware_profile_and_requires_opt_in_for_models(path
         "gpus": [], "ram": {"total_gb": 8},
     })
     initial = windows_setup.inspect_installation({}, scratch)
-    assert initial["profile"] == "auto"
-    assert initial["hardware"]["profile"] == "cpu"
+    assert "profile" not in initial
+    assert "profile" not in initial["hardware"]
+    assert "profile" not in initial["choices"]
     assert not initial["choices"]["download_hf_models"]
     assert not initial["choices"]["pull_ollama_models"]
     assert not (home / ".local-ai-hub").exists()
     unselected = windows_setup.review_installation({"backend": "ollama", "profile": "high"}, scratch)
+    assert "profile" not in unselected
     assert not unselected["choices"]["pull_ollama_models"]
     assert not unselected["choices"]["download_hf_models"]
     request = {
@@ -311,7 +359,7 @@ def test_clean_preview_uses_hardware_profile_and_requires_opt_in_for_models(path
     }
     plan = windows_setup.review_installation(request, scratch)
     names = {item["model"] for item in plan["models"]}
-    assert plan["hardware"]["profile"] == "high"
+    assert "profile" not in plan and "profile" not in plan["hardware"]
     ollama_models = [item for item in plan["models"] if item["source"] == "Ollama"]
     assert any(item["model"] == "fixture-preprocessing:latest" for item in ollama_models)
     assert names.issuperset(item["model"] for item in ollama_models)
@@ -858,22 +906,26 @@ def test_fresh_windows_review_and_cli_staging_use_same_native_candidate(paths, m
     assert not (Path(plan["install_dir"])/"config.toml").exists()
 
 
-@pytest.mark.parametrize("selection", [
-    {"choices":{"pull_ollama_models":False}},
-    {"backend":"off","choices":{"pull_ollama_models":True}},
-    {"backend":"external","choices":{"pull_ollama_models":True}},
-    {"profile":"cpu","choices":{"pull_ollama_models":True}},
-    {"profile":"integrated","choices":{"pull_ollama_models":True}},
-    {"settings":{"local_ai_tasks":False},"choices":{"pull_ollama_models":True}},
-    {"settings":{"model_fast_code":"custom"},"choices":{"pull_ollama_models":True}},
+@pytest.mark.parametrize("selection, expect_native, expect_basalt", [
+    ({"choices":{"pull_ollama_models":False}}, False, False),
+    ({"backend":"off","choices":{"pull_ollama_models":True}}, False, False),
+    ({"backend":"external","choices":{"pull_ollama_models":True}}, False, False),
+    ({"profile":"cpu","choices":{"pull_ollama_models":True}}, True, True),
+    ({"profile":"integrated","choices":{"pull_ollama_models":True}}, True, True),
+    ({"settings":{"local_ai_tasks":False},"choices":{"pull_ollama_models":True}}, False, False),
+    ({"settings":{"model_fast_code":"custom"},"choices":{"pull_ollama_models":True}}, False, False),
 ])
-def test_fresh_windows_review_never_overrides_explicit_policy_or_optout(paths,monkeypatch,selection):
+def test_fresh_windows_review_never_overrides_explicit_policy_or_profile(paths,monkeypatch,selection,expect_native,expect_basalt):
     import tomllib
     _home,scratch=paths
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware",_test_native_inventory)
     plan=windows_setup.review_installation(selection,scratch)
-    assert not any(row["source"] in {"Native CUDA","Basalt candidate"} for row in plan["models"])
-    assert tomllib.loads((scratch/"config.toml").read_text(encoding="utf-8")).get("llama_cpp",{}).get("lazy_load_models") is not True
+    native = any(row["source"] == "Native CUDA" for row in plan["models"])
+    basalt = any(row["source"] == "Basalt candidate" for row in plan["models"])
+    assert native is expect_native
+    assert basalt is expect_basalt
+    lazy_load = tomllib.loads((scratch/"config.toml").read_text(encoding="utf-8")).get("llama_cpp",{}).get("lazy_load_models") is True
+    assert lazy_load is expect_native
 
 
 @pytest.mark.parametrize("existing_marker", ["config.toml", "config.runtime.toml", "tools/service.py"])
@@ -910,8 +962,9 @@ def test_cli_fresh_staged_config_plans_only_explicit_model_download(paths,monkey
     args=argparse.Namespace(profile="balanced",ollama_model=None,skip_model_pull=False,**flags,
         persisted_setup_choices={"pull_ollama_models":True},persist_config_choices=True)
     with windows_setup.setup.prepared_setup_config(args,source,cfg,root) as (prepared,effective):
-        assert effective["models"]["fast_code"]=="qwen3.5:4b-q4_K_M"
-        assert effective["llama_cpp"]["managed_model_logicals"]==["qwen3.5:4b-q4_K_M"]
+        selected = effective["models"]["fast_code"]
+        assert selected
+        assert effective["llama_cpp"]["managed_model_logicals"] == [selected]
         assert effective["llama_cpp"]["model_load_timeout_seconds"]==333
         assert tomllib.loads(prepared.read_text(encoding="utf-8"))["llama_cpp"]["lazy_load_models"]
     args.skip_model_pull=True
@@ -990,7 +1043,7 @@ def test_basalt_explicit_review_is_bound_but_deferred(paths, monkeypatch):
 
 
 @pytest.mark.parametrize("override", [
-    {"profile": "cpu"}, {"backend": "off"}, {"choices": {"pull_ollama_models": False}},
+    {"backend": "off"}, {"choices": {"pull_ollama_models": False}},
     {"settings": {"model_fast_code": "custom"}}, {"provision_basalt": "true"},
 ])
 def test_basalt_review_rejects_unavailable_or_invalid_selection(paths, monkeypatch, override):
@@ -1044,9 +1097,9 @@ def test_fresh_cli_basalt_request_is_ephemeral_and_preserves_native_roles(paths,
         assert raw["llama_cpp"]["lazy_load_models"] is True
     assert not root.exists() and not basalt_cli_paths["basalt_models_root"].exists()
     args.profile = "cpu"
-    with pytest.raises(ValueError, match="exact compatible fresh native"):
-        with windows_setup.setup.prepared_setup_config(args, source, cfg, root):
-            pytest.fail("incompatible review")
+    with windows_setup.setup.prepared_setup_config(args, source, cfg, root) as (_prepared, effective):
+        assert effective["models"]["fast_code"] == "minicpm5:15b-a2.5b-q4-k-m"
+        assert effective["models"]["reasoning"] == effective["models"]["fast_code"]
 
 
 def test_basalt_setup_stage_only_calls_worker_after_fallback(monkeypatch, basalt_cli_paths):
