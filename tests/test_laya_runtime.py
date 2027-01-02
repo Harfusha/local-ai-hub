@@ -1901,3 +1901,10 @@ def test_npu_optional_runtime_reply_needs_exact_predispatch_and_cleanup(tmp_path
     error_type = type(failure.value).__name__
     assert error_type == {"transient": "_LayaNpuRuntimeNotReady", "generic": "LayaRuntimeUnavailable",
                           "cleanup": "_LayaCleanupUnconfirmed"}[expected]
+
+
+def test_retired_neural_decision_method_fails_closed_before_model_or_session_access():
+    adapter = object.__new__(LayaRuntimeAdapter)
+
+    with pytest.raises(RuntimeError, match="neural Laya Decision inference is retired"):
+        adapter._evaluate_decision(None, None, session_lifecycle=None)
