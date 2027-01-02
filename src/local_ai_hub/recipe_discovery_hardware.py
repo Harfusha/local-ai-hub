@@ -497,6 +497,28 @@ def detect_recipe_discovery_hardware(
     else:
         unknowns.append("available_resources.vram_mib: no valid live dedicated-memory sample for selected GPU")
 
+    # A same-card ROCm total-minus-used estimate helps discovery without
+    # satisfying the measured-free-memory requirement or runtime admission.
+    rocm_unallocated = None
+    estimate = telemetry.get("rocm_unallocated_vram_mib")
+    total = telemetry.get("vram_total_mb")
+    if (live and telemetry.get("available") is True and telemetry.get("telemetry_stale") is not True
+            and all(telemetry.get(key) is None or telemetry.get(key) is False for key in ("integrated", "shared_memory"))
+            and telemetry.get("vendor") == "amd" and telemetry.get("backend") == "rocm"
+            and type(estimate) is int and type(total) in (int, float)
+            and 0 <= estimate <= total < 2**44
+            and isinstance(gpu_rows, list) and len(gpu_rows) == 1 and isinstance(gpu_rows[0], Mapping)):
+        from .hardware import _device_name_key
+        from .accelerators import _gpu_kind
+        card = gpu_rows[0]
+        name = telemetry.get("gpu_name")
+        if (card.get("vendor") == "amd" and card.get("backend") == "rocm"
+                and all(card.get(key) is None or card.get(key) is False for key in ("integrated", "shared_memory"))
+                and isinstance(name, str) and isinstance(card.get("name"), str)
+                and _gpu_kind("amd", name, []) == "discrete"
+                and _device_name_key(name) == _device_name_key(card["name"])):
+            rocm_unallocated = estimate
+
     media_scope = "requested_path" if disk_path is not None else "working_directory"
     media = {"media_type": None, "status": "unknown", "source": "unavailable"}
     try:
@@ -564,6 +586,7 @@ def detect_recipe_discovery_hardware(
                 "error": telemetry.get("telemetry_error") or telemetry_error,
                 "reason": telemetry.get("reason"),
                 "selected_gpu_only": True,
+                **({"rocm_unallocated_vram_mib": rocm_unallocated} if rocm_unallocated is not None else {}),
             },
         },
         "unknowns": unknowns,

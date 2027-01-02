@@ -340,7 +340,7 @@ def _rocm_live() -> dict[str, Any] | None:
     try:
         import json
         completed = subprocess.run(
-            [smi, "--showuse", "--showmeminfo", "vram", "--json"],
+            [smi, "--showproductname", "--showuse", "--showmeminfo", "vram", "--json"],
             stdin=subprocess.DEVNULL,
             capture_output=True, text=True, timeout=2.0, check=False, encoding="utf-8", errors="replace", **hidden_run_kwargs(),
         )
@@ -353,12 +353,26 @@ def _rocm_live() -> dict[str, Any] | None:
                 used_mb = used_bytes / (1024 * 1024) if used_bytes else 0.0
                 total_mb = total_bytes / (1024 * 1024) if total_bytes else 0.0
                 use_pct = _safe_float(first_card.get("GPU use (%)", 0))
-                return {
+                result = {
                     "available": True, "vendor": "amd", "backend": "rocm", "gpu_name": "AMD Radeon GPU",
                     "gpu_utilization_pct": use_pct, "vram_used_mb": round(used_mb, 1), "vram_total_mb": round(total_mb, 1),
                     "vram_used_pct": round(100.0 * used_mb / max(1.0, total_mb), 1) if total_mb else 0.0,
                     "live_metrics": True, "timestamp": time.time(),
                 }
+                # ROCm reports total/used, not allocatable free memory. Only
+                # publish an advisory unallocated estimate for one discrete card.
+                if len(data) == 1 and re.fullmatch(r"card[0-9]+", next(iter(data))):
+                    from .accelerators import _gpu_kind
+                    product = {key.casefold(): str(value).strip() for key, value in first_card.items() if value}
+                    name = product.get("card series") or product.get("card model") or ""
+                    raw_memory = [str(first_card.get(key, "")).strip() for key in
+                                  ("VRAM Total Used Memory (B)", "VRAM Total Memory (B)")]
+                    if (_gpu_kind("amd", name, []) == "discrete"
+                            and all(re.fullmatch(r"[0-9]{1,20}", value) for value in raw_memory)):
+                        used, total = map(int, raw_memory)
+                        if 0 <= used <= total <= 2**64 - 1 and total > 0:
+                            result.update(gpu_name=name, rocm_unallocated_vram_mib=(total - used) // 1024**2)
+                return result
     except Exception:
         pass
     return None

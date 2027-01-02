@@ -100,6 +100,94 @@ def test_omits_shared_or_stale_gpu_memory_and_marks_unknown():
         assert any("vram_mib" in item for item in result["unknowns"])
 
 
+def test_rocm_single_discrete_estimate_keeps_measured_free_memory_unknown():
+    import json
+    from unittest.mock import patch
+    from local_ai_hub import gpu_monitor
+
+    card = {"Card series": "AMD Radeon RX 7600", "VRAM Total Memory (B)": str(8192 * 1024**2)}
+    for used, expected in ((0, 8192), (2816 * 1024**2, 5376), (8192 * 1024**2, 0)):
+        raw = {"card0": {**card, "VRAM Total Used Memory (B)": str(used)}}
+        with patch.object(gpu_monitor.shutil, "which", return_value="rocm-smi"), \
+                patch.object(gpu_monitor.subprocess, "run", return_value=gpu_monitor.subprocess.CompletedProcess(
+                    [], 0, json.dumps(raw), "")) as run:
+            sample = gpu_monitor._rocm_live()
+        assert sample.get("rocm_unallocated_vram_mib") == expected
+        assert "--showproductname" in run.call_args.args[0]
+        assert sample.get("vram_available_mb") is None
+
+
+def test_rocm_unallocated_estimate_omits_ambiguous_or_invalid_cards():
+    import json
+    from unittest.mock import patch
+    from local_ai_hub import gpu_monitor
+
+    card = {"Card series": "AMD Radeon RX 7600", "VRAM Total Memory (B)": str(8192 * 1024**2),
+            "VRAM Total Used Memory (B)": str(1024**2)}
+    cases = [{"card0": {**card, "Card series": name}} for name in
+             ("AMD Radeon 780M Graphics", "AMD Radeon Graphics", "AMD GPU", "")]
+    cases += [{"card0": {**card, "VRAM Total Used Memory (B)": used}} for used in
+              (None, True, -1, "nan", "inf", "1.5", "1e6", 8192 * 1024**2 + 1)]
+    cases += [{"card0": {**card, "VRAM Total Memory (B)": total}} for total in (0, None, 2**64)]
+    cases += [{"card0": card, "card1": card}, {"system": card},
+              {"card0": {key: value for key, value in card.items() if key != "VRAM Total Used Memory (B)"}}]
+    for raw in cases:
+        with patch.object(gpu_monitor.shutil, "which", return_value="rocm-smi"), \
+                patch.object(gpu_monitor.subprocess, "run", return_value=gpu_monitor.subprocess.CompletedProcess(
+                    [], 0, json.dumps(raw), "")):
+            sample = gpu_monitor._rocm_live()
+        assert sample.get("rocm_unallocated_vram_mib") is None
+        assert sample.get("vram_available_mb") is None
+
+
+def test_rocm_discovery_exposes_only_same_card_unallocated_advisory():
+    card = {"vendor": "amd", "backend": "rocm", "name": "AMD Radeon RX 7600"}
+    sample = {"vendor": "amd", "backend": "rocm", "gpu_name": card["name"],
+              "available": True, "live_metrics": True, "vram_total_mb": 8192,
+              "rocm_unallocated_vram_mib": 5376}
+    cases = [
+        ([card], {}, 5376),
+        ([card], {"rocm_unallocated_vram_mib": 0}, 0),
+        ([card], {"telemetry_stale": True}, None),
+        ([card], {"live_metrics": False}, None),
+        ([card], {"available": False}, None),
+        ([card], {"vendor": "nvidia"}, None),
+        ([card], {"backend": "windows"}, None),
+        ([card], {"integrated": True}, None),
+        ([card], {"shared_memory": True}, None),
+        ([card], {"shared_memory": 0}, None),
+        ([card], {"integrated": "false"}, None),
+        ([card], {"gpu_name": "AMD Radeon RX 7700"}, None),
+        ([card], {"rocm_unallocated_vram_mib": -1}, None),
+        ([card], {"rocm_unallocated_vram_mib": True}, None),
+        ([card], {"rocm_unallocated_vram_mib": 8193}, None),
+        ([card], {"vram_total_mb": None}, None),
+        ([card], {"vram_total_mb": float("inf")}, None),
+        ([card], {"vram_total_mb": 10**400}, None),
+        ([card, card], {}, None),
+        ([], {}, None),
+        ([{**card, "integrated": True}], {}, None),
+        ([{**card, "shared_memory": True}], {}, None),
+        ([{**card, "backend": "windows"}], {}, None),
+        ([{**card, "integrated": 0}], {}, None),
+        ([{**card, "name": "AMD Radeon 780M Graphics"}], {"gpu_name": "AMD Radeon 780M Graphics"}, None),
+        ([{**card, "name": "AMD GPU"}], {"gpu_name": "AMD GPU"}, None),
+    ]
+    for cards, changes, expected in cases:
+        result = detect_recipe_discovery_hardware(
+            hardware_detector=lambda *a, **k: {"cpu": {"logical_cores": 8}, "gpus": cards, "npus": []},
+            memory_sampler=lambda: 8192, gpu_telemetry_sampler=lambda: {**sample, **changes},
+            cpu_isa_detector=lambda: {}, installed_ram_sampler=lambda: None,
+            disk_media_detector=lambda path: {},
+        )
+        assert result["available_resources"] == {"ram_mib": 8192}
+        assert result["capabilities"]["cpu"] is True
+        assert any("vram_mib" in item for item in result["unknowns"])
+        provenance = result["sample_provenance"]["gpu_telemetry"]
+        assert provenance.get("rocm_unallocated_vram_mib") == expected
+        assert "AMD Radeon" not in str(provenance)
+
+
 def test_missing_or_invalid_ram_does_not_invent_available_capacity():
     for ram in (None, float("inf"), float("nan"), -1):
         result, _ = _providers(ram=ram)
