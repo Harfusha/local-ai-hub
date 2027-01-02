@@ -213,6 +213,38 @@ def test_split_dataset_keeps_projects_and_duplicate_sources_together(tmp_path: P
     assert all(len(row["messages"]) == 2 and "expected" in row for row in eval_rows)
 
 
+def test_split_dataset_preserves_multiturn_context_and_final_answer(tmp_path: Path) -> None:
+    from tools.model_training.dataset import split_dataset
+
+    rows = []
+    for group in ("repo-a", "repo-b"):
+        for suffix, final in (("json", '{"final": 17}'), ("text", "Final answer")):
+            row = _row(f"{group}-{suffix}", group)
+            row["messages"] = [
+                *row["messages"][:2],
+                {"role": "assistant", "content": "Earlier answer"},
+                {"role": "user", "content": "Follow-up question"},
+                {"role": "assistant", "content": final},
+            ]
+            rows.append(row)
+    source, train, evaluation = (tmp_path / name for name in ("all.jsonl", "train.jsonl", "eval.jsonl"))
+    _write_jsonl(source, rows)
+
+    split_dataset(source, train, evaluation, seed=17)
+
+    original = {row["id"]: row for row in rows}
+    evaluated = [json.loads(line) for line in evaluation.read_text(encoding="utf-8").splitlines()]
+    assert len(evaluated) == 2
+    for row in evaluated:
+        prior = original[row["id"]]
+        assert row["messages"] == prior["messages"][:-1]
+        assert row["expected"] == ({"final": 17} if row["id"].endswith("-json") else "Final answer")
+        assert row["provenance"] == prior["provenance"]
+    trained = [json.loads(line) for line in train.read_text(encoding="utf-8").splitlines()]
+    assert trained == [row for row in rows if row["group_id"] not in {item["group_id"] for item in evaluated}]
+    assert validate_dataset_pair(train, evaluation)["group_overlap"] == []
+
+
 def test_split_dataset_keeps_transitive_source_hash_components_together_deterministically(tmp_path: Path) -> None:
     from tools.model_training.dataset import split_dataset
 
