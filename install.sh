@@ -14,12 +14,10 @@ validate_arguments() {
   SKIP_DESKTOP=0 WITH_DESKTOP=0 SETUP_CHOICES=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --profile|--expected-revision|--config|--setup-choices|--ollama-model|--confirm-full-reinstall|--expected-install-config)
+      --expected-revision|--config|--setup-choices|--ollama-model|--confirm-full-reinstall|--expected-install-config)
         if [ "$#" -lt 2 ] || [ -z "$2" ]; then fail_usage "$1 requires a value."; fi
         case "$2" in --*) fail_usage "$1 requires a value before $2." ;; esac
         case "$1" in
-          --profile)
-            case "$2" in auto|cpu|integrated|low|balanced|medium|high|max) ;; *) fail_usage "Unsupported profile: $2" ;; esac ;;
           --expected-revision) EXPECTED_REVISION=$2 ;;
           --config|--setup-choices)
             if [ ! -f "$2" ] || [ ! -r "$2" ]; then fail_usage "$1 must name a readable file: $2"; fi
@@ -42,7 +40,6 @@ validate_arguments() {
 Usage: ./install.sh [options]
   --expected-revision <40-character-commit-SHA>
   --config <TOML file>             Import configuration, including install/state paths
-  --profile auto|cpu|integrated|low|balanced|medium|high|max
   --interactive | --non-interactive
   --setup-choices <JSON file>      Saved component choices; requires --non-interactive
   --skip-desktop | --with-desktop  Keep headless or install the verified desktop

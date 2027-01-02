@@ -1,7 +1,5 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('auto','cpu','integrated','low','balanced','medium','high','max')]
-    [string]$Profile,
     [ValidateNotNullOrEmpty()]
     [string]$Config,
     [ValidateNotNullOrEmpty()]
@@ -194,7 +192,6 @@ $SetupArgs = @(
     '--allow-dirty-source'
 )
 if ($CandidateMode) { $SetupArgs += '--candidate-runtime-overlay' }
-if ($Profile) { $SetupArgs += @('--profile', $Profile) }
 if ($Config) {
     $SetupArgs += @('--config', $Config)
 }

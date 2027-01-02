@@ -2,8 +2,6 @@
 param(
     [ValidatePattern('^[0-9a-fA-F]{40}$')]
     [string]$ExpectedRevision,
-    [ValidateSet('auto','cpu','integrated','low','balanced','medium','high','max')]
-    [string]$Profile,
     [ValidateNotNullOrEmpty()]
     [string]$Config,
     [ValidateNotNullOrEmpty()]
@@ -132,7 +130,6 @@ if (-not $Python) {
 if ($LASTEXITCODE -ne 0) { throw "The selected Python build does not provide the stdlib venv module; see $(Join-Path $Root 'docs/INSTALLER_RECOVERY.md')." }
 
 $argsList = @($PythonPrefix) + @((Join-Path $Root 'tools\setup.py'), '--expected-revision', $ExpectedRevision)
-if ($Profile) { $argsList += @('--profile', $Profile) }
 if ($Config) { $argsList += @('--config', $Config) }
 if ($StateBackupParent) { $argsList += @('--state-backup-parent', $StateBackupParent) }
 if ($SetupChoices) { $argsList += @('--setup-choices', $SetupChoices) }

@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 PREFERENCE_VERSION = 1
-PROFILES = ("auto", "cpu", "integrated", "low", "balanced", "medium", "high", "max")
 BOOLEAN_CHOICES = (
     "pull_ollama_models",
     "download_hf_models",
@@ -74,9 +73,6 @@ def _valid_preferences(data: Any) -> dict[str, Any]:
     if not isinstance(choices, dict):
         return {}
     result: dict[str, Any] = {}
-    profile = choices.get("profile")
-    if profile in PROFILES:
-        result["profile"] = profile
     for key in BOOLEAN_CHOICES:
         if type(choices.get(key)) is bool:
             result[key] = choices[key]
@@ -98,6 +94,8 @@ def parse_explicit_choices(data: Any) -> dict[str, Any]:
         raise ValueError("Setup choices must be a JSON object")
     selected = _valid_preferences({"version": PREFERENCE_VERSION, "choices": data})
     for key in data:
+        if key == "profile":
+            continue
         if key not in selected:
             raise ValueError(f"Invalid setup choice: {key}")
     return selected
@@ -136,16 +134,9 @@ def defaults_from_config(cfg: dict[str, Any]) -> dict[str, Any]:
     code_intelligence = cfg.get("code_intelligence", {})
     agents = cfg.get("agents", {})
     tool_policy = cfg.get("tool_policy", {})
-    hardware = cfg.get("hardware", {})
-    # Detection is a recommendation, not permission to pin an Automatic install
-    # to the hardware that happened to be present during its last repair.
-    profile = str(hardware.get("profile") or "auto").lower()
-    if profile not in PROFILES:
-        profile = "auto"
     from local_ai_hub.hardware import native_only_text_profile
     native_candidate = bool(native_only_text_profile(cfg.get("_hardware", {})))
     return {
-        "profile": profile,
         "pull_ollama_models": bool(
             features.get("pull_models_during_setup", True)
             and isinstance(llama_cpp, dict) and (
@@ -213,29 +204,12 @@ def _ask_yes_no(label: str, default: bool) -> bool:
         print("Zadej ano nebo ne.")
 
 
-def _ask_profile(default: str) -> str:
-    print("Hardwarový profil:")
-    for index, profile in enumerate(PROFILES, 1):
-        marker = " (doporučeno)" if profile == default else ""
-        print(f"  {index}. {profile}{marker}")
-    while True:
-        answer = input(f"Volba [{PROFILES.index(default) + 1}]: ").strip()
-        if not answer:
-            return default
-        if answer.isdigit() and 1 <= int(answer) <= len(PROFILES):
-            return PROFILES[int(answer) - 1]
-        if answer.lower() in PROFILES:
-            return answer.lower()
-        print("Zadej číslo volby nebo název profilu.")
-
-
 def collect_choices(cfg: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any]:
     configured_defaults = defaults_from_config(cfg)
     print("\nLocal AI Hub — instalace / aktualizace")
     if saved and _ask_yes_no("Použít uložené volby", True):
         return {**configured_defaults, **saved}
     choices = dict(configured_defaults)
-    choices["profile"] = _ask_profile(str(configured_defaults["profile"]))
     prompts = {
         "pull_ollama_models": "Stáhnout vybrané lokální modely (nativní CUDA nebo Ollama)",
         "download_hf_models": "Stáhnout chybějící Hugging Face modely pro embeddingy",
@@ -294,10 +268,6 @@ def collect_choices(cfg: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any
 
 
 def apply_choices(args: Any, cfg: dict[str, Any], choices: dict[str, Any]) -> None:
-    if args.profile is None:
-        args.profile = choices.get("profile")
-    else:
-        choices["profile"] = args.profile
     flag_choices = {
         "skip_model_pull": "pull_ollama_models",
         "skip_tools": "serena",
@@ -366,7 +336,6 @@ def apply_choices(args: Any, cfg: dict[str, Any], choices: dict[str, Any]) -> No
 def config_fields_for_choices(choices: set[str]) -> set[tuple[str, str]]:
     """Return the config fields an explicit partial selection may change."""
     fields_by_choice = {
-        "profile": (("hardware", "profile"),),
         "pull_ollama_models": (("features", "pull_models_during_setup"),),
         "download_hf_models": (("models", "allow_hf_downloads"),),
         "local_nlp": (("features", "install_local_nlp_dependencies"),),
@@ -396,7 +365,7 @@ def configure(args: Any, cfg: dict[str, Any], install_dir: Path, *, argv: list[s
     """Load remembered choices, optionally prompt, then apply explicit CLI overrides."""
     saved = load_preferences()
     explicit_flags = {
-        "--profile", "--skip-model-pull", "--skip-tools", "--skip-agent-config",
+        "--skip-model-pull", "--skip-tools", "--skip-agent-config",
         "--skip-service", "--skip-ollama-install", "--skip-token-economy",
         "--skip-companion-skills", "--skip-local-nlp-preload", "--skip-laya-runtime",
         "--skip-ast-index", "--skip-performance", "--skip-profiling",
@@ -425,10 +394,6 @@ def configure(args: Any, cfg: dict[str, Any], install_dir: Path, *, argv: list[s
         )
     if interactive and install_dir.exists() and not args.full_reinstall:
         args.full_reinstall = _ask_yes_no("Provést úplnou reinstalaci a smazat data Hubu", False)
-    if args.profile is not None:
-        choices["profile"] = args.profile
-        if args.explicit_setup_choice_keys is not None:
-            args.explicit_setup_choice_keys.add("profile")
     # One-run skip flags must not become permanent choices. The managed config
     # is prepared from this selection before those transient flags are applied.
     args.persisted_setup_choices = dict(choices)

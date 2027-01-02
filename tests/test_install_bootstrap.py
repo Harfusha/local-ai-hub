@@ -84,7 +84,7 @@ def test_shell_forwards_config_desktop_choices_and_repeatable_models(shell_boots
     config.write_text("[setup]\n", encoding="utf-8")
     choices.write_text("{}", encoding="utf-8")
     args = [
-        "--config", str(config), "--profile", "cpu", "--non-interactive",
+        "--config", str(config), "--non-interactive",
         "--setup-choices", str(choices), "--skip-desktop", "--skip-service",
         "--skip-model-pull", "--adopt-existing-hub-blocks", "--progress-events",
         "--ollama-model", "namespace/model:small", "--ollama-model", "namespace/model:large",
@@ -99,9 +99,7 @@ def test_shell_forwards_config_desktop_choices_and_repeatable_models(shell_boots
 
 
 @pytest.mark.parametrize("args, message", [
-    (["--profile", "unknown"], "Unsupported profile"),
-    (["--profile"], "requires a value"),
-    (["--profile", "--skip-desktop"], "requires a value"),
+    (["--profile", "cpu"], "Unknown option"),
     (["--config", "missing.toml"], "readable file"),
     (["--interactive", "--non-interactive"], "mutually exclusive"),
     (["--skip-desktop", "--with-desktop"], "mutually exclusive"),
