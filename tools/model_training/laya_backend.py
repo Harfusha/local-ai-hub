@@ -254,7 +254,13 @@ def _validate_laya_label_provenance(
     if method == "local_operator_confirmation":
         if data_class != "local_scoped":
             raise ValueError(f"{label}: local operator confirmation requires local_scoped data")
-        if set(proof) != {"status", "method", "rubric_version", "target_sha256"}:
+        expected_proof_fields = {"status", "method", "rubric_version", "target_sha256"}
+        if "confirmation_event_id" in proof:
+            event_id = proof["confirmation_event_id"]
+            if not isinstance(event_id, str) or re.fullmatch(r"evt_[0-9a-f]{32}", event_id) is None:
+                raise ValueError(f"{label}: label_provenance.confirmation_event_id must be an opaque event ID")
+            expected_proof_fields.add("confirmation_event_id")
+        if set(proof) != expected_proof_fields:
             raise ValueError(f"{label}: local operator label provenance fields are invalid")
         rubric_version = proof.get("rubric_version")
         if not isinstance(rubric_version, str) or not rubric_version.strip():

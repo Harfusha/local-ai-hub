@@ -1,6 +1,10 @@
 import hashlib
+import json
 import threading
+from pathlib import Path
 from types import SimpleNamespace
+
+from tools.model_training.laya_backend import _validate_laya_row
 
 import pytest
 
@@ -13,6 +17,46 @@ from local_ai_hub.tool_agent import ToolAwareLocalAgent
 
 
 
+
+
+def test_training_backend_accepts_opaque_confirmation_event_id_and_rejects_malformed():
+    targets = {"model_route": "fast"}
+    target_sha256 = hashlib.sha256(
+        json.dumps(targets, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    candidate_hash = "a" * 64
+    row = {
+        "id": "candidate-event-proof",
+        "group_id": "group-event-proof",
+        "state": "opaque test state",
+        "questions": {"model_route": {"type": "choice", "criteria": {"fast": "fast route"}}},
+        "expected": targets,
+        "source_sha256": candidate_hash,
+        "provenance": {
+            "source": "laya_candidate_store",
+            "data_class": "local_scoped",
+            "candidate_id": "candidate-event-proof",
+            "candidate_sha256": candidate_hash,
+            "repository_scope_sha256": "b" * 64,
+            "task_id": "task-event-proof",
+            "session_id": "session-event-proof",
+            "evidence_ids": ["ev-event-proof"],
+            "label_provenance": {
+                "status": "verified",
+                "method": "local_operator_confirmation",
+                "rubric_version": "laya-source-label-v1",
+                "target_sha256": target_sha256,
+                "confirmation_event_id": "evt_" + "c" * 32,
+            },
+        },
+    }
+
+    _validate_laya_row(row, source=Path("candidate-export.jsonl"), line_number=1)
+    row["provenance"]["label_provenance"]["confirmation_event_id"] = "evt_" + "Z" * 32
+    with pytest.raises(ValueError, match="confirmation_event_id must be an opaque event ID"):
+        _validate_laya_row(row, source=Path("candidate-export.jsonl"), line_number=1)
+    del row["provenance"]["label_provenance"]["confirmation_event_id"]
+    _validate_laya_row(row, source=Path("legacy-candidate-export.jsonl"), line_number=1)
 
 
 def test_typed_decision_entrypoint_respects_explicit_disable_without_checkpoint_lookup():

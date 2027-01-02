@@ -1,5 +1,6 @@
 import json
 import hashlib
+import re
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -385,6 +386,10 @@ def test_redacted_raw_decision_content_survives_to_train_export(candidate_env, m
     )
     rows = [json.loads(line) for line in payload.decode("utf-8").splitlines()]
     assert len(rows) == 1
+    label_provenance = rows[0]["provenance"]["label_provenance"]
+    confirmation_event_id = label_provenance["confirmation_event_id"]
+    assert re.fullmatch(r"evt_[0-9a-f]{32}", confirmation_event_id)
+    _validate_row(rows[0])
     exported_state = json.loads(rows[0]["state"])
     assert exported_state["raw_task_input"] == "Inspect route for token=[REDACTED]"
     assert exported_state["raw_model_response"] == "Authorization: [REDACTED]"
@@ -392,6 +397,34 @@ def test_redacted_raw_decision_content_survives_to_train_export(candidate_env, m
     assert "secret-value" not in rows[0]["state"]
     assert "sk-1234567890abcdef" not in rows[0]["state"]
     assert "tool-secret-value" not in rows[0]["state"]
+
+
+@pytest.mark.parametrize("event_state", ["missing", "malformed"])
+def test_split_export_requires_valid_persisted_label_confirmation_event(candidate_env, event_state):
+    repo, _state, task_store, store = candidate_env
+    captured = store.handle(_capture(), root=str(repo), task_store=task_store)
+    store.handle(
+        {"action": "label", "candidate_id": captured["candidate_id"], "target": "fast"},
+        root=str(repo),
+        task_store=task_store,
+    )
+
+    with closing(store._connect(task_store)) as con:
+        if event_state == "missing":
+            con.execute(
+                "DELETE FROM laya_candidate_events WHERE candidate_id=? AND action='label'",
+                (captured["candidate_id"],),
+            )
+        else:
+            con.execute(
+                "UPDATE laya_candidate_events SET event_id=? WHERE candidate_id=? AND action='label'",
+                ("evt_" + "Z" * 32, captured["candidate_id"]),
+            )
+        con.commit()
+
+    expected_error = "operator re-review" if event_state == "missing" else "confirmation event ID"
+    with pytest.raises(ValueError, match=expected_error):
+        store.handle({"action": "prepare_splits"}, root=str(repo), task_store=task_store)
 
 
 def test_laya_reviewer_public_key_config_rejects_retired_ssh_reviewers():

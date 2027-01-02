@@ -42,6 +42,17 @@ def _row(label: str = "allow", state: str = "The user asks to save this setting.
     }
 
 
+def test_validate_row_accepts_legacy_and_validates_optional_confirmation_event_id():
+    row = _row()
+    label_provenance = row["provenance"]["label_provenance"]
+    label_provenance["confirmation_event_id"] = "evt_" + "a" * 32
+    _validate_row(row)
+
+    label_provenance["confirmation_event_id"] = "evt_" + "Z" * 32
+    with pytest.raises(ValueError, match="confirmation_event_id must be an opaque event ID"):
+        _validate_row(row)
+
+
 def _archive(path, rows: list[dict[str, object]], password: str = "passphrase") -> None:
     pyzipper = pytest.importorskip("pyzipper")
     with pyzipper.AESZipFile(path, "w", compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES) as archive:
@@ -72,6 +83,27 @@ def test_merge_deduplicates_train_rows_and_marks_output_ineligible_for_evaluatio
     assert manifest["duplicate_rows_removed"] == 1
     assert "notebook.zip" not in json.dumps(manifest)
     assert "desktop.zip" not in json.dumps(manifest)
+
+
+def test_merge_round_trips_confirmation_event_id_and_legacy_label_provenance(tmp_path, monkeypatch):
+    first, second = tmp_path / "notebook.zip", tmp_path / "desktop.zip"
+    first.touch()
+    second.touch()
+    confirmed = _row("allow", "confirmed state")
+    confirmed["provenance"]["label_provenance"]["confirmation_event_id"] = "evt_" + "b" * 32
+    legacy = _row("deny", "legacy state")
+    monkeypatch.setattr(
+        "local_ai_hub.laya_dataset_merge._read_rows",
+        lambda path, _password: [confirmed] if path == first else [legacy],
+    )
+    output = tmp_path / "pooled"
+
+    merge_training_archives([(first, "one"), (second, "two")], output)
+
+    rows = [json.loads(line) for line in (output / "laya.train.jsonl").read_text(encoding="utf-8").splitlines()]
+    by_state = {row["state"]: row for row in rows}
+    assert by_state["confirmed state"]["provenance"]["label_provenance"]["confirmation_event_id"] == "evt_" + "b" * 32
+    assert "confirmation_event_id" not in by_state["legacy state"]["provenance"]["label_provenance"]
 
 
 def test_merge_reads_and_merges_real_encrypted_zip_members(tmp_path):

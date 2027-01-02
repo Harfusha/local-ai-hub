@@ -118,8 +118,14 @@ def _validate_row(row: Any) -> None:
         raise ValueError("candidate provenance requires verified label provenance")
     method = label_provenance.get("method")
     expected_label_fields = {"status", "method", "rubric_version", "target_sha256"}
-    if set(label_provenance) != expected_label_fields:
+    extended_label_fields = expected_label_fields | {"confirmation_event_id"}
+    if set(label_provenance) not in (expected_label_fields, extended_label_fields):
         raise ValueError("label provenance fields are incomplete or unexpected")
+    if "confirmation_event_id" in label_provenance and (
+        not isinstance(label_provenance["confirmation_event_id"], str)
+        or re.fullmatch(r"evt_[0-9a-f]{32}", label_provenance["confirmation_event_id"]) is None
+    ):
+        raise ValueError("label_provenance.confirmation_event_id must be an opaque event ID")
     if label_provenance.get("status") != "verified":
         raise ValueError("label_provenance.status must be verified")
     if method != "local_operator_confirmation":

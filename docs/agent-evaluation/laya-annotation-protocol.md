@@ -108,9 +108,11 @@ An Laya output is never written to the training collector or backfilled from tel
   or conversation. Keep related examples in the same group. Do not derive a
   group key from text, paths, or other private content.
 - Preserve local operator-confirmation method, rubric version, target hash,
-  and group key with each exported human label. Keep any model-review record,
-  model identity, rubric, evidence, timestamp, confidence/abstention, and
-  decision separate from the target; unattested model submissions are not
+  opaque confirmation event ID, and group key with each exported human label.
+  Event IDs link to persisted confirmation records and contain no reviewer
+  identity; they do not authenticate an individual human. Keep any model-review
+  record, model identity, rubric, evidence, timestamp, confidence/abstention,
+  and decision separate from the target; unattested model submissions are not
   review proof. Provenance fields record origin, not correctness.
 - Keep repository/task/session identity, evidence IDs, model output, and human
   label provenance separate. Metadata-only diagnostics omit candidate rows.

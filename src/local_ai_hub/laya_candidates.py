@@ -246,7 +246,12 @@ def _identity(value: Any, label: str) -> str:
     return value
 
 
-def _export_label_provenance(candidate: Mapping[str, Any], targets: Mapping[str, Any]) -> dict[str, Any]:
+def _export_label_provenance(
+    candidate: Mapping[str, Any],
+    targets: Mapping[str, Any],
+    *,
+    confirmation_event_id: str | None = None,
+) -> dict[str, Any]:
     """Project verified human-label provenance without exporting reviewer identifiers."""
     if candidate.get("label_status") == "model_reviewed":
         raise ValueError("model review is not a human-confirmed training label")
@@ -263,30 +268,47 @@ def _export_label_provenance(candidate: Mapping[str, Any], targets: Mapping[str,
     target_hash = hashlib.sha256(canonical_targets.encode("utf-8")).hexdigest()
     if provenance.get("target_sha256") != target_hash:
         raise ValueError("verified Laya label no longer matches its confirmation")
-    return {
+    exported = {
         "status": "verified",
         "method": "local_operator_confirmation",
         "rubric_version": _LABEL_RUBRIC_VERSION,
         "target_sha256": target_hash,
     }
+    if confirmation_event_id is not None:
+        if type(confirmation_event_id) is not str or re.fullmatch(r"evt_[0-9a-f]{32}", confirmation_event_id) is None:
+            raise ValueError("verified Laya label confirmation event ID is invalid")
+        exported["confirmation_event_id"] = confirmation_event_id
+    return exported
 
 
 def _require_bound_label(con: sqlite3.Connection, scope: str, task_id: str, candidate_id: str,
-                         candidate: Mapping[str, Any]) -> None:
+                         candidate: Mapping[str, Any]) -> dict[str, Any]:
     """Require the current label to match an explicit persisted operator confirmation."""
     category = candidate.get("category")
     targets = candidate.get("targets")
     if not isinstance(category, str) or not isinstance(targets, Mapping) or category not in targets:
         raise ValueError("verified candidate has no valid Laya label")
-    provenance = _export_label_provenance(candidate, {category: targets[category]})
+    _export_label_provenance(candidate, {category: targets[category]})
     row = con.execute(
-        "SELECT metadata_json FROM laya_candidate_events WHERE repository_scope=? AND task_id=? "
+        "SELECT event_id,metadata_json FROM laya_candidate_events WHERE repository_scope=? AND task_id=? "
         "AND candidate_id=? AND action='label' ORDER BY rowid DESC LIMIT 1",
         (scope, task_id, candidate_id),
     ).fetchone()
-    event = json.loads(row["metadata_json"]) if row is not None else None
-    if not isinstance(event, dict) or any(event.get(key) != value for key, value in provenance.items() if key != "status"):
+    if row is None:
         raise ValueError("Laya label requires explicit operator re-review to bind its target")
+    provenance = _export_label_provenance(
+        candidate,
+        {category: targets[category]},
+        confirmation_event_id=row["event_id"],
+    )
+    event = json.loads(row["metadata_json"])
+    if not isinstance(event, dict) or any(
+        event.get(key) != value
+        for key, value in provenance.items()
+        if key not in {"status", "confirmation_event_id"}
+    ):
+        raise ValueError("Laya label requires explicit operator re-review to bind its target")
+    return provenance
 
 
 def _language_annotation(candidate: Mapping[str, Any], language: str) -> dict[str, Any]:
@@ -1274,7 +1296,9 @@ class LayaCandidateStore:
                             task_id=str(row["task_id"]),
                             session_id=str(row["session_id"]),
                         )
-                    _require_bound_label(con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate)
+                    label_provenance = _require_bound_label(
+                        con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate
+                    )
                     question_id = candidate["category"]
                     target = candidate.get("targets", {}).get(question_id)
                     if not isinstance(target, str) or target not in candidate["questions"][question_id]["criteria"]:
@@ -1306,7 +1330,7 @@ class LayaCandidateStore:
                                 {"source_record_ids": list(candidate["source_record_ids"])}
                                 if "source_record_ids" in candidate else {}
                             ),
-                            "label_provenance": _export_label_provenance(candidate, {question_id: target}),
+                            "label_provenance": label_provenance,
                         },
                     })
                 if len(rows) > _MAX_CANDIDATES_PER_EXPORT:
@@ -1691,7 +1715,9 @@ class LayaCandidateStore:
                         task_id=str(row["task_id"]),
                         session_id=str(row["session_id"]),
                     )
-                _require_bound_label(con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate)
+                label_provenance = _require_bound_label(
+                    con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate
+                )
                 question_id = candidate["category"]
                 target = candidate.get("targets", {}).get(question_id)
                 if not isinstance(target, str) or target not in candidate["questions"][question_id]["criteria"]:
@@ -1719,7 +1745,7 @@ class LayaCandidateStore:
                         "task_id": str(row["task_id"]),
                         "session_id": str(row["session_id"]),
                         "evidence_ids": list(candidate["evidence_ids"]),
-                        "label_provenance": _export_label_provenance(candidate, {question_id: target}),
+                        "label_provenance": label_provenance,
                     },
                 })
             payload = "".join(_canonical_json(row) + "\n" for row in rows).encode("utf-8")
