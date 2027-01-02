@@ -2915,11 +2915,55 @@ class AffinityScheduler:
         self._mark_internal_gpu_uncertain_locked()
         self._forget_magnitude_owner_locked(job, closed=False)
 
+
+    def _record_preparation_terminal_locked(
+        self, job: Job, *, switch_outcome_known: bool,
+        native_cleanup_confirmed: bool | None = None,
+    ) -> None:
+        """Observe the terminal preparation; not a new cleanup or admission decision."""
+        lease = job.gpu_capacity_lease
+        if lease is None or job.dispatched_at or job.started_at:
+            return
+        if lease.get("owner") != f"scheduler-job:{job.id}":
+            return
+        store = getattr(self, "_external_gpu_store", None)
+        record = getattr(store, "record_scheduler_preparation_terminal", None)
+        if not callable(record):
+            return
+        failure = job.preparation_failure or {}
+        stage = failure.get("stage") or "model_preparation"
+        reason = failure.get("reason")
+        if native_cleanup_confirmed is not None:
+            stage = "cleanup"
+            reason = "owned_cleanup_confirmed" if native_cleanup_confirmed else "owned_cleanup_unconfirmed"
+        elif not reason:
+            reason = "cancelled" if job.preparation_cancelled_before_dispatch else (
+                job.admission.get("reason") if job.admission.get("state") == "rejected" else "unclassified_failure"
+            )
+        # A pre-dispatch failure is not, by itself, proof that native startup
+        # never happened or that an owned process was closed.
+        unstarted = failure.get("operation_not_started")
+        try:
+            recorded = record(
+                lease, scheduler_started_at=self._started_at, model=job.model, stage=stage, reason=reason,
+                operation_not_started=unstarted if type(unstarted) is bool else None,
+                outcome_unknown=(not switch_outcome_known or job.gpu_outcome_unknown),
+                native_cleanup_confirmed=native_cleanup_confirmed,
+            )
+        except Exception:
+            # Diagnostic persistence must never change existing cleanup/release decisions.
+            recorded = False
+        if not recorded:
+            logging.getLogger(__name__).warning("Scheduler preparation terminal diagnostic unavailable")
+
     def _finish_abandoned_magnitude_job(self, job: Job, lease: dict[str, Any]) -> None:
         closed, failed = self._close_magnitude_job(job)
         with self._cond:
             confirmed = (not failed and closed and job.gpu_capacity_lease == lease
                          and self._magnitude_binding_current(job, closed=True))
+            if job.gpu_capacity_lease == lease:
+                self._record_preparation_terminal_locked(job, switch_outcome_known=confirmed,
+                                                         native_cleanup_confirmed=confirmed)
             if confirmed:
                 self._forget_magnitude_owner_locked(job, closed=True)
             if confirmed and self.release_gpu_capacity_lease(lease["lease_id"], lease["owner"], lease["generation"]):
@@ -5105,9 +5149,10 @@ class AffinityScheduler:
                 with self._cond:
                     gpu_job = self._preparing_gpu_job
                     self._preparing_gpu_job = None
-                    if (gpu_job is not None and switch_outcome_known
-                            and not any(job is gpu_job for job in self._pending)):
-                        self._release_unstarted_gpu_capacity_locked(gpu_job)
+                    if gpu_job is not None and not any(job is gpu_job for job in self._pending):
+                        self._record_preparation_terminal_locked(gpu_job, switch_outcome_known=switch_outcome_known)
+                        if switch_outcome_known:
+                            self._release_unstarted_gpu_capacity_locked(gpu_job)
                     self._gpu_prepare_in_progress = False
                     self._preparing_execution_resource = None
                     self._cond.notify_all()

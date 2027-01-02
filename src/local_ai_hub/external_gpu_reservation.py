@@ -896,6 +896,55 @@ class ExternalGpuReservationStore:
             rows = [updated if item is previous else item for item in capacity["leases"]]
             return dict(updated) if self._write_capacity_leases({"schema_version": 1, "leases": rows}) else None
 
+
+    def record_scheduler_preparation_terminal(
+        self, lease: dict[str, Any], *, scheduler_started_at: float, model: str, stage: str | None, reason: str | None,
+        operation_not_started: bool | None, outcome_unknown: bool,
+        native_cleanup_confirmed: bool | None = None,
+    ) -> bool:
+        """Persist a diagnostic against the exact still-held scheduler lease; never authorize release."""
+        if (not isinstance(lease, dict) or not isinstance(lease.get("owner"), str)
+                or re.fullmatch(r"scheduler-job:(0|[1-9][0-9]{0,18})", lease["owner"]) is None
+                or not isinstance(model, str) or not model or len(model) > 256
+                or any(ord(char) < 32 for char in model)
+                or type(scheduler_started_at) not in (int, float) or not math.isfinite(scheduler_started_at)
+                or scheduler_started_at <= 0 or type(outcome_unknown) is not bool
+                or (operation_not_started is not None and type(operation_not_started) is not bool)
+                or (native_cleanup_confirmed is not None and type(native_cleanup_confirmed) is not bool)):
+            return False
+        def category(value: str | None) -> str | None:
+            return value if isinstance(value, str) and re.fullmatch(r"[a-z0-9_]{1,80}", value) else None
+
+        with self._locked():
+            capacity = self._read_capacity_leases_unlocked()
+            if (capacity is None or sum(row == lease for row in capacity["leases"]) != 1
+                    or scheduler_started_at > lease["created_at"]):
+                return False
+            event = {
+                "action": "scheduler_preparation_terminal_observed",
+                "diagnostic_only": True, "lease_id": lease["lease_id"],
+                "owner": lease["owner"], "generation": lease["generation"],
+                "job_id": int(lease["owner"].split(":")[1]), "model": model,
+                "scheduler_pid": os.getpid(), "scheduler_started_at": scheduler_started_at,
+                "requested_bytes": lease["requested_bytes"], "created_at": lease["created_at"],
+                "reservation_generation": lease["reservation_generation"],
+                "stage": category(stage), "reason": category(reason),
+                "generation_dispatched": False, "operation_not_started": operation_not_started,
+                "outcome_unknown": outcome_unknown,
+                "native_cleanup_confirmed": native_cleanup_confirmed, "observed_at": self._clock(),
+            }
+            # Bound additional diagnostic growth without rotating, truncating,
+            # or making operator release audits depend on this optional record.
+            encoded_size = len(json.dumps(event, separators=(",", ":"), sort_keys=True).encode("utf-8")) + 1
+            try:
+                existing_size = self.audit_path.stat().st_size if self.audit_path.exists() else 0
+                if existing_size + encoded_size > 1024 * 1024:
+                    return False
+                self._append_audit(event)
+            except OSError:
+                return False
+            return True
+
     def release_capacity_lease(self, lease_id: str, owner: str, generation: str) -> bool:
         if not isinstance(lease_id, str) or not lease_id:
             return False

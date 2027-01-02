@@ -853,3 +853,105 @@ def test_auxiliary_capacity_reaps_reused_pid_but_preserves_new_process(tmp_path,
     assert admitted is not None
     assert admitted["owner_process_identity"] == replacement
     assert store.capacity_snapshot()["leases"] == [admitted]
+
+
+def test_scheduler_preparation_terminal_diagnostic_preserves_lease_and_owner(tmp_path, monkeypatch):
+    from local_ai_hub.scheduler import AffinityScheduler, Job
+
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    now = time.time()
+    store._clock = lambda: now
+    lease = store.acquire_capacity_lease(
+        owner="scheduler-job:7", requested_bytes=2 * 1024**3,
+        total_bytes=16 * 1024**3, available_bytes=16 * 1024**3,
+    )
+    assert lease is not None
+    scheduler = object.__new__(AffinityScheduler)
+    scheduler._external_gpu_store = store
+    scheduler._started_at = now - 1
+    job = Job(id=7, model="fixture", source="test", priority=1, execute=lambda: {},
+              gpu_capacity_lease=lease, preparation_failure={
+                  "stage": "native_readiness", "reason": "system_commit_reserve_low",
+                  "generation_dispatched": False,
+              })
+    before = store.capacity_leases_path.read_bytes()
+    scheduler._record_preparation_terminal_locked(job, switch_outcome_known=False)
+    event = json.loads(store.audit_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert event["diagnostic_only"] is True
+    assert (event["job_id"], event["lease_id"], event["owner"], event["generation"]) == (
+        7, lease["lease_id"], lease["owner"], lease["generation"],
+    )
+    assert event["reason"] == "system_commit_reserve_low"
+    assert event["generation_dispatched"] is False
+    assert event["operation_not_started"] is None
+    assert event["native_cleanup_confirmed"] is None and event["outcome_unknown"] is True
+    assert event["scheduler_started_at"] == scheduler._started_at
+    assert store.capacity_leases_path.read_bytes() == before
+
+    job.preparation_failure = {"stage": "native_plan", "reason": "native_plan_ram_reserve_low",
+                               "operation_not_started": True}
+    scheduler._record_preparation_terminal_locked(job, switch_outcome_known=True)
+    event = json.loads(store.audit_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert event["operation_not_started"] is True and event["outcome_unknown"] is False
+    assert event["native_cleanup_confirmed"] is None
+    assert store.capacity_leases_path.read_bytes() == before
+
+    # Stale lease, nonmatching scheduler job, already dispatched and bounded
+    # audit refusal must not append a misleading record or alter the lease.
+    prior = store.audit_path.read_bytes()
+    job.gpu_capacity_lease = {**lease, "generation": "other"}
+    scheduler._record_preparation_terminal_locked(job, switch_outcome_known=True)
+    job.gpu_capacity_lease = lease
+    job.id = 8
+    scheduler._record_preparation_terminal_locked(job, switch_outcome_known=True)
+    job.id = 7
+    job.started_at = 1.0
+    scheduler._record_preparation_terminal_locked(job, switch_outcome_known=True)
+    assert store.audit_path.read_bytes() == prior
+    job.started_at = 0.0
+    store.audit_path.write_bytes(b"x" * (1024 * 1024))
+    scheduler._record_preparation_terminal_locked(job, switch_outcome_known=True)
+    assert store.audit_path.stat().st_size == 1024 * 1024
+    monkeypatch.setattr(store, "_append_audit", lambda _event: (_ for _ in ()).throw(OSError("audit unavailable")))
+    store.audit_path.write_bytes(prior)
+    scheduler._record_preparation_terminal_locked(job, switch_outcome_known=True)
+    assert store.audit_path.read_bytes() == prior
+    assert store.capacity_leases_path.read_bytes() == before
+
+
+def test_abandoned_native_preparation_terminal_diagnostic_does_not_change_release(tmp_path):
+    import threading
+
+    from local_ai_hub.scheduler import AffinityScheduler, Job
+
+    for closed in (False, True):
+        root = tmp_path / str(closed)
+        root.mkdir()
+        store = ExternalGpuReservationStore(root / "gpu")
+        now = time.time()
+        store._clock = lambda: now
+        lease = store.acquire_capacity_lease(
+            owner="scheduler-job:7", requested_bytes=2 * 1024**3,
+            total_bytes=16 * 1024**3, available_bytes=16 * 1024**3,
+        )
+        assert lease is not None
+        scheduler = object.__new__(AffinityScheduler)
+        scheduler._external_gpu_store = store
+        scheduler._started_at = now - 1
+        scheduler._cond = threading.Condition()
+        scheduler._close_magnitude_job = lambda _job: (closed, not closed)
+        scheduler._magnitude_binding_current = lambda _job, **kwargs: closed
+        scheduler._forget_magnitude_owner_locked = lambda _job, **kwargs: None
+        scheduler._magnitude_cleanup_failed_locked = lambda _job: None
+        job = Job(id=7, model="fixture", source="test", priority=1, execute=lambda: {},
+                  gpu_capacity_lease=lease, magnitude_cleanup_pending=True)
+
+        scheduler._finish_abandoned_magnitude_job(job, lease)
+        event = json.loads(store.audit_path.read_text(encoding="utf-8").splitlines()[-1])
+        assert event["diagnostic_only"] is True
+        assert event["native_cleanup_confirmed"] is closed
+        assert event["outcome_unknown"] is not closed
+        assert event["generation"] == lease["generation"]
+        assert store.capacity_snapshot()["leases"] == ([] if closed else [lease])
+        assert (job.gpu_capacity_lease is None if closed else job.gpu_capacity_lease == lease)
+        assert job.magnitude_cleanup_pending is False
