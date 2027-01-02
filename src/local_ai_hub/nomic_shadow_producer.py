@@ -213,6 +213,8 @@ def _reserve_shadow_stage(directory: Path, filename: str) -> _StageReservation:
 
 
 class _CandidateRAGStore(RAGStore):
+    _supports_candidate_shadow_storage = True
+
     def __init__(self, config: dict[str, Any], services: Any):
         shadow = config["nomic_candidate_shadow"]
         identity = shadow["identity"]
@@ -240,6 +242,17 @@ class _CandidateRAGStore(RAGStore):
         # their first schema check, cache setup or SQLite write.
         if selected != self._reserved_stage:
             raise RuntimeError("Nomic storage did not select the reserved staging path")
+
+    def _require_nomic_document_namespace(self) -> None:
+        try:
+            self._require_embedding_namespace()
+        except RuntimeError as exc:
+            raise ValueError("private candidate namespace mismatch") from exc
+        services = self.services
+        if (type(services) is not _CandidateServices
+                or services.identity != self._nomic_candidate_shadow_identity
+                or _owner_receipt_sha256(services.owner._receipt) != services._startup_sha):
+            raise ValueError("private candidate owner identity mismatch")
 
     def _embedding_retrieval_route(self, operation: str, *, language: str | None = None) -> dict[str, Any] | None:
         if operation != "document" or not isinstance(language, str) or not language:

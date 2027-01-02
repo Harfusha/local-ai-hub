@@ -114,3 +114,70 @@ def test_candidate_id_cannot_be_carried_into_ordinary_result(candidate):
                 if k not in {"candidate_only", "production_authorized", "candidate_identity_sha256"}}
     mixed = {**result, "candidate_only": False, "production_authorized": True}
     assert not RAGIndexMixin._embedding_route_matches(ordinary, mixed)
+
+def _real_candidate_store(candidate, tmp_path):
+    import json
+    from copy import deepcopy
+
+    _, _, services = candidate
+    identity = deepcopy(services.identity)
+    state_dir = tmp_path / "state"
+    device_dir = "cpu" if identity["device"] == "cpu" else "cuda0"
+    stage = state_dir / "rag-nomic-shadow" / device_dir / ".staging" / ("a" * 32 + ".sqlite3")
+    stage.parent.mkdir(parents=True)
+    stage.touch()
+    config = {
+        "server": {"state_dir": str(state_dir)},
+        "models": {},
+        "rag": {},
+        "nomic_candidate_shadow": {
+            "identity": identity,
+            "staging_db_path": str(stage),
+            "candidate_only": True,
+            "production_authorized": False,
+        },
+    }
+    store = nomic_shadow_producer._CandidateRAGStore(config, services)
+    assert store._nomic_candidate_shadow_identity_snapshot == json.dumps(
+        identity, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return store
+
+
+def test_real_candidate_store_requires_detached_identity_and_reserved_path(candidate, tmp_path):
+    store = _real_candidate_store(candidate, tmp_path)
+    store._require_nomic_document_namespace()
+
+    store.config["nomic_candidate_shadow"]["identity"]["identity_sha256"] = "f" * 64
+    with pytest.raises(ValueError, match="private candidate namespace mismatch"):
+        store._require_nomic_document_namespace()
+
+    store = _real_candidate_store(candidate, tmp_path / "path")
+    store.config["nomic_candidate_shadow"]["staging_db_path"] = str(
+        store._reserved_stage.with_name("b" * 32 + ".sqlite3"))
+    with pytest.raises(ValueError, match="private candidate namespace mismatch"):
+        store._require_nomic_document_namespace()
+
+
+def test_ordinary_store_rejects_candidate_marker_before_sqlite_open(candidate, tmp_path, monkeypatch):
+    from local_ai_hub import rag_storage
+
+    store = _real_candidate_store(candidate, tmp_path)
+
+    def unexpected_connect(*args, **kwargs):
+        pytest.fail("ordinary RAGStore reached SQLite with a candidate namespace")
+
+    monkeypatch.setattr(rag_storage, "connect_sqlite", unexpected_connect)
+    with pytest.raises(RuntimeError, match="restricted to the candidate store"):
+        nomic_shadow_producer.RAGStore(store.config, services=store.services)
+
+
+def test_real_candidate_store_rejects_removed_marker_and_changed_owner(candidate, tmp_path):
+    store = _real_candidate_store(candidate, tmp_path)
+    store.config.pop("nomic_candidate_shadow")
+    with pytest.raises(ValueError, match="private candidate namespace mismatch"):
+        store._require_nomic_document_namespace()
+
+    store = _real_candidate_store(candidate, tmp_path / "owner")
+    store.services.owner._receipt = {**store.services.owner._receipt, "mutated": True}
+    with pytest.raises(ValueError, match="private candidate owner identity mismatch"):
+        store._require_nomic_document_namespace()

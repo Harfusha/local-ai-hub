@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from contextlib import closing
+from copy import deepcopy
+import json
 import importlib
 import logging
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import threading
@@ -88,15 +91,50 @@ class RAGStorageMixin:
         )
 
         state_dir = Path(config["server"]["state_dir"])
-        device = declared_nomic_device(config)
-        nomic = device is not None
+        candidate = config.get("nomic_candidate_shadow")
+        if candidate is not None and getattr(type(self), "_supports_candidate_shadow_storage", False) is not True:
+            raise RuntimeError("Nomic candidate storage is restricted to the candidate store")
+        device = None if candidate is not None else declared_nomic_device(config)
+        candidate_identity = None
+        candidate_stage = None
+        if candidate is not None:
+            if (type(candidate) is not dict or set(candidate) != {
+                    "identity", "staging_db_path", "candidate_only", "production_authorized"}
+                    or candidate.get("candidate_only") is not True
+                    or candidate.get("production_authorized") is not False
+                    or type(candidate.get("identity")) is not dict):
+                raise RuntimeError("Invalid Nomic candidate shadow storage identity")
+            identity = candidate["identity"]
+            candidate_device = identity.get("device")
+            fingerprint = identity.get("identity_sha256")
+            stage = Path(candidate["staging_db_path"])
+            shadow_root = state_dir / "rag-nomic-shadow" / ("cpu" if candidate_device == "cpu" else "cuda0")
+            if (candidate_device not in ("cpu", "cuda:0")
+                    or type(fingerprint) is not str or re.fullmatch(r"[a-f0-9]{64}", fingerprint) is None
+                    or getattr(self, "_reserved_stage", None) != stage
+                    or stage.parent != shadow_root / ".staging"
+                    or stage.suffix != ".sqlite3"
+                    or device not in (None, candidate_device)):
+                raise RuntimeError("Nomic candidate shadow path or device mismatch")
+            candidate_identity, candidate_stage, device = identity, stage, candidate_device
+        nomic = device is not None or candidate_identity is not None
         self._nomic_namespace_selected = nomic
         if nomic:
             if getattr(self, "_storage_variant_identity", None) is not None:
                 raise RuntimeError("Nomic RAG cannot select a different structural embedding variant")
-            self.index_fingerprint = rag_index_fingerprint(config)
-            filename = nomic_cpu_index_filename if device == "cpu" else nomic_cuda_index_filename
-            self.db_path = state_dir / filename(self.index_fingerprint)
+            self.index_fingerprint = (
+                candidate_identity["identity_sha256"] if candidate_identity is not None
+                else rag_index_fingerprint(config)
+            )
+            if candidate_identity is not None:
+                self._nomic_candidate_shadow_identity = deepcopy(candidate_identity)
+                self._nomic_candidate_shadow_identity_snapshot = json.dumps(
+                    candidate_identity, sort_keys=True, separators=(",", ":"), allow_nan=False)
+                self._nomic_candidate_shadow_path = candidate_stage
+                self.db_path = candidate_stage
+            else:
+                filename = nomic_cpu_index_filename if device == "cpu" else nomic_cuda_index_filename
+                self.db_path = state_dir / filename(self.index_fingerprint)
             _require_nomic_index_leaves_ordinary(self.db_path)
         state_dir.mkdir(parents=True, exist_ok=True)
         if not nomic:
@@ -257,19 +295,54 @@ class RAGStorageMixin:
                 self._workspace_locks[ws_key] = threading.RLock()
             return self._workspace_locks[ws_key]
 
-    def _connect(self, *, wal: bool = True) -> sqlite3.Connection:
+    def _require_embedding_namespace(self) -> None:
         from .nomic_retrieval_config import declared_nomic_device
 
         # A physical namespace is selected once at construction. An in-place
         # model/config switch must never turn a retained BGE store into Nomic
         # or attach a legacy fallback to the selected Nomic database.
         try:
-            declared = declared_nomic_device(getattr(self, "config", {})) is not None
+            config = getattr(self, "config", {})
             selected = getattr(self, "_nomic_namespace_selected", False)
-            if declared != selected or (selected and rag_index_fingerprint(self.config) != self.index_fingerprint):
-                raise ValueError("namespace configuration changed")
+            bound_candidate = getattr(self, "_nomic_candidate_shadow_identity", None)
+            if bound_candidate is None:
+                declared = declared_nomic_device(config) is not None
+                if config.get("nomic_candidate_shadow") is not None or declared != selected or (selected and rag_index_fingerprint(config) != self.index_fingerprint):
+                    raise ValueError("namespace configuration changed")
+            else:
+                candidate = config.get("nomic_candidate_shadow") if isinstance(config, Mapping) else None
+                identity = candidate.get("identity") if type(candidate) is dict else None
+                state_dir = Path(config["server"]["state_dir"]) if isinstance(config, Mapping) else None
+                stage = Path(candidate["staging_db_path"]) if type(candidate) is dict else None
+                device = identity.get("device") if type(identity) is dict else None
+                expected_parent = (
+                    state_dir / "rag-nomic-shadow" / ("cpu" if device == "cpu" else "cuda0") / ".staging"
+                    if state_dir is not None else None
+                )
+                if (
+                    not isinstance(config, Mapping)
+                    or not selected
+                    or type(candidate) is not dict
+                    or set(candidate) != {"identity", "staging_db_path", "candidate_only", "production_authorized"}
+                    or candidate.get("candidate_only") is not True
+                    or candidate.get("production_authorized") is not False
+                    or type(identity) is not dict
+                    or identity != bound_candidate
+                    or json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False) != self._nomic_candidate_shadow_identity_snapshot
+                    or device not in ("cpu", "cuda:0")
+                    or type(identity.get("identity_sha256")) is not str
+                    or re.fullmatch(r"[a-f0-9]{64}", identity["identity_sha256"]) is None
+                    or identity["identity_sha256"] != self.index_fingerprint
+                    or stage != self.db_path
+                    or stage != self._nomic_candidate_shadow_path
+                    or stage.parent != expected_parent
+                    or stage.suffix != ".sqlite3"
+                ):
+                    raise ValueError("candidate namespace configuration changed")
         except (TypeError, ValueError, KeyError) as exc:
             raise RuntimeError("RAG embedding namespace changed; restart or explicit migration required") from exc
+    def _connect(self, *, wal: bool = True) -> sqlite3.Connection:
+        self._require_embedding_namespace()
         con = connect_sqlite(self.db_path, timeout_seconds=5.0, wal=wal)
         try:
             con.execute("PRAGMA cache_size=-16000")

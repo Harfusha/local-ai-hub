@@ -604,6 +604,10 @@ class RAGWorkspaceMixin(RAGIndexMixin):
         except sqlite3.Error:
             return unknown
 
+    def _require_nomic_document_namespace(self) -> None:
+        from .nomic_retrieval_config import nomic_cuda_retrieval_space_id
+        nomic_cuda_retrieval_space_id(self.config)
+
     def ingest_document(
         self,
         *,
@@ -622,9 +626,8 @@ class RAGWorkspaceMixin(RAGIndexMixin):
                     "retryable": False}
 
         if native_nomic:
-            from .nomic_retrieval_config import nomic_cuda_retrieval_space_id
             try:
-                nomic_cuda_retrieval_space_id(self.config)
+                self._require_nomic_document_namespace()
             except (AttributeError, KeyError, TypeError, ValueError):
                 return nomic_pending()
         try:
