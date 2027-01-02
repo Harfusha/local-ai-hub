@@ -313,6 +313,28 @@ def bounded_file_card_hint(serialized: str, max_chars: int) -> str:
                 else:
                     try_field(key, value)
 
+        # Preserve a whole parser-owned literal-return preview before surplus
+        # prose can fill the optional historical hint. The current source
+        # remains authoritative; a return site does not prove reachability.
+        chunks = data.get("ast_symbol_chunks")
+        if isinstance(chunks, list):
+            from .preprocess_ast import AstSymbolChunk
+
+            for index, chunk in enumerate(chunks):
+                if not isinstance(chunk, dict) or not chunk.get("literal_return_sites"):
+                    continue
+                try:
+                    parsed = AstSymbolChunk.from_dict(chunk)
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue
+                if not parsed.literal_return_sites:
+                    continue
+                add_class = "epistemic_class" in data and "epistemic_class" not in selected
+                if add_class and not try_field("epistemic_class", data["epistemic_class"]):
+                    continue
+                if not try_item("ast_symbol_chunks", index) and add_class:
+                    selected.pop("epistemic_class")
+
         for key in priority:
             if key not in data:
                 continue

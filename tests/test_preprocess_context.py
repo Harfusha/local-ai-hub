@@ -117,6 +117,88 @@ def test_bounded_file_card_hint_keeps_complete_facts_and_marks_omissions():
         assert "evidence" not in result
 
 
+def test_bounded_hint_retains_parser_literal_returns_not_in_model_prose():
+    from src.local_ai_hub.preprocess_ast import (
+        extract_ast_symbol_chunks, enrich_card_with_ast_symbols,
+    )
+    from src.local_ai_hub.preprocess_context import bounded_file_card_hint
+
+    inputs = {
+        "budget.py": "def clamp_budget(value, maximum):\n    return min(max(0, value), maximum)\n",
+        "budget_bounds.py": "def in_range(value, lower, upper):\n    return lower <= value <= upper\n",
+        "budget_sign.py": (
+            "def sign(value):\n    if value < 0:\n        return -1\n"
+            "    if value > 0:\n        return 1\n    return 0\n"
+        ),
+    }
+    for path, source in inputs.items():
+        card = enrich_card_with_ast_symbols({
+            "purpose": "Incomplete summary of only the first branch.",
+            "business_rules": ["Returns -1 if negative"],
+            "evidence": [{"field": "purpose", "value": "Incomplete", "quote": source.strip()}],
+            "symbols": [], "dependencies": [], "side_effects": [], "risks": [],
+            "tests": [], "keywords": [], "epistemic_class": "llm_draft",
+        }, extract_ast_symbol_chunks(path, source))
+        serialized = json.dumps(card, ensure_ascii=False)
+
+        assert bounded_file_card_hint(serialized, len(serialized)) == serialized
+        if path != "budget_sign.py":
+            # Calls/comparisons are not literal returns: do not infer bounds or truth.
+            assert "literal_return_sites" not in card["ast_symbol_chunks"][0]
+            assert bounded_file_card_hint(serialized, 800) == serialized
+            continue
+        hint = bounded_file_card_hint(serialized, 800)
+        body, omission = hint.split("\n", 1)
+        value = json.loads(body)
+        assert len(hint) <= 800
+        assert "omitted" in omission and "CURRENT SOURCE" in omission
+        assert value["purpose"] == card["purpose"]
+        assert value["business_rules"] == card["business_rules"]
+        assert value["epistemic_class"] == "llm_draft"
+        assert value["ast_symbol_chunks"] == card["ast_symbol_chunks"]
+        sites = value["ast_symbol_chunks"][0]["literal_return_sites"]
+        assert [(site["value"], site["start_line"]) for site in sites] == [(-1, 3), (1, 5), (0, 6)]
+
+        # If the complete typed atom does not fit, omit it instead of clipping
+        # return sites or conflating the old summary with current source.
+        for cap in (512, 256):
+            tight = bounded_file_card_hint(serialized, cap)
+            assert len(tight) <= cap
+            tight_body, tight_omission = tight.split("\n", 1)
+            assert "ast_symbol_chunks" not in json.loads(tight_body)
+            assert "CURRENT SOURCE" in tight_omission
+
+        # A malformed literal scalar must not take precedence over normal hint fields.
+        card["ast_symbol_chunks"][0]["literal_return_sites"][0]["value"] = "not an int"
+        malformed = bounded_file_card_hint(json.dumps(card), 800)
+        assert "ast_symbol_chunks" not in json.loads(malformed.split("\n", 1)[0])
+
+
+def test_bounded_hint_keeps_typed_scalar_kind_and_truncated_site_preview():
+    from src.local_ai_hub.preprocess_ast import (
+        extract_ast_symbol_chunks, enrich_card_with_ast_symbols,
+    )
+    from src.local_ai_hub.preprocess_context import bounded_file_card_hint
+
+    source = "def example():\n    return True\n    return None\n" + "".join(
+        f"    return {i}\n" for i in range(8)
+    )
+    card = enrich_card_with_ast_symbols({
+        "purpose": "Short draft.", "business_rules": ["A draft rule."],
+        "epistemic_class": "llm_draft",
+        "evidence": [{"quote": "irrelevant overflow" * 200}],
+    }, extract_ast_symbol_chunks("example.py", source))
+    hint = bounded_file_card_hint(json.dumps(card), 1800)
+    value = json.loads(hint.split("\n", 1)[0])
+    assert len(hint) <= 1800
+    assert value["ast_symbol_chunks"] == card["ast_symbol_chunks"]
+    chunk = value["ast_symbol_chunks"][0]
+    assert chunk["literal_return_sites_truncated"] is True
+    assert len(chunk["literal_return_sites"]) == 8
+    assert chunk["literal_return_sites"][0]["value"] is True
+    assert chunk["literal_return_sites"][1]["value"] is None
+
+
 def test_complete_minor_source_diff_preserves_indentation_and_atomic_changes():
     from src.local_ai_hub.preprocess_context import complete_minor_source_diff
 
