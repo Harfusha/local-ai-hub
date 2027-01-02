@@ -325,6 +325,116 @@ def test_setup_wizard_hf_download_choice_inherits_config(tmp_path, config_text, 
     assert choices["download_hf_models"] is expected
 
 
+def test_setup_wizard_ignores_legacy_hardware_profile_choice():
+    wizard = setup._setup_wizard_module
+
+    assert "profile" not in wizard.defaults_from_config({"hardware": {"profile": "high"}})
+    assert wizard.parse_explicit_choices({"profile": "high"}) == {}
+    assert wizard.config_fields_for_choices({"profile"}) == set()
+
+
+def test_setup_cli_rejects_retired_hardware_profile_override(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["setup.py", "--profile", "high"])
+
+    with pytest.raises(SystemExit) as error:
+        setup.main()
+
+    assert error.value.code == 2
+
+
+def test_direct_setup_refuses_model_provisioning_without_accepted_plan(tmp_path, monkeypatch, capsys):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    effective = {
+        "features": {"pull_models_during_setup": True},
+        "ollama": {"enabled": True}, "server": {"auto_start_ollama": True},
+        "llama_cpp": {"mode": "off", "fallback_to_ollama": True},
+        "models": {"fast_code": "selected-model"},
+        "_hardware": {"ram": {"total_gb": 32}, "gpus": [{"vendor": "nvidia", "vram_mb": 16384}]},
+    }
+    monkeypatch.setattr(setup, "configure_setup_choices", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(setup, "_configured_ollama_model_candidates", lambda _cfg, defaults_only=False: ["selected-model", "discarded-model"])
+    monkeypatch.setattr(setup, "ollama_setup_required", lambda _cfg: True)
+    monkeypatch.setattr(setup, "llama_cpp_backend_selection", lambda _cfg: "ollama")
+    monkeypatch.setattr(setup, "apply_setup_choices", lambda *_args: None)
+
+    @contextmanager
+    def prepared(*_args):
+        yield tmp_path / "config.toml", effective
+
+    monkeypatch.setattr(setup, "prepared_setup_config", prepared)
+    provision_calls = []
+    monkeypatch.setattr(setup, "install_managed_runtime", lambda *_args: provision_calls.append("runtime"))
+    args = SimpleNamespace(
+        adopt_existing_hub_blocks=False, skip_companion_skills=True, generate_only=False,
+        skip_model_pull=False, ollama_model=["selected-model"], managed_model=None,
+        managed_model_selection_reviewed=False, accept_model_plan=None,
+    )
+
+    with pytest.raises(ValueError, match="requires explicit acceptance"):
+        setup.run_installation(args, tmp_path / "config.toml", effective, tmp_path / "install")
+
+    assert provision_calls == []
+    assert "selected-model" in capsys.readouterr().out
+
+
+def test_managed_setup_scope_excludes_discarded_model(tmp_path, monkeypatch):
+    observed = {}
+
+    class Runtime:
+        def __init__(self, cfg):
+            observed["models"] = list(cfg["llama_cpp"]["managed_model_logicals"])
+
+        def provision(self, **_kwargs):
+            observed["provisioned"] = list(observed["models"])
+
+    monkeypatch.setattr(setup, "LlamaCppManagedRuntime", Runtime)
+    monkeypatch.setattr(setup, "llama_cpp_managed_selected", lambda _cfg: True)
+    config = {
+        "features": {"pull_models_during_setup": True},
+        "llama_cpp": {
+            "mode": "on", "backend": "cuda", "lazy_load_models": True,
+            "managed_model_logicals": ["candidate-a", "candidate-b"],
+        },
+        "_setup_managed_models": {"candidate-b"},
+    }
+
+    assert setup.ensure_llama_cpp_for_setup(config) is True
+    assert observed == {"models": ["candidate-b"], "provisioned": ["candidate-b"]}
+    assert config["llama_cpp"]["managed_model_logicals"] == ["candidate-a", "candidate-b"]
+
+
+def test_empty_reviewed_model_selection_keeps_acceptance_fingerprint(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    cfg = {
+        "features": {"pull_models_during_setup": True},
+        "ollama": {"enabled": True}, "server": {"auto_start_ollama": True},
+        "llama_cpp": {"mode": "off", "fallback_to_ollama": True},
+        "models": {"fast_code": "candidate-model"},
+        "_hardware": {"ram": {"total_gb": 32}, "gpus": []},
+    }
+    monkeypatch.setattr(setup, "_configured_ollama_model_candidates", lambda _cfg, defaults_only=False: ["candidate-model"])
+    monkeypatch.setattr(setup, "ollama_setup_required", lambda _cfg: True)
+    monkeypatch.setattr(setup, "llama_cpp_backend_selection", lambda _cfg: "ollama")
+    reviewed = setup.build_setup_model_plan(
+        cfg, requested_ollama_models=[], requested_managed_models=[], allow_downloads=False,
+    )
+    args = SimpleNamespace(
+        ollama_model=[], ollama_model_selection_reviewed=True,
+        managed_model=[], managed_model_selection_reviewed=True,
+        skip_model_pull=False, accept_model_plan=reviewed["plan_id"],
+    )
+
+    accepted = setup.accept_setup_model_plan(args, cfg)
+
+    assert accepted["plan_id"] == reviewed["plan_id"]
+    assert accepted["downloads_allowed"] is False
+    assert accepted["ollama_models"] == []
+    assert accepted["managed_models"] == []
+
+
 def test_setup_wizard_enables_devin_mcp_skills_instructions_and_hooks_by_default():
     effective = load_config(probe_hardware=False)
     choices = setup._setup_wizard_module.defaults_from_config(effective)
@@ -2200,7 +2310,7 @@ def test_setup_skip_service_bootstraps_migration_runtime_before_project_dependen
 
     monkeypatch.setattr(setup, "run", capture_run)
     monkeypatch.setattr(sys, "argv", [
-        "setup.py", "--config", str(config_source), "--profile", "cpu", "--skip-service",
+        "setup.py", "--config", str(config_source), "--skip-service",
         "--skip-tools", "--skip-agent-config", "--skip-token-economy", "--skip-model-pull",
         "--skip-local-nlp-preload", "--skip-ollama-install", "--skip-companion-skills",
     ])
@@ -2246,7 +2356,7 @@ def test_setup_stop_failure_skips_runtime_setup_and_service_start(tmp_path, monk
     monkeypatch.setattr(setup, "copy_install_tree", copy_install_tree)
     monkeypatch.setattr(setup, "ensure_venv", lambda _path: events.append("venv"))
     monkeypatch.setattr(setup, "run", lambda command, **_kwargs: events.append(command))
-    monkeypatch.setattr(sys, "argv", ["setup.py", "--config", str(config_source), "--profile", "cpu"])
+    monkeypatch.setattr(sys, "argv", ["setup.py", "--config", str(config_source)])
 
     assert setup.main() == 1
     assert stop_attempts == [True]
@@ -2291,7 +2401,7 @@ def test_fresh_target_stop_check_preserves_existing_state_supervisor_marker(tmp_
 
     monkeypatch.setattr(setup, "stop_existing_runtime", fresh_target_has_no_runtime)
     monkeypatch.setattr(setup, "copy_install_tree", observe_transaction)
-    monkeypatch.setattr(sys, "argv", ["setup.py", "--config", str(config_source), "--profile", "cpu"])
+    monkeypatch.setattr(sys, "argv", ["setup.py", "--config", str(config_source)])
 
     assert setup.main() == 1
     # A fresh target cannot adopt nonempty state without a verified prior installation.
@@ -3476,7 +3586,7 @@ def test_skip_service_does_not_restart_global_hub_without_managed_service(tmp_pa
         sys,
         "argv",
         [
-            "setup.py", "--profile", "cpu", "--skip-service", "--skip-model-pull",
+            "setup.py", "--skip-service", "--skip-model-pull",
             "--skip-tools", "--skip-agent-config", "--skip-ollama-install",
             "--skip-local-nlp-preload", "--skip-token-economy", "--skip-companion-skills",
         ],
@@ -4107,7 +4217,7 @@ def test_setup_skip_service_does_not_restart_hub_without_service_registration_on
 
     monkeypatch.setattr(setup, "run", capture_run)
     monkeypatch.setattr(sys, "argv", [
-        "setup.py", "--config", str(config_source), "--profile", "cpu", "--skip-service",
+        "setup.py", "--config", str(config_source), "--skip-service",
         "--skip-tools", "--skip-agent-config", "--skip-token-economy", "--skip-model-pull",
         "--skip-local-nlp-preload", "--skip-ollama-install", "--skip-companion-skills",
     ])
@@ -4154,7 +4264,7 @@ def test_skip_service_does_not_restart_hubctl_without_managed_service(tmp_path: 
         sys,
         "argv",
         [
-            "setup.py", "--profile", "cpu", "--skip-service", "--skip-model-pull",
+            "setup.py", "--skip-service", "--skip-model-pull",
             "--skip-tools", "--skip-agent-config", "--skip-ollama-install",
             "--skip-local-nlp-preload", "--skip-token-economy", "--skip-companion-skills",
         ],

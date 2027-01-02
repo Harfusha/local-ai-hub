@@ -187,6 +187,9 @@ def _validate_request(request: Any) -> None:
         elif key == "ollama_models":
             if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
                 raise ValueError("Selected Ollama models must be a list of model IDs.")
+        elif key == "managed_models":
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise ValueError("Selected managed models must be a list of model IDs.")
         else:
             raise ValueError(f"Unknown installer option: {key}")
 
@@ -446,14 +449,21 @@ def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any
             and cfg["models"].get(f"{key}_backend") != "ollama" and (choices["local_nlp"] or choices["openvino"]))
     if llama_cpp_managed_selected(cfg):
         llama = cfg.get("llama_cpp", {})
+        requested_managed = request.get("managed_models")
+        managed_candidates = list(managed_model_names(llama))
+        if requested_managed is not None and (
+            not isinstance(requested_managed, list)
+            or not all(isinstance(item, str) and item in managed_candidates for item in requested_managed)
+        ):
+            raise ValueError("A selected managed model is outside the configured model routes. Refresh the model selection.")
         if llama.get("lazy_load_models") is True:
-            for name in managed_model_names(llama):
+            for name in managed_candidates:
                 route = llama.get("models", {}).get(name, {})
                 asset = MANAGED_MODEL_ASSETS.get(name)
                 size = asset[3] if asset and route.get("model_filename") == asset[2] and route.get("model_sha256") == asset[4] else None
                 purposes = [role for key, role in MODEL_ROLES.items() if cfg["models"].get(key) == name]
                 add(name, "Native CUDA", (", ".join(purposes) or "Native model") + " (on demand)",
-                    choices["pull_ollama_models"], size)
+                    choices["pull_ollama_models"] and (requested_managed is None or name in requested_managed), size)
                 models[-1]["runtime_admitted"] = None
         else:
             add(DEFAULT_MANAGED_MODEL_FILENAME, "Managed llama.cpp", "Pinned foreground model and runtime", True)
@@ -488,6 +498,19 @@ def inspect_installation(request: dict[str, Any], work: Path) -> dict[str, Any]:
     hardware = cfg["_hardware"]
     settings, setting_options = _effective_settings(cfg)
     recommended_backend, recommended_choices, reasons = _recommendations(cfg, agents)
+    model_rows = _models(cfg, choices, request)
+    selected_ollama_models = [
+        row["model"] for row in model_rows if row.get("source") == "Ollama" and row.get("selected") is True
+    ]
+    selected_managed_models = [
+        row["model"] for row in model_rows if row.get("source") == "Native CUDA" and row.get("selected") is True
+    ]
+    model_plan = setup.build_setup_model_plan(
+        cfg,
+        requested_ollama_models=selected_ollama_models,
+        requested_managed_models=selected_managed_models,
+        allow_downloads=choices.get("pull_ollama_models") is True and bool(selected_ollama_models or selected_managed_models),
+    )
     return {
         "existing": existing, "install_dir": str(root), "state_dir": str(state),
         "port": cfg["server"]["port"], "service": choices["service"],
@@ -505,7 +528,7 @@ def inspect_installation(request: dict[str, Any], work: Path) -> dict[str, Any]:
         "extra_agent_files": {key: cfg["agents"].get(key, []) for key in setup.EXTRA_AGENT_FILE_FIELDS},
         "extra_agent_fields": setup.EXTRA_AGENT_FILE_FIELDS,
         "settings": settings, "setting_options": setting_options,
-        "models": _models(cfg, choices, request), "config_fingerprint": fingerprint,
+        "models": model_rows, "model_plan": model_plan, "config_fingerprint": fingerprint,
         "install_config_revision": install_config_revision,
     }
 
@@ -530,9 +553,11 @@ def review_installation(request: dict[str, Any], work: Path) -> dict[str, Any]:
     payload["config_fingerprint"] = result.pop("config_fingerprint")
     payload["effective_profile"] = result["hardware"].get("profile")
     payload["effective_choices"] = result["choices"]
+    payload["capability_evidence"] = result["hardware"]
     payload["desktop"] = result["desktop"]
     payload["agent_locations"] = result["agent_locations"]
     payload["models"] = result["models"]
+    payload["model_plan"] = result["model_plan"]
     result["review_id"] = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     return result
 
@@ -593,6 +618,7 @@ def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any
         "--progress-events",
         "--expected-revision", revision, "--config", str(work / "config.toml"),
         "--expected-install-config", plan["install_config_revision"],
+        "--accept-model-plan", plan["model_plan"]["plan_id"],
         "--setup-choices", str(choices), "--with-desktop" if plan["desktop"] else "--skip-desktop",
     ]
     for option in ("skip_ollama_install", "skip_local_nlp_preload"):
@@ -601,6 +627,10 @@ def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any
     for model in plan["models"]:
         if model["source"] == "Ollama" and model["selected"]:
             command.append(f"--ollama-model={model['model']}")
+        elif model["source"] == "Native CUDA" and model["selected"]:
+            command.append(f"--managed-model={model['model']}")
+    command.append("--managed-model-selection-reviewed")
+    command.append("--ollama-model-selection-reviewed")
     code = subprocess.run(command, cwd=ROOT, stdin=subprocess.DEVNULL, check=False).returncode
     current = _read_optional(report_path)
     report = json.loads(current) if current and current != previous_report else {}

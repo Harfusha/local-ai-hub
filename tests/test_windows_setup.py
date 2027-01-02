@@ -393,6 +393,18 @@ def test_review_preserves_existing_custom_config_and_detects_changes(paths):
         windows_setup.verify_review(request, scratch)
 
 
+def test_review_id_binds_current_hardware_evidence(paths, monkeypatch):
+    _home, scratch = paths
+    inventory = {"profile": "auto", "gpus": [{"vendor": "nvidia", "vram_mb": 8192}], "ram": {"total_gb": 32}}
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda _requested: dict(inventory))
+    request = {"backend": "ollama", "choices": {"pull_ollama_models": False}}
+    reviewed = windows_setup.review_installation(request, scratch)
+    request["review_id"] = reviewed["review_id"]
+    inventory["gpus"] = [{"vendor": "nvidia", "vram_mb": 4096}]
+    with pytest.raises(ValueError, match="plan changed"):
+        windows_setup.verify_review(request, scratch)
+
+
 def test_existing_state_location_cannot_be_changed_by_rerunning_setup(paths):
     home, scratch = paths
     root = home / ".local-ai-hub"
@@ -472,6 +484,11 @@ def test_install_uses_reviewed_options_and_fails_unready_service(paths, monkeypa
 def test_clean_setup_review_provisions_candidate_without_runtime_admission(paths, monkeypatch):
     _home, scratch = paths
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", _test_native_inventory)
+    candidates = ["fixture-selected:latest", "fixture-discarded:latest"]
+    monkeypatch.setattr(
+        windows_setup.setup, "_configured_ollama_model_candidates",
+        lambda _cfg, defaults_only=False: candidates[:1] if defaults_only else list(candidates),
+    )
     request = {
         "settings": {"transcription": False},
         "backend": "ollama", "profile": "high", "desktop": False,
@@ -506,11 +523,15 @@ def test_clean_setup_review_provisions_candidate_without_runtime_admission(paths
     def launch_setup(command, **_kwargs):
         assert "--non-interactive" in command
         assert f"--ollama-model={model}" in command
+        assert command[command.index("--accept-model-plan") + 1] == plan["model_plan"]["plan_id"]
+        assert "--managed-model-selection-reviewed" in command
         selected_config = Path(command[command.index("--config") + 1])
         choices_path = Path(command[command.index("--setup-choices") + 1])
         assert json.loads(choices_path.read_text(encoding="utf-8"))["pull_ollama_models"] is True
         setup_args = argparse.Namespace(
             config=selected_config, setup_choices=choices_path, ollama_model=[model],
+            accept_model_plan=plan["model_plan"]["plan_id"], managed_model=None,
+            managed_model_selection_reviewed=True, ollama_model_selection_reviewed=True,
             profile=None, interactive=None, non_interactive=True, full_reinstall=False,
             generate_only=False, adopt_existing_hub_blocks=False,
             skip_ollama_install=True, skip_local_nlp_preload=False,
@@ -533,6 +554,7 @@ def test_clean_setup_review_provisions_candidate_without_runtime_admission(paths
     assert effective["_setup_ollama_models"] == {model}
     provisioning = captured["provisioning"]
     assert provisioning["requested"] == [model]
+    assert "fixture-discarded:latest" not in provisioning["requested"]
     assert provisioning["ready"] == [model]
 
     runtime_cfg = windows_setup.setup.load_hub_config(str(config_source))

@@ -4895,6 +4895,9 @@ def ensure_ollama_for_setup(cfg: dict[str, Any], install_dir: Path, *, allow_ins
 def ensure_llama_cpp_for_setup(cfg: dict[str, Any]) -> bool:
     """Install and start llama.cpp only when it is the explicit provider."""
     from local_ai_hub.managed_routes import managed_model_names
+    if "_setup_managed_models" in cfg:
+        cfg = copy.deepcopy(cfg)
+        cfg.setdefault("llama_cpp", {})["managed_model_logicals"] = sorted(cfg["_setup_managed_models"])
     llama = cfg.get("llama_cpp", {})
     mixed = (llama.get("mode") == "on" and llama.get("backend") == "cuda"
              and llama.get("managed_with_ollama") is True and bool(managed_model_names(llama))
@@ -6779,6 +6782,10 @@ def main() -> int:
     parser.add_argument("--candidate-runtime-overlay", action="store_true",
                         help="Development candidate: refuse silently dropping previously installed runtime overlay paths.")
     parser.add_argument("--setup-choices", type=Path, help="Explicit setup choices JSON for non-interactive runs")
+    parser.add_argument("--accept-model-plan", help="Exact fingerprint of current model plan, required before provisioning")
+    parser.add_argument("--managed-model", action="append", help="Exact managed CUDA model selected for this reviewed setup")
+    parser.add_argument("--managed-model-selection-reviewed", action="store_true", help="Treat managed model list as exact, including an empty selection")
+    parser.add_argument("--ollama-model-selection-reviewed", action="store_true", help="Treat Ollama model list as exact, including an empty selection")
     parser.add_argument("--progress-events", action="store_true", help="Emit installation phase events for a setup front end")
     parser.add_argument("--expected-install-config", help="Reviewed configuration revision to match before changing the install")
     parser.add_argument("--host-project-root", type=Path, help="Explicit project root for isolated host-hook maintenance; skips Hub install/service/model actions.")
@@ -6919,6 +6926,98 @@ def main() -> int:
         return 130
 
 
+def build_setup_model_plan(
+    cfg: dict[str, Any], *, requested_ollama_models: list[str] | tuple[str, ...] | set[str] | None = None,
+    requested_managed_models: list[str] | tuple[str, ...] | set[str] | None = None,
+    allow_downloads: bool | None = None,
+) -> dict[str, Any]:
+    """Return deterministic, reviewable model actions bound to current config and hardware."""
+    from local_ai_hub.llama_cpp_runtime import llama_cpp_managed_selected
+
+    features = cfg.get("features", {})
+    downloads_permitted = features.get("pull_models_during_setup") is True
+    if allow_downloads is not None:
+        downloads_permitted = downloads_permitted and bool(allow_downloads)
+    configured_ollama = list(_configured_ollama_model_candidates(cfg))
+    if requested_ollama_models is None:
+        selected_ollama = configured_ollama if downloads_permitted and ollama_setup_required(cfg) else []
+    else:
+        requested = list(dict.fromkeys(str(item) for item in requested_ollama_models))
+        unknown = set(requested) - set(configured_ollama)
+        if unknown:
+            raise ValueError(f"Reviewed model selection differs from configured models: {', '.join(sorted(unknown))}")
+        selected_ollama = requested if downloads_permitted and ollama_setup_required(cfg) else []
+    managed_candidates = list(managed_model_names(cfg.get("llama_cpp", {})))
+    if requested_managed_models is None:
+        managed_names = managed_candidates if downloads_permitted and llama_cpp_managed_selected(cfg) else []
+    else:
+        requested = list(dict.fromkeys(str(item) for item in requested_managed_models))
+        unknown = set(requested) - set(managed_candidates)
+        if unknown:
+            raise ValueError(f"Reviewed managed model selection differs from configured models: {', '.join(sorted(unknown))}")
+        managed_names = requested if downloads_permitted and llama_cpp_managed_selected(cfg) else []
+    downloads_allowed = downloads_permitted and bool(selected_ollama or managed_names)
+    model_roles = {
+        str(role): str(model)
+        for role, model in cfg.get("models", {}).items()
+        if isinstance(model, (str, int, float, bool))
+    }
+    plan = {
+        "backend": llama_cpp_backend_selection(cfg),
+        "roles": model_roles,
+        "hardware": cfg.get("_hardware", {}),
+        "device": cfg.get("llama_cpp", {}).get("device", cfg.get("hardware", {}).get("device")),
+        "context_length": cfg.get("llama_cpp", {}).get("context_length"),
+        "managed_model_settings": {
+            name: cfg.get("llama_cpp", {}).get("models", {}).get(name, {})
+            for name in managed_names
+        },
+        "ollama_limits": {
+            key: cfg.get("ollama", {}).get(key)
+            for key in ("num_ctx", "num_batch", "num_parallel", "gpu_layers")
+            if key in cfg.get("ollama", {})
+        },
+        "resource_limits": {
+            key: cfg.get("llama_cpp", {}).get(key)
+            for key in ("gpu_layers", "threads", "batch_size", "parallel", "vram_budget_mb", "memory_limit_mb")
+            if key in cfg.get("llama_cpp", {})
+        },
+        "downloads_allowed": downloads_allowed,
+        "ollama_models": selected_ollama,
+        "managed_models": managed_names,
+        "runtime_admission": "not_evaluated",
+    }
+    plan["plan_id"] = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+    return plan
+
+
+def accept_setup_model_plan(args: argparse.Namespace, cfg: dict[str, Any]) -> dict[str, Any]:
+    requested = getattr(args, "ollama_model", None)
+    plan = build_setup_model_plan(
+        cfg,
+        requested_ollama_models=(
+            requested if getattr(args, "ollama_model_selection_reviewed", False) else None
+        ),
+        requested_managed_models=(
+            getattr(args, "managed_model", None)
+            if getattr(args, "managed_model_selection_reviewed", False)
+            else None
+        ),
+        allow_downloads=not bool(getattr(args, "skip_model_pull", False)),
+    )
+    has_model_actions = bool(plan["ollama_models"] or plan["managed_models"])
+    accepted = getattr(args, "accept_model_plan", None)
+    if not has_model_actions:
+        if accepted is not None and accepted != plan["plan_id"]:
+            raise ValueError("The accepted model plan is stale; review the current empty selection again.")
+        return plan
+    print("Reviewed model plan: " + json.dumps({key: value for key, value in plan.items() if key != "plan_id"}, sort_keys=True), flush=True)
+    print(f"Model plan acceptance token: {plan['plan_id']}", flush=True)
+    if accepted != plan["plan_id"]:
+        raise ValueError("Model provisioning requires explicit acceptance of the current plan; rerun with --accept-model-plan <token>.")
+    return plan
+
+
 def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[str, Any], install_dir: Path) -> int:
     global _ADOPT_UNOWNED_HUB_BLOCKS
     original_config = copy.deepcopy(cfg)
@@ -6972,10 +7071,13 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
 
     with prepared_setup_config(args, config_source, original_config, install_dir) as (prepared, effective):
         apply_setup_choices(args, effective, setup_choices)
-        if getattr(args, "ollama_model", None):
+        model_plan = accept_setup_model_plan(args, effective)
+        if getattr(args, "ollama_model_selection_reviewed", False):
             # This marker scopes candidate access to the reviewed provisioning
             # run. It is intentionally absent from the persisted runtime config.
-            effective["_setup_ollama_models"] = set(args.ollama_model)
+            effective["_setup_ollama_models"] = set(getattr(args, "ollama_model", None) or [])
+        if getattr(args, "managed_model_selection_reviewed", False):
+            effective["_setup_managed_models"] = set(model_plan["managed_models"])
         from local_ai_hub.recipe_stock_setup import fresh_stock_staging_request
         stock_request = fresh_stock_staging_request(
             effective, install_dir, allow_download=not getattr(args, "skip_model_pull", False)
