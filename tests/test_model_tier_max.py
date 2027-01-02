@@ -53,6 +53,14 @@ def _qualified_config(tmp_path: Path) -> dict:
     }
 
 
+def test_exact_max_role_can_be_selected_before_magnitude_route_is_installed():
+    config = {"models": {"max": MAX_MODEL_ID}, "routing": {"max_tier_enabled": True}}
+
+    assert max_tier_config_error(config) is None
+    assert not max_model_route_ready(config)
+    assert ModelRouter(config).model_for_role("max") == ""
+
+
 def test_max_is_separate_non_default_model_tier():
     assert MAX_TIER.tier_id == "max"
     assert MAX_TIER.is_default is False
@@ -122,17 +130,14 @@ def test_unavailable_max_keeps_configured_route_without_quality_gate():
     assert "existing configured route retained" in route["model_tier_reason"]
 
 
-def test_hardware_profile_does_not_change_max_tier_identity(tmp_path):
+def test_max_role_identity_is_independent_of_hardware_configuration(tmp_path):
     config = _qualified_config(tmp_path)
-    low_profile = ModelRouter(config).model_for_role("max")
-    config["hardware"]["profile"] = "max"
-    max_profile = ModelRouter(config).model_for_role("max")
-    assert low_profile == max_profile == MAX_MODEL_ID
+    config.pop("hardware")
+    assert ModelRouter(config).model_for_role("max") == MAX_MODEL_ID
 
 
-def test_project_hardware_profile_cannot_substitute_max_model_tier():
+def test_project_model_role_selection_does_not_require_hardware_tier():
     policy = ModelExecutionPolicy({
-        "hardware": {"profile": "high"},
         "models": {"max": MAX_MODEL_ID, "fast_code": "fast-model"},
     })
     selected, payload = policy.apply_project_settings(
@@ -183,6 +188,30 @@ def test_unqualified_max_fallback_survives_worker_selection():
         route, "quality", 100, 100, "fast-model", MAX_FALLBACK_MODEL_ID,
         MAX_FALLBACK_MODEL_ID, MAX_FALLBACK_MODEL_ID,
     ) == MAX_FALLBACK_MODEL_ID
+
+
+def test_high_and_max_hardware_profiles_can_select_the_magnitude_model_role(tmp_path):
+    for profile in ("high", "max"):
+        root = tmp_path / profile
+        root.mkdir()
+        config = _qualified_config(root)
+        config["hardware"]["profile"] = profile
+
+        assert max_tier_config_error(config) is None
+        assert max_model_route_ready(config)
+        assert ModelRouter(config).classify("security migration", task_type="review")["model"] == MAX_MODEL_ID
+
+    high_without_magnitude = {
+        "hardware": {"profile": "high"},
+        "models": {"heavy_code": MAX_FALLBACK_MODEL_ID},
+        "routing": {"max_tier_enabled": True, "heavy_min_score": 1,
+                    "review_heavy_min_score": 1, "max_min_score": 2,
+                    "complex_terms": ["security", "migration"]},
+    }
+    selected = ModelRouter(high_without_magnitude).classify("security migration", task_type="review")
+    assert selected["model"] == MAX_FALLBACK_MODEL_ID
+    assert selected["model_tier"] == "heavy"
+    assert selected["fallback_used"] is True
 
 
 def test_config_schema_rejects_an_alternate_max_quantization(tmp_path):

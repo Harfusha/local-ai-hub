@@ -170,8 +170,10 @@ def max_tier_config_error(config: Mapping[str, Any]) -> str | None:
             return "routing heavy thresholds must be integers before configuring Max"
         if threshold <= max(heavy_thresholds):
             return "routing.max_min_score must exceed every Heavy threshold"
-    if model and not max_model_route_ready(config):
+    magnitude = config.get("magnitude", {})
+    if model and isinstance(magnitude, Mapping) and magnitude.get("enabled") is True and not max_model_route_ready(config):
         return "models.max requires an exact configured Magnitude route"
+    # Selection can precede route install; dispatch still requires max_model_route_ready().
     return None
 
 
