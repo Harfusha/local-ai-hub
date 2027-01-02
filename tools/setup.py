@@ -6926,6 +6926,88 @@ def main() -> int:
         return 130
 
 
+def _llmfit_estimates(requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not requests:
+        return []
+    try:
+        from local_ai_hub.llmfit_adapter import run_llmfit
+    except Exception as exc:
+        reason = f"adapter_unavailable:{type(exc).__name__}"
+        return [{**item, "status": "unknown", "reason": reason} for item in requests]
+
+    estimates: list[dict[str, Any]] = []
+    for item in requests:
+        result_row = {**item, "status": "unknown"}
+        try:
+            result = run_llmfit(
+                "plan", model=item["model"], context=item.get("context"),
+                quantization=item.get("quantization"),
+            )
+            if not isinstance(result, dict) or result.get("source") != "llmfit" or result.get("advisory_only") is not True:
+                raise ValueError("unexpected_adapter_result")
+            if result.get("cli_version") != "1.1.28":
+                raise ValueError("unsupported_cli_version")
+            returned_request = result.get("request")
+            if not isinstance(returned_request, dict):
+                raise ValueError("request_identity_missing")
+            returned_model = returned_request.get("model", returned_request.get("model_id"))
+            if returned_model != item["model"]:
+                raise ValueError("model_identity_missing_or_mismatched")
+            for input_key, returned_key in (("context", "context"), ("quantization", "quantization")):
+                expected = item.get(input_key)
+                if expected is not None and returned_request.get(returned_key) != expected:
+                    raise ValueError(f"{input_key}_mismatch")
+            result_row.update({
+                "status": "advisory_estimate",
+                "cli_version": result["cli_version"],
+                "advisory_only": True,
+                "request": returned_request,
+                "current": result.get("current"),
+                "run_paths": result.get("run_paths", []),
+                "estimates": result.get("estimates", {}),
+            })
+        except Exception as exc:
+            result_row["reason"] = str(exc) or type(exc).__name__
+        estimates.append(result_row)
+    return estimates
+
+
+def _llmfit_plan_requests(
+    cfg: dict[str, Any], ollama_models: list[str], managed_models: list[str],
+) -> list[dict[str, Any]]:
+    requests: list[dict[str, Any]] = []
+    ollama_routes = cfg.get("ollama", {}).get("models", {})
+    if not isinstance(ollama_routes, dict):
+        ollama_routes = {}
+    for model in ollama_models:
+        route = ollama_routes.get(model, {})
+        route = route if isinstance(route, dict) else {}
+        row: dict[str, Any] = {"source": "Ollama", "model": model}
+        context = route.get("context_length")
+        quantization = route.get("quantization")
+        if type(context) is int and context > 0:
+            row["context"] = context
+        if isinstance(quantization, str) and quantization:
+            row["quantization"] = quantization
+        requests.append(row)
+    llama = cfg.get("llama_cpp", {})
+    model_routes = llama.get("models", {}) if isinstance(llama, dict) else {}
+    if not isinstance(model_routes, dict):
+        model_routes = {}
+    for model in managed_models:
+        route = model_routes.get(model, {})
+        route = route if isinstance(route, dict) else {}
+        row = {"source": "Native CUDA", "model": model}
+        context = route.get("context_length")
+        quantization = route.get("quantization")
+        if type(context) is int and context > 0:
+            row["context"] = context
+        if isinstance(quantization, str) and quantization:
+            row["quantization"] = quantization
+        requests.append(row)
+    return requests
+
+
 def build_setup_model_plan(
     cfg: dict[str, Any], *, requested_ollama_models: list[str] | tuple[str, ...] | set[str] | None = None,
     requested_managed_models: list[str] | tuple[str, ...] | set[str] | None = None,
@@ -6987,7 +7069,10 @@ def build_setup_model_plan(
         "managed_models": managed_names,
         "runtime_admission": "not_evaluated",
     }
+    estimate_requests = _llmfit_plan_requests(cfg, selected_ollama, managed_names)
+    plan["estimate_requests"] = estimate_requests
     plan["plan_id"] = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+    plan["advisory_estimates"] = _llmfit_estimates(estimate_requests)
     return plan
 
 
