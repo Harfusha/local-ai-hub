@@ -31,8 +31,8 @@ from .nomic_cpu_runtime_publication import _read_receipt, _verify_under_lease
 _GH_SIZE = 41785144
 _GH_SHA = "d303d8ac3f5e9438bf7c977b64dd6425513eae46218f8881d30694f28c1d0dfd"
 _GH_VERSION = "2.103.3"
-_BUNDLE_SIZE = 17235
-_BUNDLE_SHA = "f1a762f0546ef3227e648b10d1905a831b0e967cce62874de34f1a8347e4c53d"
+_BUNDLE_SIZE = 17830
+_BUNDLE_SHA = "3047b0aaff6bdb777ac4bd7f69b37176ac101178b9b7f8824dc7189794b90c28"
 _ARCHIVE_NAME = "llama-b13584-bin-win-sycl-x64.zip"
 _ARCHIVE_SIZE = 179510799
 _ARCHIVE_SHA = "8a5e9ba6ad4a54e07de13dfc000f5be6450e3fa6acf1bde15cc5c68eac809915"
