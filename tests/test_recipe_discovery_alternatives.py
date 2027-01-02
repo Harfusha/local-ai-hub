@@ -762,3 +762,49 @@ def test_local_header_estimate_requires_canonical_matching_cpu_artifact(tmp_path
                                str(model), tmp_path, deadline)["status"] == "unavailable"
     model.write_bytes(b"changed size")
     assert _estimate_local_cpu(candidate, str(model), tmp_path, deadline)["status"] == "unavailable"
+
+
+def test_basalt_and_magnitude_return_backend_bound_evidence_gaps_without_authorizing_work():
+    candidates = [
+        {"id": "basalt-fast", "model_id": "basalt:minicpm5-15b-nvfp4-dspark-pr3129",
+         "backend_id": "basalt:windows-x64-v0.11", "qualification_status": "candidate"},
+        {"id": "basalt-main", "model_id": "basalt:qwen4-35b-a3b-stq3",
+         "backend_id": "basalt:windows-x64-v0.11", "qualification_status": "candidate"},
+        {"id": "magnitude-max", "backend_id": "magnitude:cuda", "qualification_status": "candidate"},
+        {"id": "vulkan-route", "backend_id": "llama_cpp:rev:vulkan", "qualification_status": "candidate"},
+    ]
+    result = plan_discovery_alternatives(
+        {"baseline": None, "rejected_candidates": [
+            {"candidate_id": candidate["id"], "reasons": ["candidate_not_qualified"]}
+            for candidate in candidates
+        ]},
+        candidates,
+    )
+
+    assert result["status"] == "backend_evidence_required"
+    assert result["alternatives"] == []
+    gaps = {row["candidate_id"]: row for row in result["backend_evidence_gaps"]}
+    assert set(gaps) == {"basalt-fast", "basalt-main", "magnitude-max"}
+    assert gaps["basalt-fast"]["observed_controls"] == []
+    assert gaps["basalt-fast"]["runtime_evidence"] == "candidate-bound Basalt distribution manifest not found"
+    assert {row["name"] for row in gaps["basalt-main"]["observed_controls"]} == {
+        "context_tokens", "kv", "spec", "resident_budget_gib", "ram_cap_bytes", "vram_cap_bytes",
+    }
+    assert {row["name"] for row in gaps["magnitude-max"]["observed_controls"]} == {"context_tokens"}
+    for gap in gaps.values():
+        assert gap["supported_runtime_parameters"] == []
+        assert gap["command_templates"] == []
+        assert gap["missing_evidence"]
+        assert all(step["execution_authorized"] is False for step in gap["advisory_schedule"])
+        assert gap["execution_authorized"] is False
+        assert gap["installation_authorized"] is False
+        assert gap["activation_authorized"] is False
+    assert result["excluded"] == [
+        {"candidate_id": "basalt-fast", "reasons": ["backend_not_supported_for_discovery"]},
+        {"candidate_id": "basalt-main", "reasons": ["backend_not_supported_for_discovery"]},
+        {"candidate_id": "magnitude-max", "reasons": ["backend_not_supported_for_discovery"]},
+        {"candidate_id": "vulkan-route", "reasons": ["backend_not_supported_for_discovery"]},
+    ]
+    assert result["execution_authorized"] is False
+    assert result["installation_authorized"] is False
+    assert result["activation_authorized"] is False

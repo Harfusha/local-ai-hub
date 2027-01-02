@@ -56,3 +56,60 @@ def test_role_reference_stays_unqualified_and_non_executable():
     assert reference["activation_authorized"] is False
     assert selected_role_candidate_reference("embedding") is None
 
+
+def test_recipe_discovery_includes_pinned_role_backend_evidence_gaps():
+    from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+
+    cases = (
+        ("fast_code", "fast", MINICPM_MODEL, "basalt", set()),
+        ("primary", "main", STQ3_REFERENCE["logical_model"], "basalt", {
+            "context_tokens", "kv", "spec", "resident_budget_gib", "ram_cap_bytes", "vram_cap_bytes",
+        }),
+        ("max", "max", MAX_MODEL_ID, "magnitude", {"context_tokens"}),
+    )
+    for role, tier_id, model_id, backend_family, observed_controls in cases:
+        plan = build_recipe_discovery_plan(
+            hardware={}, candidates=[], role=role, include_discovery_next_steps=True,
+        )
+
+        reference = plan["selected_role_candidate_reference"]
+        assert reference["model_id"] == model_id
+        assert reference["execution_authorized"] is False
+        gaps = plan["discovery_next_steps"]["backend_evidence_gaps"]
+        gap = next(row for row in gaps if row["candidate_id"] == f"selected-role:{tier_id}")
+        assert gap["role"] == role
+        assert gap["model_id"] == model_id
+        assert gap["model_revision"] == reference["revision"]
+        assert gap["artifact_sha256"] == reference["artifact_sha256"]
+        assert gap["backend_family"] == backend_family
+        assert {row["name"] for row in gap["observed_controls"]} == observed_controls
+        assert gap["supported_runtime_parameters"] == []
+        assert gap["command_templates"] == []
+        assert gap["missing_evidence"]
+        assert gap["execution_authorized"] is False
+        assert gap["installation_authorized"] is False
+        assert gap["activation_authorized"] is False
+        assert plan["discovery_next_steps"]["execution_authorized"] is False
+        assert plan["discovery_next_steps"]["installation_authorized"] is False
+        assert plan["discovery_next_steps"]["activation_authorized"] is False
+
+
+def test_other_backend_identity_does_not_hide_selected_role_backend_gap():
+    from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+
+    same_model_other_backend = {
+        "id": "llama-cpp-fast", "model_id": MINICPM_MODEL,
+        "revision": MINICPM_REVISION, "artifact_sha256": MINICPM_PACK_SHA,
+        "backend_id": "llama_cpp:existing", "qualification_status": "candidate",
+    }
+    plan = build_recipe_discovery_plan(
+        hardware={}, candidates=[same_model_other_backend], role="fast_code",
+        include_discovery_next_steps=True,
+    )
+
+    gaps = plan["discovery_next_steps"]["backend_evidence_gaps"]
+    fast_gap = next(row for row in gaps if row["candidate_id"] == "selected-role:fast")
+    assert fast_gap["model_id"] == MINICPM_MODEL
+    assert fast_gap["backend_family"] == "basalt"
+    assert fast_gap["execution_authorized"] is False
+

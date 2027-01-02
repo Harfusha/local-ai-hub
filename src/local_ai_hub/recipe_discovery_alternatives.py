@@ -321,6 +321,56 @@ def _operator_comparison(candidate: Mapping) -> dict | None:
     }
 
 
+def _backend_contract_gap(candidate: Mapping, backend: str) -> dict | None:
+    """Report exact source controls without treating them as qualified runtime options."""
+    family = backend.split(":", 1)[0].casefold()
+    if family == "basalt":
+        from .basalt_distribution import STQ3_REFERENCE
+
+        if candidate.get("model_id") == STQ3_REFERENCE["logical_model"]:
+            controls = [
+                {"name": name, "source": "basalt_distribution.registered_basalt_install_candidate.reference_settings",
+                 "evidence": "reference_value_only_unverified"}
+                for name in ("context_tokens", "kv", "spec", "resident_budget_gib", "ram_cap_bytes", "vram_cap_bytes")
+            ]
+            runtime_evidence = "Qwen4 STQ3 registered reference; not provisioned or physically qualified"
+            source = "src/local_ai_hub/basalt_distribution.py:registered_basalt_install_candidate"
+        else:
+            controls = []
+            runtime_evidence = "candidate-bound Basalt distribution manifest not found"
+            source = "src/local_ai_hub/basalt_profiles.py and model candidate declaration"
+    elif family == "magnitude":
+        controls = [{
+            "name": "context_tokens",
+            "source": "ModelExecutionPolicy._configured_magnitude_context and MagnitudeOwnedService.configure_context",
+            "evidence": "service_api_exists_candidate_support_unverified",
+        }]
+        runtime_evidence = "owned service API exists; per-candidate manifest and admission remain unverified"
+        source = "src/local_ai_hub/model_policy.py and src/local_ai_hub/magnitude_service.py"
+    else:
+        return None
+    return {
+        "candidate_id": candidate.get("id"), "role": candidate.get("role"),
+        "model_id": candidate.get("model_id"),
+        "model_revision": candidate.get("revision", candidate.get("model_revision")),
+        "artifact_kind": candidate.get("artifact_kind"), "artifact_sha256": candidate.get("artifact_sha256"),
+        "backend_id": backend, "backend_family": family,
+        "status": "backend_evidence_required", "source_contract": source,
+        "runtime_evidence": runtime_evidence, "observed_controls": controls,
+        "supported_runtime_parameters": [], "command_templates": [],
+        "missing_evidence": ["candidate_bound_runtime_manifest", "runtime_parameter_syntax",
+                             "same_workload_benchmark_receipt", "verified_device_placement",
+                             "resource_estimate_for_this_candidate"],
+        "advisory_schedule": [
+            {"step": "verify_candidate_runtime_manifest_and_device_capabilities", "execution_authorized": False},
+            {"step": "obtain_explicit_artifact_and_run_approval", "execution_authorized": False},
+            {"step": "measure_repeated_same_workload_baseline", "execution_authorized": False},
+            {"step": "benchmark_only_verified_single_parameter_changes", "execution_authorized": False},
+        ],
+        "execution_authorized": False, "installation_authorized": False, "activation_authorized": False,
+    }
+
+
 def _resource_assessment(estimate: Mapping, available: Mapping) -> dict:
     """Compare advisory peak estimates to reported free memory without claiming fit."""
     comparisons = {}
@@ -394,7 +444,7 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                  if isinstance(groups, list) else [])
     if not schedules and isinstance(benchmark, Mapping):
         schedules = [benchmark.get("schedule", [])]
-    alternatives, excluded, capability_evidence_gaps = [], [], []
+    alternatives, excluded, capability_evidence_gaps, backend_evidence_gaps = [], [], [], []
     for candidate in candidates:
         cid = candidate["id"]
         backend = str(candidate.get("backend_id", ""))
@@ -420,6 +470,9 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             blockers.append("backend_not_supported_for_discovery")
         if blockers:
             excluded.append({"candidate_id": cid, "reasons": sorted(set(blockers))})
+            backend_gap = _backend_contract_gap(candidate, backend)
+            if backend_gap is not None and "vulkan" not in backend.casefold():
+                backend_evidence_gaps.append(backend_gap)
             unknown_blockers = (
                 {f"missing_capability:{name}" for name in missing_capabilities}
                 | {f"resource_unreported:{name}" for name in missing_resources}
@@ -637,6 +690,7 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
     ))
     status = ("qualification_required" if alternatives else
               "capability_evidence_required" if capability_evidence_gaps else
+              "backend_evidence_required" if backend_evidence_gaps else
               "no_suitable_alternative")
     return {"status": status, "model_preference_source": preference_source,
             "next_actions": [
@@ -644,7 +698,8 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                 "compare_compatible_formats_of_approved_models",
                 "check_official_backend_support_for_role_and_device",
                 "estimate_peak_memory_and_rebuild_discovery_plan",
-            ] if status == "no_suitable_alternative" else [],
+            ] if status in {"no_suitable_alternative", "backend_evidence_required"} else [],
             "alternatives": alternatives, "excluded": sorted(excluded, key=lambda row: row["candidate_id"]),
             "capability_evidence_gaps": sorted(capability_evidence_gaps, key=lambda row: row["candidate_id"]),
-            "execution_authorized": False, "installation_authorized": False}
+            "backend_evidence_gaps": sorted(backend_evidence_gaps, key=lambda row: row["candidate_id"]),
+            "execution_authorized": False, "installation_authorized": False, "activation_authorized": False}
