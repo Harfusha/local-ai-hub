@@ -315,7 +315,10 @@ class UpdateTransactionTests(unittest.TestCase):
             captured["command"] = command
             return SimpleNamespace(returncode=0, stdout="stopped")
 
-        with patch.object(update_transaction, "_ollama_listener_snapshot", side_effect=[snapshot, snapshot]):
+        with (
+            patch.object(update_transaction, "_installed_ollama_url", return_value="http://127.0.0.1:11434"),
+            patch.object(update_transaction, "_ollama_listener_snapshot", side_effect=[snapshot, snapshot]),
+        ):
             stopped, detail = update_transaction.stop_existing_runtime(
                 self.install, python, service, runner, leave_managed_ollama_running=True,
             )
@@ -346,7 +349,10 @@ class UpdateTransactionTests(unittest.TestCase):
         }
         calls: list[object] = []
 
-        with patch.object(update_transaction, "_ollama_listener_snapshot", side_effect=[before, after]):
+        with (
+            patch.object(update_transaction, "_installed_ollama_url", return_value="http://127.0.0.1:11434"),
+            patch.object(update_transaction, "_ollama_listener_snapshot", side_effect=[before, after]),
+        ):
             replaced, detail = update_transaction.stop_existing_runtime(
                 self.install, python, service,
                 lambda *args, **kwargs: (calls.append(args), SimpleNamespace(returncode=0, stdout="stopped"))[1],
@@ -358,7 +364,10 @@ class UpdateTransactionTests(unittest.TestCase):
 
         calls.clear()
         unknown = {"scope": "loopback", "listener_state": "unknown", "listener_pid": None, "identity": None}
-        with patch.object(update_transaction, "_ollama_listener_snapshot", return_value=unknown):
+        with (
+            patch.object(update_transaction, "_installed_ollama_url", return_value="http://127.0.0.1:11434"),
+            patch.object(update_transaction, "_ollama_listener_snapshot", return_value=unknown),
+        ):
             refused, detail = update_transaction.stop_existing_runtime(
                 self.install, python, service,
                 lambda *args, **kwargs: (calls.append(args), SimpleNamespace(returncode=0))[1],
@@ -377,7 +386,10 @@ class UpdateTransactionTests(unittest.TestCase):
             "scope": "loopback", "listener_state": "absent",
             "listener_pid": None, "identity": None,
         }
-        with patch.object(update_transaction, "_ollama_listener_snapshot", side_effect=[absent, absent]):
+        with (
+            patch.object(update_transaction, "_installed_ollama_url", return_value="http://127.0.0.1:11434"),
+            patch.object(update_transaction, "_ollama_listener_snapshot", side_effect=[absent, absent]),
+        ):
             stopped, detail = update_transaction.stop_existing_runtime(
                 self.install, python, service,
                 lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="stopped"),
@@ -397,7 +409,10 @@ class UpdateTransactionTests(unittest.TestCase):
             "listener_pid": 1400, "identity": identity,
         }
         receipt = update_transaction._ollama_preservation_receipt(same, same)
-        with patch.object(update_transaction, "_ollama_listener_snapshot", side_effect=[same, same]):
+        with (
+            patch.object(update_transaction, "_installed_ollama_url", return_value="http://127.0.0.1:11434"),
+            patch.object(update_transaction, "_ollama_listener_snapshot", side_effect=[same, same]),
+        ):
             stopped, detail = update_transaction.stop_existing_runtime(
                 self.install, python, service,
                 lambda *args, **kwargs: SimpleNamespace(
@@ -407,8 +422,33 @@ class UpdateTransactionTests(unittest.TestCase):
             )
         self.assertTrue(stopped, detail)
 
+    def test_installed_ollama_route_uses_installed_isolated_python(self) -> None:
+        python = self.install / ".venv" / "python.exe"
+        route = "http://127.0.0.1:11434"
+        with patch.object(
+            update_transaction.subprocess,
+            "run",
+            return_value=SimpleNamespace(returncode=0, stdout=json.dumps(route)),
+        ) as run:
+            observed = update_transaction._installed_ollama_url(python, self.config, {"PATH": "fixture"})
+
+        self.assertEqual(observed, route)
+        command = run.call_args.args[0]
+        self.assertEqual(command[:2], [str(python), "-I"])
+        self.assertIn("load_config", command[4])
+        self.assertEqual(run.call_args.kwargs["env"], {"PATH": "fixture"})
+
+    def test_installed_ollama_route_refuses_unknown_result(self) -> None:
+        python = self.install / ".venv" / "python.exe"
+        with patch.object(
+            update_transaction.subprocess,
+            "run",
+            return_value=SimpleNamespace(returncode=1, stdout=""),
+        ):
+            self.assertIsNone(update_transaction._installed_ollama_url(python, self.config, {}))
+
     def test_listener_snapshot_binds_loopback_socket_to_os_process_identity(self) -> None:
-        from local_ai_hub import config as config_module, process_utils
+        from local_ai_hub import process_utils
 
         identity = {
             "pid": 1400,
@@ -418,32 +458,23 @@ class UpdateTransactionTests(unittest.TestCase):
         }
         connection = SimpleNamespace(close=lambda: None)
         with (
-            patch.object(config_module, "load_config", return_value={"server": {"ollama_url": "http://127.0.0.1:11434"}}),
             patch.object(update_transaction.socket, "create_connection", return_value=connection),
             patch.object(process_utils, "find_listening_pid", return_value=1400),
             patch.object(process_utils, "process_identity", return_value=identity),
         ):
-            snapshot = update_transaction._ollama_listener_snapshot(self.config)
+            snapshot = update_transaction._ollama_listener_snapshot("http://127.0.0.1:11434")
 
         self.assertEqual(snapshot["listener_state"], "present")
         self.assertEqual(snapshot["listener_pid"], 1400)
         self.assertEqual(snapshot["identity"], identity)
 
     def test_listener_snapshot_distinguishes_proven_absence_from_probe_failure(self) -> None:
-        from local_ai_hub import config as config_module
-
-        with (
-            patch.object(config_module, "load_config", return_value={"server": {"ollama_url": "http://127.0.0.1:11434"}}),
-            patch.object(update_transaction.socket, "create_connection", side_effect=ConnectionRefusedError()),
-        ):
-            absent = update_transaction._ollama_listener_snapshot(self.config)
+        with patch.object(update_transaction.socket, "create_connection", side_effect=ConnectionRefusedError()):
+            absent = update_transaction._ollama_listener_snapshot("http://127.0.0.1:11434")
         self.assertEqual(absent["listener_state"], "absent")
 
-        with (
-            patch.object(config_module, "load_config", return_value={"server": {"ollama_url": "http://127.0.0.1:11434"}}),
-            patch.object(update_transaction.socket, "create_connection", side_effect=TimeoutError()),
-        ):
-            unknown = update_transaction._ollama_listener_snapshot(self.config)
+        with patch.object(update_transaction.socket, "create_connection", side_effect=TimeoutError()):
+            unknown = update_transaction._ollama_listener_snapshot("http://127.0.0.1:11434")
         self.assertEqual(unknown["listener_state"], "unknown")
         self.assertFalse(update_transaction._ollama_snapshot_proven(unknown))
 

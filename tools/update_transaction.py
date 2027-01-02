@@ -12,6 +12,7 @@ import re
 import shutil
 import socket
 import stat
+import subprocess
 import tempfile
 import tomllib
 from collections.abc import Iterator
@@ -424,15 +425,33 @@ def has_unexpected_python_link(install_dir: Path, python: Path) -> bool:
     return True
 
 
-def _ollama_listener_snapshot(config_path: Path) -> dict[str, object]:
-    """Prove the configured loopback Ollama listener and its OS process identity."""
+def _installed_ollama_url(python: Path, config_path: Path, env: dict[str, str]) -> str | None:
+    """Read the old installed controller's effective route without starting work."""
+    script = (
+        "import json,sys; from local_ai_hub.config import load_config; "
+        "config=load_config(sys.argv[1], probe_hardware=False); "
+        "server=config.get('server'); "
+        "print(json.dumps(server.get('ollama_url') if isinstance(server,dict) else None))"
+    )
     try:
-        from local_ai_hub.config import load_config
+        result = subprocess.run(
+            [str(python), "-I", "-B", "-c", script, str(config_path)],
+            check=False, capture_output=True, text=True, timeout=10, env=env,
+        )
+        output = result.stdout
+        if type(result.returncode) is not int or result.returncode != 0 or not isinstance(output, str) or len(output) > 4096:
+            return None
+        value = json.loads(output)
+        return value if isinstance(value, str) and value.strip() else None
+    except Exception:
+        return None
+
+
+def _ollama_listener_snapshot(raw_url: str | None) -> dict[str, object]:
+    """Prove the configured loopback Ollama listener PID and OS process identity."""
+    try:
         from local_ai_hub.process_utils import find_listening_pid, process_identity
 
-        config = load_config(config_path, probe_hardware=False)
-        server = config.get("server")
-        raw_url = server.get("ollama_url") if isinstance(server, dict) else None
         if not isinstance(raw_url, str) or not raw_url.strip():
             return {"scope": "unknown", "listener_pid": None, "identity": None}
         parsed = urlsplit(raw_url)
@@ -582,7 +601,10 @@ def stop_existing_runtime(
     stop_env["LOCAL_AI_CONFIG"] = str(installed_config)
     parent_receipt: dict[str, object] | None = None
     if leave_managed_ollama_running:
-        before = _ollama_listener_snapshot(installed_config)
+        raw_ollama_url = _installed_ollama_url(python, installed_config, stop_env)
+        if raw_ollama_url is None:
+            return False, "managed runtime stop refused: installed Ollama route is unknown"
+        before = _ollama_listener_snapshot(raw_ollama_url)
         if not _ollama_snapshot_proven(before):
             return False, "managed runtime stop refused: Ollama pre-stop listener identity is unknown"
     try:
@@ -591,7 +613,7 @@ def stop_existing_runtime(
             command.append("--leave-managed-ollama-running")
         result = runner(command, check=False, timeout=45, env=stop_env, capture=True)
         if leave_managed_ollama_running:
-            after = _ollama_listener_snapshot(installed_config)
+            after = _ollama_listener_snapshot(raw_ollama_url)
             parent_receipt = _ollama_preservation_receipt(before, after)
     except Exception as exc:
         return False, f"managed runtime stop failed: {exc}"

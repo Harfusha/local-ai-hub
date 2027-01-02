@@ -227,7 +227,8 @@ def test_update_refuses_state_migration_and_candidate_start_when_runtime_stop_is
         "listener_pid": 4321,
         "identity": ollama_identity,
     }
-    monkeypatch.setattr(update_transaction, "_ollama_listener_snapshot", lambda _config: ollama_snapshot)
+    monkeypatch.setattr(update_transaction, "_installed_ollama_url", lambda *_args: "http://127.0.0.1:11434")
+    monkeypatch.setattr(update_transaction, "_ollama_listener_snapshot", lambda _url: ollama_snapshot)
     monkeypatch.setattr(update_install, "stop_existing_runtime", update_transaction.stop_existing_runtime)
     monkeypatch.setattr(
         update_install, "run_state_migrations",
