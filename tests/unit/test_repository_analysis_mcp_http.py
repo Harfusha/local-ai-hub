@@ -487,6 +487,26 @@ def test_repository_analysis_on_isolated_git_project(tmp_path, monkeypatch):
         )
         matrix = repo_action("test_matrix", changed_paths=["tests/test_alpha.py"])
         assert matrix["success"] is True and "test_alpha.py" in json.dumps(matrix), matrix
+        (root / "task.py").write_text("def task(): return True\n", encoding="utf-8")
+        (root / "contest.py").write_text("def contest(): return True\n", encoding="utf-8")
+        (root / "special.py").write_text("def special(): return True\n", encoding="utf-8")
+        (root / "tests" / "test_task.py").write_text("def test_exact_name_match(): assert True\n", encoding="utf-8")
+        (root / "tests" / "test_task_scheduler.py").write_text("def test_scheduler_only(): assert True\n", encoding="utf-8")
+        indexed = app.code_index.update_files_batch(
+            str(root), [
+                "task.py", "contest.py", "special.py",
+                "tests/test_task.py", "tests/test_task_scheduler.py",
+            ]
+        )
+        assert indexed["success"] is True, indexed
+        impact = app.deterministic.affected_tests(
+            str(root), changed_paths=["task.py", "contest.py", "special.py"]
+        )
+        assert impact["success"] is True, impact
+        suggested = set(impact["test_files"])
+        assert "tests/test_task.py" in suggested, impact
+        assert "tests/test_task_scheduler.py" not in suggested, impact
+        assert "contest.py" not in suggested and "special.py" not in suggested, impact
         diff = "--- a/alpha.py\n+++ b/alpha.py\n@@ -3,1 +3,1 @@\n-    return x + 1\n+    return x + 2\n"
         graph_diff = repo_action("call_graph_diff", diff=diff)
         assert graph_diff["success"] is True, graph_diff

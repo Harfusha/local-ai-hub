@@ -5,6 +5,7 @@ from .code_index_protocol import CodeIndexProtocol
 from contextlib import closing
 import copy
 from pathlib import Path
+import re
 import sqlite3
 from typing import Any
 
@@ -17,6 +18,13 @@ from .sqlite_support import is_busy_error, sqlite_batches
 
 
 CodeIndex = None
+
+
+def _normalized_impact_stem(path: str) -> str:
+    """Normalize conventional test/spec filename wrappers without fuzzy matching."""
+    stem = Path(path).stem.casefold()
+    stem = re.sub(r"^(?:tests?|specs?)[_.-]", "", stem)
+    return re.sub(r"[_.-](?:tests?|specs?)$", "", stem)
 
 
 class CodeIndexImpactMixin:
@@ -413,13 +421,11 @@ class CodeIndexImpactMixin:
                 "truncation": {"changed_symbols": False, "likely_dependents": False, "suggested_tests": False},
             }
 
-        changed_stems = {Path(p).stem.lower().replace("test_", "").replace("_test", "").replace(".test", "").replace("_spec", "").replace(".spec", "") for p in changed}
-        symbol_names_l = [str(x["name"]).lower() for x in changed_symbols]
+        changed_stems = {_normalized_impact_stem(path) for path in changed}
         test_scores: list[tuple[int, str]] = []
         for path in indexed_tests:
-            stem = Path(path).stem.lower().replace("test_", "").replace("_test", "").replace(".test", "").replace("_spec", "").replace(".spec", "")
-            score = sum(3 for changed_stem in changed_stems if changed_stem and (changed_stem in stem or stem in changed_stem))
-            score += sum(1 for name in symbol_names_l[:20] if name and name in path.lower())
+            stem = _normalized_impact_stem(path)
+            score = sum(3 for changed_stem in changed_stems if changed_stem and changed_stem == stem)
             if score:
                 test_scores.append((score, path))
         for item in likely_dependents:

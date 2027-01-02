@@ -15,6 +15,7 @@ from .deterministic_test_paths import (
     build_test_matrix_response,
     collect_test_matrix_rows,
     extract_test_case_names,
+    is_test_file,
     is_test_matrix_source,
     run_test_matrix_workers,
     select_test_matrix_targets,
@@ -27,6 +28,13 @@ from .test_framework_selection import detect_test_framework
 from .test_matrix_commands import build_test_file_command
 from .topology_labels import classify_topology_layer
 from .topology_summary import build_topology_summary_markdown
+
+
+def _normalized_impact_stem(path: str) -> str:
+    """Normalize conventional test/spec filename wrappers without fuzzy matching."""
+    stem = Path(path).stem.casefold()
+    stem = re.sub(r"^(?:tests?|specs?)[_.-]", "", stem)
+    return re.sub(r"[_.-](?:tests?|specs?)$", "", stem)
 
 
 class DeterministicTestMixin(DeterministicState):
@@ -403,17 +411,15 @@ class DeterministicTestMixin(DeterministicState):
         for t_linked in self.get_test_source_links(str(resolved_root), norm_changed):
             test_paths_set.add(t_linked)
         for changed_path in norm_changed:
-            p_lower = changed_path.lower()
-            if "test" in p_lower or "spec" in p_lower:
+            if is_test_file(changed_path):
                 test_paths_set.add(changed_path)
 
-        stems = {Path(p).stem.lower().replace("test_", "").replace("_test", "").replace(".test", "").replace(".spec", "") for p in norm_changed}
+        stems = {_normalized_impact_stem(path) for path in norm_changed}
         for t in all_tests:
             t_path = t["path"].replace("\\", "/")
-            t_stem = Path(t_path).stem.lower().replace("test_", "").replace("_test", "").replace(".test", "").replace(".spec", "")
-            for s in stems:
-                if s and (s == t_stem or s in t_stem or t_stem in s):
-                    test_paths_set.add(t_path)
+            t_stem = _normalized_impact_stem(t_path)
+            if t_stem and t_stem in stems:
+                test_paths_set.add(t_path)
 
         code_index = self.code_index
         if code_index is None:
