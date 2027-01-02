@@ -179,3 +179,33 @@ def test_accuracy_without_observed_pair_counts_cannot_qualify_for_review():
     assert report["status"] == "THRESHOLDS_NOT_MET"
     assert "paired_count_mismatch" in report["groups"]["next_step"]["en"]["reasons"]
     assert report["promotion_review"]["status"] == "NOT_READY"
+
+
+@pytest.mark.parametrize("missing", ["language", "group_id", "runtime_identity"])
+def test_malformed_evidence_rows_fail_closed_and_keep_valid_rows(missing):
+    policy = validate_evaluation_policy({
+        "min_test_groups": 1, "min_pair_coverage": 0.5, "min_accuracy_delta": 0,
+        "required_languages": ["en"], "required_categories": ["next_step"],
+    })
+    metric = {
+        "test_rows": 2, "paired_rows": 1,
+        "paired_correctness": {
+            "both_correct": 1, "laya_only_correct": 0,
+            "baseline_only_correct": 0, "neither_correct": 0,
+        },
+    }
+    valid = paired_row(
+        language="en", group_id="g1", split_name="test",
+        runtime_identity={"execution_verification": "VERIFIED"},
+    )
+    malformed = dict(valid)
+    malformed.pop(missing)
+    report = assess_evaluation_policy(
+        policy, {"next_step": {"en": metric}}, {"next_step": [valid, malformed]},
+    )
+
+    assert report["status"] == "THRESHOLDS_NOT_MET"
+    assert report["groups"]["next_step"]["en"]["accuracy_delta"] == 0.0
+    assert "malformed_evaluation_evidence" in report["groups"]["next_step"]["en"]["reasons"]
+    assert report["promotion_review"]["status"] == "NOT_READY"
+    assert "malformed_evaluation_evidence" in report["promotion_review"]["reasons"]

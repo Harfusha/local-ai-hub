@@ -43,6 +43,12 @@ def validate_evaluation_policy(value: Any) -> dict[str, Any]:
     return result
 
 
+def _valid_evaluation_row(row: Any) -> bool:
+    return (isinstance(row, dict) and type(row.get("language")) is str and bool(row["language"])
+            and type(row.get("group_id")) is str and bool(row["group_id"])
+            and "runtime_identity" in row)
+
+
 def assess_evaluation_policy(policy: dict[str, Any], coverage: dict[str, Any],
                              rows_by_category: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
     """Assess each category/language separately. This cannot authorize promotion."""
@@ -54,10 +60,15 @@ def assess_evaluation_policy(policy: dict[str, Any], coverage: dict[str, Any],
             if metrics is None:
                 results[category][language] = {"reasons": ["missing_required_language"], "accuracy_delta": None}
                 continue
-            rows = [row for row in rows_by_category.get(category, []) if row["language"] == language]
+            category_rows = rows_by_category.get(category, [])
+            malformed_evidence = any(not _valid_evaluation_row(row) for row in category_rows)
+            rows = [row for row in category_rows
+                    if _valid_evaluation_row(row) and row["language"] == language]
             identities = {json.dumps(row["runtime_identity"], sort_keys=True, separators=(",", ":")) for row in rows
                           if isinstance(row["runtime_identity"], dict)}
             reasons = []
+            if malformed_evidence:
+                reasons.append("malformed_evaluation_evidence")
             if language == "und":
                 reasons.append("unknown_language")
             if len({row["group_id"] for row in rows}) < policy["min_test_groups"]:
@@ -104,8 +115,13 @@ def assess_evaluation_policy(policy: dict[str, Any], coverage: dict[str, Any],
     missing = sorted(category for category in required if not coverage.get(category))
     passed = (bool(results) and not missing and all(bool(languages) for languages in results.values())
               and all(not item["reasons"] for languages in results.values() for item in languages.values()))
-    rows = [row for group in rows_by_category.values() for row in group]
+    malformed_evidence = any(not _valid_evaluation_row(row)
+                              for group in rows_by_category.values() for row in group)
+    rows = [row for group in rows_by_category.values() for row in group
+            if _valid_evaluation_row(row)]
     review_reasons = []
+    if malformed_evidence:
+        review_reasons.append("malformed_evaluation_evidence")
     if not passed:
         review_reasons.append("thresholds_not_met")
     if not required:
@@ -117,7 +133,8 @@ def assess_evaluation_policy(policy: dict[str, Any], coverage: dict[str, Any],
     if any(row.get("split_name") != "test" for row in rows):
         review_reasons.append("held_out_test_unverified")
     if any(row["language"] not in coverage.get(category, {})
-           for category, group in rows_by_category.items() for row in group):
+           for category, group in rows_by_category.items() for row in group
+           if _valid_evaluation_row(row)):
         review_reasons.append("unreported_paired_rows")
     if any(not isinstance(row.get("runtime_identity"), dict)
              or row["runtime_identity"].get("execution_verification") != "VERIFIED" for row in rows):
