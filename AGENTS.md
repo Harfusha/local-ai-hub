@@ -87,3 +87,7 @@ For each needed operation, use the matching advertised, enabled, available and a
 - Reuse an existing plan and task; never hand-edit plan storage. When `plan_list` and `plan_task_edit` are advertised and applicable, use the exact root, plan and task IDs and current `expected_revision`; never resend a stale edit.
 - Run tests or formal acceptance checks only when requested, useful for a concrete issue or required by an already declared acceptance gate.
 <!-- END LOCAL AI HUB PLANNER -->
+
+## Single-user simplification
+
+Actively simplify existing application code and developer tooling, not just these instructions: remove duplicate checks, stale gates, redundant process receipts and pins that have no concrete compatibility, reproducibility, security or data-integrity benefit. Prefer the smallest useful change and a focused check or real smoke test when it helps establish the result. Resolve failures promptly or recover the working state rather than repeating status checks. Preserve essential authentication, authorization, security, user-data integrity, explicit STOP restrictions and unrelated work.
