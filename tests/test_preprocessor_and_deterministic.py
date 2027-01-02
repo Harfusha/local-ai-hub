@@ -595,6 +595,7 @@ def test_project_completion_requeues_pending_watcher_paths():
         def execute(self, sql, params):
             self.sql = sql
             self.params = params
+            return SimpleNamespace(rowcount=1)
 
     pre = ProjectPreprocessor.__new__(ProjectPreprocessor)
     pre._PROJECT_COLUMNS = {"status", "phase", "next_check_at", "updated_at"}
@@ -1221,6 +1222,9 @@ def test_real_learned_query_recovers_after_incremental_reindex_and_card_generati
         assert refreshed["content_hash"] == tools._hash_file_only(source)
         assert refreshed["card_key"] is None
 
+        # Inventory reconciliation advances the guarded project snapshot.
+        # Each later phase must use that current revision, as the scheduler does.
+        row = dict(pre._project_row(root))
         assert pre._step_lexical(row) is True
         assert pre._learned_priority_paths(root) == ()
         with closing(pre._connect()) as con:
