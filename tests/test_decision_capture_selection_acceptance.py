@@ -13,10 +13,30 @@ from test_decision_pipeline_capture import _app
 
 def test_request_capture_review_cannot_claim_teacher_quality(tmp_path, monkeypatch):
     store = ModelPipelineStore(tmp_path / "synthetic.sqlite")
-    app, root, _ = _app(tmp_path, monkeypatch, enabled=True, store=store)
-    app.config["training_capture"]["decision_text_enabled"] = True
-    app.laya_candidates._find_task = lambda task_id, *_: SimpleNamespace(task_id=task_id)
+    applications = []
+    for project in range(4):
+        project_root = tmp_path / f"project-{project}"
+        project_root.mkdir()
+        applications.append(
+            _app(project_root, monkeypatch, enabled=True, store=store)
+        )
+    project_ids = {
+        str(root.resolve()): f"synthetic-project-{project}"
+        for project, (_, root, _) in enumerate(applications)
+    }
+    monkeypatch.setattr(
+        "local_ai_hub.retrieval_candidates.project_scope_id",
+        lambda root: project_ids[str(root)],
+    )
+    monkeypatch.setattr(
+        "local_ai_hub.retrieval_candidates.read_git_project_id",
+        lambda root: project_ids[str(root)],
+    )
+    for app, _, _ in applications:
+        app.config["training_capture"]["decision_text_enabled"] = True
+        app.laya_candidates._find_task = lambda task_id, *_: SimpleNamespace(task_id=task_id)
     for index in range(48):
+        app, root, _ = applications[index % len(applications)]
         task_id = f"synthetic-task-{index}"
         label = "compact" if index % 2 else "standard"
         result = app.evaluate_laya_decision({
