@@ -85,12 +85,34 @@ def _public_accelerator_rows(value: Any, kind: str) -> list[dict[str, Any]] | No
         compute_cap = row.get("compute_cap")
         if type(compute_cap) not in (int, float) or not math.isfinite(compute_cap) or compute_cap <= 0:
             compute_cap = None
+        native_device_id = next((
+            row.get(key) for key in ("native_device_id", "device_id", "uuid", "pci_bus_id")
+            if isinstance(row.get(key), str) and row[key].strip()
+        ), None)
+        shared_memory_mib = row.get("shared_memory_mib", row.get("shared_memory_mb"))
+        if type(shared_memory_mib) is not int or shared_memory_mib < 0:
+            shared_memory_mib = None
+        unified_memory_mib = row.get("unified_memory_mib", row.get("unified_memory_mb"))
+        if type(unified_memory_mib) is not int or unified_memory_mib < 0:
+            unified_memory_mib = None
+        dedicated_available_mib = row.get("vram_free_mib", row.get("vram_free_mb"))
+        if type(dedicated_available_mib) is not int or dedicated_available_mib < 0 or shared is not False:
+            dedicated_available_mib = None
+        shared_available_mib = row.get("shared_memory_available_mib", row.get("shared_memory_available_mb"))
+        if type(shared_available_mib) is not int or shared_available_mib < 0 or shared is not True:
+            shared_available_mib = None
+        unified_available_mib = row.get("unified_memory_available_mib", row.get("unified_memory_available_mb"))
+        if type(unified_available_mib) is not int or unified_available_mib < 0:
+            unified_available_mib = None
         rows.append({
             "inventory_index": index,
+            "native_device_id": native_device_id,
+            "native_device_id_status": "reported" if native_device_id is not None else "unknown",
             "kind": ("igpu" if integrated is True else "dgpu" if integrated is False else "gpu")
                     if kind == "gpu" else "npu",
             "vendor": vendor,
             "backend": backend,
+            "backend_identity_status": "reported" if backend is not None else "unknown",
             "architecture": architecture,
             "family": reported_family,
             "family_kind": family_kind,
@@ -98,6 +120,24 @@ def _public_accelerator_rows(value: Any, kind: str) -> list[dict[str, Any]] | No
             "integrated": integrated,
             "shared_memory": shared,
             "reported_memory_mib": memory_mib,
+            "dedicated_memory_mib": memory_mib if shared is False else None,
+            "shared_memory_mib": shared_memory_mib if shared is True else None,
+            "unified_memory_mib": unified_memory_mib if shared is True else None,
+            "dedicated_available_mib": dedicated_available_mib,
+            "shared_available_mib": shared_available_mib,
+            "unified_available_mib": unified_available_mib if shared is True else None,
+            "dedicated_memory_status": "reported" if shared is False and memory_mib is not None
+                                       else "not_applicable" if shared is True else "unknown",
+            "shared_memory_status": "reported" if shared is True and shared_memory_mib is not None
+                                    else "not_applicable" if shared is False else "unknown",
+            "unified_memory_status": "reported" if shared is True and unified_memory_mib is not None
+                                     else "not_applicable" if shared is False else "unknown",
+            "dedicated_available_status": "reported" if dedicated_available_mib is not None
+                                          else "not_applicable" if shared is True else "unknown",
+            "shared_available_status": "reported" if shared is True and shared_available_mib is not None
+                                       else "not_applicable" if shared is False else "unknown",
+            "unified_available_status": "reported" if shared is True and unified_available_mib is not None
+                                        else "not_applicable" if shared is False else "unknown",
             "memory_kind": "shared" if shared is True else "dedicated" if shared is False else "unknown",
             "runtime_available": row.get("runtime_available") if type(row.get("runtime_available")) is bool else None,
             "supported_operations": _reported_strings(row.get("supported_operations")),
@@ -342,6 +382,15 @@ def detect_recipe_discovery_hardware(
     for key in ("gpu_count", "npu_count"):
         if public_inventory[key] is None:
             unknowns.append(f"static_inventory.{key}: device inventory unavailable or malformed")
+    gpu_rows = public_inventory["accelerators"]["gpus"]
+    if gpu_rows is not None:
+        for device in gpu_rows:
+            prefix = f"static_inventory.accelerators.gpus[{device['inventory_index']}]"
+            for field in ("native_device_id_status", "backend_identity_status", "dedicated_memory_status",
+                          "shared_memory_status", "unified_memory_status", "dedicated_available_status",
+                          "shared_available_status", "unified_available_status"):
+                if device[field] == "unknown":
+                    unknowns.append(f"{prefix}.{field.removesuffix('_status')}: UNKNOWN")
     capabilities = {
         "cpu": isinstance(inventory.get("cpu"), Mapping),
         # Explicit provider reports only; not proof runtime is installed or usable.
