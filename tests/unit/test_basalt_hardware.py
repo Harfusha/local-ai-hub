@@ -121,6 +121,18 @@ def test_registered_candidate_exact_pinned_artifact_only():
         assert registered_basalt_install_candidate(host)=={}
 
 
+@pytest.mark.parametrize("free,available,ram", [
+    (None, 20, 32.4), (True, 20, 32.4), (-1, 20, 32.4),
+    (16304, 20, 32.4), (float("nan"), 20, 32.4), (float("inf"), 20, 32.4),
+    (15000, None, 32.4), (15000, True, 32.4), (15000, -1, 32.4),
+    (15000, 33, 32.4), (15000, float("nan"), 32.4), (15000, float("inf"), 32.4),
+    (15000, 20, float("nan")), (15000, 20, float("inf")),
+])
+def test_registered_candidate_requires_known_current_memory(free, available, ram):
+    from local_ai_hub.basalt_distribution import registered_basalt_install_candidate
+    assert registered_basalt_install_candidate(inventory(free=free, available=available, ram=ram)) == {}
+
+
 @pytest.mark.parametrize("profile", ["low", "balanced", "medium", "high", "max", "auto"])
 @pytest.mark.parametrize("vram,free", [(16303, 15000), (24576, 24000)])
 def test_registered_stq3_candidate_is_profile_independent_and_reuses_approved_pack(profile, vram, free):

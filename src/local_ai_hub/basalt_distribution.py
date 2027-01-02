@@ -98,8 +98,10 @@ def registered_basalt_install_candidate(hardware: Mapping[str, Any], *, requeste
     if (capability.get("status") != "candidate" or not isinstance(candidate, dict)
             or candidate.get("vram_tier_gib", 0) < 16
             or type(total_ram) not in (int, float) or total_ram < 32
-            or candidate.get("available_vram_after_reserve_mib", 0) < 12952
-            or candidate.get("host_budget_available_mib", 0) < 9536):
+            or type(candidate.get("available_vram_after_reserve_mib")) is not int
+            or candidate["available_vram_after_reserve_mib"] < 12952
+            or type(candidate.get("host_budget_available_mib")) is not int
+            or candidate["host_budget_available_mib"] < 9536):
         return {}
     runtime = deepcopy(WINDOWS_X64_V011)
     pack = deepcopy(STQ3_REFERENCE)
