@@ -4,7 +4,7 @@ import math
 from typing import Any, TypeGuard
 
 from .model_retirement import is_retired_model_on_host
-from .model_tiers import MAX_MODEL_ID, MODEL_OVERRIDE_ROLE_KEYS, max_model_route_ready, qualified_max_fallback
+from .model_tiers import MAX_MODEL_ID, MODEL_OVERRIDE_ROLE_KEYS, max_model_route_ready
 
 
 def benchmark_models(config: dict[str, Any]) -> list[str]:
@@ -219,23 +219,19 @@ class ModelRouter:
                 model_tier = "max"
                 model_tier_reason = (
                     f"Max selected: score {score} meets configured threshold {max_min_score}; "
-                    "exact qualified Magnitude identity and quality receipt are present."
+                    "exact configured Magnitude identity is present."
                 )
             else:
-                fallback_model = self.model_for_role("heavy_code")
-                fallback_evidence = qualified_max_fallback(fallback_model)
-                if fallback_evidence:
+                fallback_model = self.model_for_role("heavy_code") or model
+                if fallback_model:
                     model = fallback_model
                     model_tier = "heavy"
                     fallback_used = True
-                    model_tier_reason = f"Max route unavailable; qualified Heavy fallback selected. {fallback_evidence}."
+                    model_tier_reason = "Max route unavailable; existing configured route retained."
                 else:
                     model = ""
                     model_tier = "max"
-                    model_tier_reason = (
-                        "Max route unavailable and no qualified Heavy fallback is configured; "
-                        "request was not routed to an unqualified model."
-                    )
+                    model_tier_reason = "Max route unavailable and no configured model route exists."
         elif self.routing.get("max_tier_enabled") is True:
             model_tier_reason = (
                 f"Max tier enabled but score {score} is below configured threshold {max_min_score}; "

@@ -69,21 +69,19 @@ def test_shipped_defaults_do_not_register_or_enable_max():
     assert defaults.get("routing", {}).get("max_tier_enabled", False) is False
 
 
-def test_max_role_requires_exact_qualified_magnitude_route(tmp_path):
+def test_max_role_uses_exact_configured_route_without_quality_receipt(tmp_path):
     config = _qualified_config(tmp_path)
     config["magnitude"].pop("qualification_status")
     config["magnitude"].pop("qualification_receipt_id")
 
-    assert not max_model_route_ready(config)
-    assert max_tier_config_error(config) == (
-        "models.max requires the exact qualified Magnitude route and quality receipt"
-    )
-    assert ModelRouter(config).model_for_role("max") == ""
-
-    config["magnitude"]["qualification_status"] = "qualified"
-    config["magnitude"]["qualification_receipt_id"] = "frozen27-qualified-receipt"
+    assert max_model_route_ready(config)
     assert max_tier_config_error(config) is None
     assert ModelRouter(config).model_for_role("max") == MAX_MODEL_ID
+
+    config["magnitude"]["sha256"] = "0" * 64
+    assert not max_model_route_ready(config)
+    assert max_tier_config_error(config) == "models.max requires an exact configured Magnitude route"
+    assert ModelRouter(config).model_for_role("max") == ""
 
 
 def test_max_is_selected_only_for_highest_scored_tasks_and_reports_reason(tmp_path):
@@ -103,7 +101,7 @@ def test_max_is_selected_only_for_highest_scored_tasks_and_reports_reason(tmp_pa
     assert "score 2 meets configured threshold 2" in selected["model_tier_reason"]
 
 
-def test_unqualified_max_uses_only_the_qualified_heavy_fallback():
+def test_unavailable_max_keeps_configured_route_without_quality_gate():
     config = {
         "models": {"heavy_code": MAX_FALLBACK_MODEL_ID},
         "routing": {"max_tier_enabled": True, "heavy_min_score": 1,
@@ -114,13 +112,14 @@ def test_unqualified_max_uses_only_the_qualified_heavy_fallback():
     assert route["model"] == MAX_FALLBACK_MODEL_ID
     assert route["model_tier"] == "heavy"
     assert route["fallback_used"] is True
-    assert "20/27 strict" in route["model_tier_reason"]
+    assert "existing configured route retained" in route["model_tier_reason"]
 
     config["models"]["heavy_code"] = "unqualified-model"
     route = ModelRouter(config).classify("security migration", task_type="review")
-    assert route["model"] == ""
-    assert route["fallback_used"] is False
-    assert "no qualified Heavy fallback" in route["model_tier_reason"]
+    assert route["model"] == "unqualified-model"
+    assert route["model_tier"] == "heavy"
+    assert route["fallback_used"] is True
+    assert "existing configured route retained" in route["model_tier_reason"]
 
 
 def test_hardware_profile_does_not_change_max_tier_identity(tmp_path):
@@ -144,17 +143,15 @@ def test_project_hardware_profile_cannot_substitute_max_model_tier():
     assert payload["model"] == MAX_MODEL_ID
 
 
-def test_model_override_cannot_bypass_max_qualification(tmp_path):
+def test_model_override_allows_exact_configured_max_without_quality_receipt(tmp_path):
     config = _qualified_config(tmp_path)
     config["magnitude"]["qualification_status"] = "pending"
+    config["magnitude"].pop("qualification_receipt_id")
     router = ModelRouter(config)
 
-    try:
-        router.apply_model_override({"model": "heavy"}, MAX_MODEL_ID)
-    except ValueError as exc:
-        assert "configured text model" in str(exc)
-    else:
-        raise AssertionError("unqualified Max model override must be rejected")
+    overridden = router.apply_model_override({"model": "heavy"}, MAX_MODEL_ID)
+    assert overridden["model"] == MAX_MODEL_ID
+    assert overridden["model_tier"] == "max"
 
 
 def test_qualified_max_route_survives_worker_selection_and_override(tmp_path):

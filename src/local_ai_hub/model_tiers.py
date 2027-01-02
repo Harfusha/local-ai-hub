@@ -124,18 +124,14 @@ MODEL_GUIDANCE_ROLE_KEYS = (
 
 
 def max_model_route_ready(config: Mapping[str, Any]) -> bool:
-    """Require exact IQ2 identity, enabled Magnitude route and quality receipt."""
+    """Require exact model identity and an enabled, fully configured route."""
     models = config.get("models", {})
     magnitude = config.get("magnitude", {})
     if not isinstance(models, Mapping) or not isinstance(magnitude, Mapping):
         return False
     if models.get("max") != MAX_MODEL_ID:
         return False
-    if (magnitude.get("enabled") is not True or magnitude.get("model") != MAX_MODEL_ID
-            or magnitude.get("qualification_status") != "qualified"):
-        return False
-    receipt = magnitude.get("qualification_receipt_id")
-    if not isinstance(receipt, str) or not receipt.strip() or receipt != receipt.strip():
+    if magnitude.get("enabled") is not True or magnitude.get("model") != MAX_MODEL_ID:
         return False
     try:
         from .magnitude_provider import MagnitudeRoute
@@ -175,13 +171,7 @@ def max_tier_config_error(config: Mapping[str, Any]) -> str | None:
         if threshold <= max(heavy_thresholds):
             return "routing.max_min_score must exceed every Heavy threshold"
     if model and not max_model_route_ready(config):
-        return "models.max requires the exact qualified Magnitude route and quality receipt"
+        return "models.max requires an exact configured Magnitude route"
     return None
 
 
-def qualified_max_fallback(model: str) -> str | None:
-    """Return scoped evidence for the only currently qualified Heavy fallback."""
-    if model != MAX_FALLBACK_MODEL_ID:
-        return None
-    return ("Qwen4 STQ3 Heavy baseline: historical 128K common27 recorded 20/27 strict, "
-            "26/27 completed; fallback scope remains limited to that measured profile")

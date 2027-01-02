@@ -13,31 +13,27 @@ does not grant or deny that route.
   IQ2_XXS GGUF revision and SHA-256 in
   [the selected candidate profile](MAGNITUDE_SELECTED_CANDIDATE.md).
 - Intended use: hardest tasks, explicit escalation and direct OpenCode model
-  selection after qualification.
+  selection after exact route configuration.
 - `models.max` is absent from defaults. Heavy stays standard route. Max does
   not become a general default or an OpenCode auto model.
 - Automatic Max selection requires explicit `routing.max_tier_enabled=true`
   and task score at or above `routing.max_min_score`, which must exceed both
   Heavy thresholds. No hardware profile check is part of model-tier selection.
-- Max route requires `[magnitude].enabled=true`, exact model identity,
-  `qualification_status="qualified"`, a non-empty quality receipt ID and
-  Magnitude's existing runtime/resource preflight. The repo must keep these
-  fields absent/false until the exact quality gate is passed.
+- Max route requires `[magnitude].enabled=true`, exact model identity, and
+  Magnitude's existing runtime/resource preflight. Quality receipts remain
+  useful evidence, but they do not gate route configuration or use.
 
 The role registry rejects every alternate Max model/quantization. OpenCode
-model selection accepts the Max alias only after the same route qualification.
-Provider install/discovery remains owned by the package maintainer; this repo
-does not install or activate a runtime.
+model selection accepts the Max alias when the same exact route is configured;
+quality evidence does not block use. Provider install/discovery remains owned by
+the package maintainer; this repo does not install or activate a runtime.
 
 ## Fallback behavior
 
 If an explicitly enabled Max request is eligible but its exact route is not
-qualified, routing may fall back only to the registered Heavy reference
-`basalt:qwen4-35b-a3b-stq3`. Existing local common27 evidence for that reference
-is 20/27 strict and 26/27 completed at 128K, so the fallback explanation
-reports that limited scope. Any other Heavy model is rejected as an unqualified
-fallback. If the known Heavy model is not configured, routing returns no model
-instead of silently substituting primary/fast.
+configured, routing keeps the existing configured role route and marks the
+fallback. Runtime/backend and resource checks still decide whether that route
+can execute. If no model route is configured, routing reports that fact.
 
 Routing records selected model tier, threshold, reason and fallback flag.
 Below the Max threshold, normal Heavy/Fast routing continues. `Max` is not
@@ -53,6 +49,6 @@ MTP. A later matched MTP arm must omit `--plain` and select the embedded
 model, runtime, budgets and guards fixed. Capture draft and accepted token
 counters separately. Do not fetch another quantization or a standalone draft.
 
-No Max model route or production activation is qualified by this design
-document. Acceptance remains exact frozen27 completion plus safe native
-admission and measured Max configuration.
+This design document does not install or activate a Max runtime. Frozen27
+measurements can describe quality, while exact identity, provider configuration,
+and safe native admission govern use.
