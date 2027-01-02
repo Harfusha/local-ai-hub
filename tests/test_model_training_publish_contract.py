@@ -172,7 +172,7 @@ def test_qualified_private_publish_stages_only_redacted_allowlisted_files(tmp_pa
 
     for evidence_class in ("synthetic-fixture", "unverified"):
         rebind_qualification(evidence_class)
-        with pytest.raises(ValueError, match="qualification manifest provenance does not bind exact inputs"):
+        with pytest.raises(ValueError, match="publication requires operator-reviewed local qualification evidence"):
             publish_run_to_hf(run_dir, "org/candidate")
         assert captured == {}
     rebind_qualification("operator-reviewed-local")
