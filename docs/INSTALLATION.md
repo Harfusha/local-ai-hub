@@ -171,7 +171,7 @@ it cannot overlap managed code, `.venv`, `tool-envs` or other files replaced by
 setup. Files, symlinks and Windows junctions in those directory paths produce a
 specific error before installation starts.
 
-The wizard selects the hardware profile, optional Python packages, Serena, Token Economy, agent integrations, companion skills and model provisioning. Each selected agent has separate MCP, skills and global-instruction choices. Setup preserves unrelated host configuration and reports manual actions when a managed change cannot be completed safely.
+The wizard detects devices and proposes capability-based backend and model choices before provisioning. You can edit recommendations or skip optional model downloads. It also offers optional Python packages, Serena, Token Economy, agent integrations and companion skills. Each selected agent has separate MCP, skills and global-instruction choices. Setup preserves unrelated host configuration and reports manual actions when a managed change cannot be completed safely.
 
 Selected companion skills include the generated `local-ai-orchestrator`, Token Economy helpers and static companion skills. Installing a skill does not establish host trust, load it into an existing session or install third-party lifecycle hooks. Reopen the configured client and verify the actual MCP connection.
 
@@ -206,13 +206,13 @@ available to MCP clients. A second launch restores the existing desktop window.
 | Ollama disabled, `llama_cpp.mode = "on"` | Opt into a managed pinned llama.cpp runtime and model under the state directory. |
 | `llama_cpp.mode = "off"` | Disable llama.cpp. |
 | Embedding `auto` | Choose among installed compatible providers/devices for Nomic Embed Text v2 MoE (256d); optional dependencies and cached/downloadable weights still matter. |
-| Laya selected | Install isolated runtime packages and obtain a missing pinned checkpoint when its download policy permits. Setup verifies eligible GPU devices or CPU readiness when enabled. |
+| Decision engine | Uses the configured classical lightweight CPU route; setup does not provision a neural Laya checkpoint or a separate GPU runtime for decisions. |
 
-The ordinary provider choices above are separate. An explicitly configured experimental managed CUDA/Ollama mixed route is described in [the advanced runtime guide](LLAMA_CPP_SYCL.md); it has additional model, residency and admission requirements. Setup does not silently switch providers to hide a failure. The default retrieval models, revisions and hashes are declared in [`defaults.toml`](../src/local_ai_hub/defaults.toml). Preprocessing uses its own configured model. Foreground roles depend on [hardware profiles](MODEL_CAPABILITIES.md), so a fixed model list in an installation guide would be misleading.
+The ordinary provider choices above are separate. An explicitly configured experimental managed CUDA/Ollama mixed route is described in [the advanced runtime guide](LLAMA_CPP_SYCL.md); it has additional model, residency and admission requirements. Setup does not silently switch providers to hide a failure. The default retrieval models, revisions and hashes are declared in [`defaults.toml`](../src/local_ai_hub/defaults.toml). Preprocessing uses its own configured model. Foreground roles use observed device capabilities and resource limits; setup presents recommendations as estimates and preserves configured selections.
 
 OpenVINO installation is conditional on configuration, hardware and install flags. Other GPU runtimes and vendor drivers are external prerequisites. See [Configuration](CONFIGURATION.md) and [Intel llama.cpp SYCL](LLAMA_CPP_SYCL.md).
 
-On eligible Windows x64 systems, setup uses the pinned CUDA Torch wheel in Laya's isolated environment when a supported GPU runtime is missing. This path requires CPython 3.11–3.14, detected desktop NVIDIA Blackwell with compute capability 12.0, and a driver in branch 615 or newer. The configured wheel is `torch==2.15.0+cu134` from the PyTorch CUDA 13.4 index. The setup report records `laya_gpu_device_verified`. Device verification and successful model inference have separate results.
+The decision engine runs on CPU. GPU model recommendations for foreground inference, vision and preprocessing are separate routes with their own exact backend and resource checks; selecting them does not install a neural decision model.
 
 ## Useful setup options
 
