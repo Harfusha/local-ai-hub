@@ -9,6 +9,7 @@ import math
 from typing import Any
 
 from .optimization_feature_compatibility import option_compatibility_reason
+from .recipe_accelerator_inventory import match_portable_capability
 from .recipe_candidate_store import RecipeCandidateStoreError, canonical_experiment_identity
 from .recipe_metrics import (
     METRIC_DIRECTIONS, OPTIONAL_METRICS, PRIORITY_METRICS, dominates, metric_number, priority_metric_value,
@@ -473,6 +474,16 @@ def _distribution_platform_failures(candidate: Mapping[str, Any], hardware: Mapp
     expected_os, architectures = platforms[target]
     if os_name.casefold() != expected_os or arch.casefold() not in architectures:
         return ["runtime_distribution_platform_mismatch"]
+    portable_target = manifest.get("portable_target")
+    if portable_target is not None:
+        compatibility_hardware = dict(hardware)
+        compatibility_hardware.setdefault("platform", os_name)
+        compatibility_hardware.setdefault("arch", arch)
+        observed = match_portable_capability(portable_target, compatibility_hardware)
+        if observed["status"] == "incompatible":
+            return [f"runtime_distribution_capability_mismatch:{observed['reason']}"]
+        if observed["status"] != "compatible":
+            return [f"runtime_distribution_capability_unreported:{observed['reason']}"]
     return []
 
 

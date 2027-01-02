@@ -745,6 +745,10 @@ def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
     profile_ids = tuple(profile_id for profile_id, manifest in stock.RECIPE_MANIFESTS.items()
                         if manifest.role == role) if type(role) is str else ()
     if not profile_ids:
+        if role in {"fast_code", "primary", "max"}:
+            # These public model roles have no stock recipe manifest yet.
+            # Return no fabricated candidate; the planner must report unavailable.
+            return []
         raise PortablePackError("recipe_discovery_role_invalid")
     result: list[dict[str, Any]] = []
     for profile_id in profile_ids:

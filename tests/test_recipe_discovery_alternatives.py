@@ -1,6 +1,6 @@
 import pytest
 
-from local_ai_hub.recipe_discovery_alternatives import plan_discovery_alternatives
+from local_ai_hub.recipe_discovery_alternatives import capability_recipe_matrix, plan_discovery_alternatives
 from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
 
 
@@ -808,3 +808,55 @@ def test_basalt_and_magnitude_return_backend_bound_evidence_gaps_without_authori
     assert result["execution_authorized"] is False
     assert result["installation_authorized"] is False
     assert result["activation_authorized"] is False
+
+
+def test_capability_matrix_distinguishes_source_candidates_theory_and_unknowns():
+    result = plan_discovery_alternatives({"baseline": None}, [])
+    matrix = result["capability_recipe_matrix"]
+    routes = {(row["backend"], row["status"]): row for row in matrix["backend_routes"]}
+
+    assert matrix["schema"] == "hub.capability-recipe-matrix.v1"
+    assert {"windows-x86_64", "linux-x86_64", "linux-arm64", "macos-arm64"} <= set(matrix["axes"]["os_architecture"])
+    assert {"avx2", "avx512", "amx", "arm64-neon"} <= set(matrix["axes"]["cpu_isa"])
+    assert routes[("cuda", "source_candidate")]["selector"].startswith("Windows x86_64 NVIDIA Blackwell")
+    assert routes[("rocm-hip", "theoretical")]["qualification"].startswith("no Hub stock manifest")
+    assert routes[("metal", "theoretical")]
+    assert routes[("sycl", "theoretical")]
+    assert routes[("openvino-npu", "theoretical")]
+    assert routes[("unknown", "untested")]
+    assert routes[("vulkan", "unsupported")]
+    assert matrix["axes"]["memory_policy"]["shared_is_dedicated_vram"] is False
+    assert matrix["axes"]["memory_policy"]["multi_device_memory_is_pooled"] is False
+    assert matrix["automatic_promotion"] is False
+    assert matrix["vision_role_contract"]["eligibility_basis"] == "exact_model_projector_runtime_memory_and_qualification"
+    assert "minimum_profile" not in matrix["vision_role_contract"]
+    assert matrix["vision_role_contract"]["dispatch_eligible"] is False
+    vendor_routes = {row["role"]: row for row in matrix["vendor_candidate_routes"]}
+    assert vendor_routes["embedding"]["candidate_backends"] == [
+        "rocm-hip", "metal", "openvino-npu", "qualcomm-geniex-gguf",
+    ]
+    assert vendor_routes["embedding"]["index_reuse_on_route_change"] is False
+    assert "native_device_placement_receipt" in vendor_routes["preprocessing"]["requirements"]
+    assert vendor_routes["preprocessing"]["dflash2"] == "only_exact_validated_backend"
+    targets = {row["role"]: row for row in matrix["role_targets"]}
+    assert targets["fast"]["model"] == "MiniCPM5 15B-A2.5B NVFP4+DSpark"
+    assert targets["fast"]["distribution"] == "Basalt"
+    assert targets["main"]["model"] == "Qwen4 35B STQ3"
+    assert targets["max"]["distribution"] == "Magnitude"
+    assert targets["max"]["availability"] == "configured_route_required"
+    assert matrix["model_role_contract"]["max"]["eligibility_basis"] == "exact_configured_route_and_current_resource_admission"
+    assert "eligible_hardware_profiles" not in matrix["model_role_contract"]["max"]
+    assert matrix["model_role_contract"]["max"]["admission"] == [
+        "exact_configured_magnitude_route", "current_resource_admission",
+        "measured_quality_latency_throughput_receipt",
+    ]
+    assert matrix["candidate_selection_policy"]["preferred_distributions"] == ["Basalt", "Magnitude"]
+    assert "resource_admission" in matrix["candidate_selection_policy"]["preference_applies_only_after"]
+    assert matrix["candidate_selection_policy"]["automatic_promotion"] is False
+    assert targets["fast"]["availability"] == "unavailable_until_registered_recipe"
+    assert targets["main"]["availability"] == "unavailable_until_registered_recipe"
+    assert "unavailable provider means Max unavailable" in targets["max"]["notes"]
+    assert "exact architecture, topology, compute and VRAM qualification" in targets["embedding"]["notes"]
+
+    matrix["automatic_promotion"] = True
+    assert capability_recipe_matrix()["automatic_promotion"] is False

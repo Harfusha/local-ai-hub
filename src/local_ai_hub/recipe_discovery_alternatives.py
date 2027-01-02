@@ -6,6 +6,7 @@ proof. This planner does not acquire artifacts or authorize execution.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import deepcopy
 from pathlib import Path
 import os
 import re
@@ -18,6 +19,122 @@ _LLAMA_DOCS = (
     "https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md",
     "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md",
 )
+
+
+_CAPABILITY_RECIPE_MATRIX = {
+    "schema": "hub.capability-recipe-matrix.v1",
+    "evidence_states": ["source_candidate", "theoretical", "untested", "unsupported"],
+    "qualification_rule": "No state is native qualification; exact signed recipe evidence and target-device execution proof remain required.",
+    "axes": {
+        "os_architecture": ["windows-x86_64", "windows-arm64", "linux-x86_64", "linux-arm64", "macos-arm64"],
+        "cpu_isa": ["x86_64-baseline", "avx2", "avx512", "amx", "arm64-neon"],
+        "accelerator_topology": ["cpu-only-host-ram", "nvidia-dgpu-dedicated-vram", "amd-dgpu-dedicated-vram",
+                                  "amd-apu-igpu-shared-memory", "intel-gpu-shared-or-dedicated-memory",
+                                  "apple-soc-unified-memory", "intel-npu", "unknown"],
+        "memory_policy": {
+            "shared_is_dedicated_vram": False,
+            "multi_device_memory_is_pooled": False,
+            "missing_topology_or_memory_evidence": "unknown",
+        },
+    },
+    "backend_routes": [
+        {"backend": "cpu", "status": "source_candidate", "selector": "Windows x86_64 stock CPU manifest only; exact ISA and RAM still required.",
+         "qualification": "source manifest is not device or performance qualification"},
+        {"backend": "cpu", "status": "theoretical", "selector": "Other listed OS/architecture pairs with a compatible upstream build.",
+         "qualification": "no matching Hub stock manifest"},
+        {"backend": "cuda", "status": "source_candidate", "selector": "Windows x86_64 NVIDIA Blackwell stock runtime manifest.",
+         "qualification": "requires exact GPU identity, compute capability, dedicated VRAM, driver and measured dispatch"},
+        {"backend": "cuda", "status": "theoretical", "selector": "Other NVIDIA/OS/architecture combinations.",
+         "qualification": "upstream/build possibility does not establish a Hub package or support"},
+        {"backend": "rocm-hip", "status": "theoretical", "selector": "Only exact AMD device and OS listed by current ROCm and llama.cpp guidance.",
+         "qualification": "no Hub stock manifest; AMD APU shared memory is not dGPU VRAM; device visibility is not dispatch proof"},
+        {"backend": "metal", "status": "theoretical", "selector": "macOS Apple GPU on a supported arm64 host.",
+         "qualification": "no Hub stock manifest or local recipe qualification"},
+        {"backend": "sycl", "status": "theoretical", "selector": "Supported Intel GPU on Windows or Linux with exact runtime build.",
+         "qualification": "no Hub stock manifest or local recipe qualification"},
+        {"backend": "openvino", "status": "source_candidate", "selector": "Windows x86_64 Intel integrated GPU stock runtime manifest.",
+         "qualification": "manifest does not prove device placement; CPU, GPU and NPU routes remain separate"},
+        {"backend": "openvino-npu", "status": "theoretical", "selector": "Exact Intel NPU and supported OS/runtime/operator/precision combination.",
+         "qualification": "no Hub stock NPU manifest; expose candidate only after device and workload checks"},
+        {"backend": "qualcomm-geniex-gguf", "status": "theoretical", "selector": "Exact Snapdragon device with the vendor-supported GenieX llama_cpp GGUF runtime and selected CPU, Adreno GPU or Hexagon NPU unit.",
+         "qualification": "no Hub stock manifest; runtime and model format are device-specific and require parity, resources and placement proof"},
+        {"backend": "unknown", "status": "untested", "selector": "Unreported or ambiguous OS, ISA, topology, backend, memory or runtime evidence.",
+         "qualification": "retain unknown; request bounded inventory and benchmark evidence"},
+        {"backend": "vulkan", "status": "unsupported", "selector": "No recipe discovery route.",
+         "qualification": "excluded from supported backend candidates"},
+    ],
+    "isa_policy": "AVX2, AVX-512, AMX and NEON must be explicitly observed for the exact process/runtime; unknown is not absent or supported.",
+    "role_targets": [
+        {"role": "fast", "model": "MiniCPM5 15B-A2.5B NVFP4+DSpark", "distribution": "Basalt",
+         "status": "untested", "availability": "unavailable_until_registered_recipe",
+         "notes": "Existing pack choice; no registered stock recipe binding yet. Flexible GPU/RAM target, no exact-device promise."},
+        {"role": "main", "model": "Qwen4 35B STQ3", "distribution": "Basalt",
+         "status": "untested", "availability": "unavailable_until_registered_recipe",
+         "notes": "Existing pack choice; no registered stock recipe binding yet. Exact backend and resource fit required."},
+        {"role": "max", "model": "Mistral95 IQ2", "distribution": "Magnitude",
+         "status": "untested", "availability": "configured_route_required",
+         "notes": "Magnitude is separate from Basalt; unavailable provider means Max unavailable, no silent substitute."},
+        {"role": "embedding", "model": "Nomic Embed v2 MoE Q5", "distribution": "existing role artifact",
+         "status": "source_candidate", "notes": "Preserve model identity; CPU is baseline. CUDA needs exact architecture, topology, compute and VRAM qualification."},
+        {"role": "preprocessing", "model": "Qwen3.5 4B", "distribution": "existing role artifact",
+         "status": "source_candidate", "notes": "DFlash2 only on exact validated backend; generic Windows backend evidence is not CUDA proof."},
+        {"role": "preprocessing-fallback", "model": "Gemma E2B QAT", "distribution": "existing role artifact",
+         "status": "untested", "notes": "Weak CPU fallback candidate; AMD iGPU only after exact ROCm device and workload qualification."},
+    ],
+    "vendor_candidate_routes": [
+        {"role": "embedding", "model": "Nomic Embed v2 MoE Q5", "status": "theoretical",
+         "candidate_backends": ["rocm-hip", "metal", "openvino-npu", "qualcomm-geniex-gguf"],
+         "requirements": ["exact_vendor_device_runtime_architecture_match", "model_operator_and_precision_support",
+                          "embedding_parity_quality_gate", "resource_fit", "native_device_placement_receipt"],
+         "fallback_route": "separate_cpu_nomic_q5", "index_reuse_on_route_change": False},
+        {"role": "preprocessing", "model": "Qwen3.5 4B", "status": "theoretical",
+         "candidate_backends": ["rocm-hip", "metal", "openvino-npu", "qualcomm-geniex-gguf"],
+         "requirements": ["exact_vendor_device_runtime_architecture_match", "model_operator_and_precision_support",
+                          "preprocessing_quality_gate", "resource_fit", "native_device_placement_receipt"],
+         "dflash2": "only_exact_validated_backend", "fallback_route": "separate_cpu_gemma_e2b_qat"},
+        {"role": "preprocessing-fallback", "model": "Gemma E2B QAT", "status": "theoretical",
+         "candidate_backends": ["rocm-hip", "metal", "openvino-npu", "qualcomm-geniex-gguf"],
+         "requirements": ["exact_vendor_device_runtime_architecture_match", "model_operator_and_precision_support",
+                          "preprocessing_quality_gate", "resource_fit", "native_device_placement_receipt"],
+         "fallback_route": "separate_cpu_gemma_e2b_qat"},
+    ],
+    "vision_role_contract": {
+        "eligibility_basis": "exact_model_projector_runtime_memory_and_qualification",
+        "current_stock_candidate": "qwen3.5:9b-nvfp4-vision",
+        "artifact_bytes": 9383719936,
+        "qualification_status": "candidate_partial_quality_gap",
+        "dispatch_eligible": False,
+        "resource_policy": "require model+projector+runtime+KV headroom from actual memory; shared RAM is not dedicated VRAM",
+        "when_unavailable": "show candidate or explicit resource/qualification gap; keep feature opt-out and CPU fallback policy separate",
+    },
+    "model_role_contract": {
+        "max": {
+            "provider": "Magnitude", "model": "Mistral95 IQ2",
+            "eligibility_basis": "exact_configured_route_and_current_resource_admission",
+            "admission": ["exact_configured_magnitude_route", "current_resource_admission",
+                          "measured_quality_latency_throughput_receipt"],
+            "when_unavailable": "report_unsupported_preserve_fast_and_heavy",
+        },
+    },
+    "candidate_selection_policy": {
+        "preferred_distributions": ["Basalt", "Magnitude"],
+        "preference_applies_only_after": ["exact_registered_identity", "backend_os_device_driver_match",
+                                           "resource_admission", "qualified_quality_and_performance_evidence"],
+        "fallback": "best_qualified_pareto_fit_among_existing_registered_candidates",
+        "profile_effect": "changes_resource_budget_context_concurrency_and_limits_not_feature_or_model_role_existence",
+        "vulkan": "unsupported",
+        "automatic_promotion": False,
+    },
+    "unmatched_profile_actions": ["report_observed_and_unknown_capabilities", "separate_candidate_from_upstream_theory",
+                                   "inspect_exact_runtime_and_device_inventory", "estimate_peak_ram_and_dedicated_vram_without_pooling",
+                                   "benchmark_one_approved_existing_artifact_on_exact_backend", "retain_unsupported_features_and_confidence"],
+    "automatic_promotion": False,
+}
+
+
+def capability_recipe_matrix() -> dict:
+    """Return portable discovery metadata, never a hardware qualification claim."""
+    return deepcopy(_CAPABILITY_RECIPE_MATRIX)
 
 
 # Publisher results describe the original model, not the quantized artifact or this host.
@@ -702,4 +819,5 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             "alternatives": alternatives, "excluded": sorted(excluded, key=lambda row: row["candidate_id"]),
             "capability_evidence_gaps": sorted(capability_evidence_gaps, key=lambda row: row["candidate_id"]),
             "backend_evidence_gaps": sorted(backend_evidence_gaps, key=lambda row: row["candidate_id"]),
+            "capability_recipe_matrix": capability_recipe_matrix(),
             "execution_authorized": False, "installation_authorized": False, "activation_authorized": False}

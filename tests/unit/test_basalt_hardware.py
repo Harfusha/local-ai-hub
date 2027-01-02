@@ -110,21 +110,18 @@ def test_registered_candidate_exact_pinned_artifact_only():
     assert plan["runtime"]==WINDOWS_X64_V011 and plan["runtime"]["size_bytes"]==106_434_979
     assert plan["reference_settings"]["resident_budget_gib"]==4
     assert plan["reference_settings"]["ram_cap_bytes"]==10_000_000_000
-    for host in (inventory(vram=8192),inventory(vram=12288),inventory(vram=24576),inventory(ram=24),inventory(os="linux"),inventory(cap=8.9)):
+    for host in (inventory(vram=8192),inventory(vram=12288),inventory(ram=24),inventory(os="linux"),inventory(cap=8.9),
+                 inventory(vram=24576, free=12000), inventory(vram=24576, free=24576, ram=24)):
         assert registered_basalt_install_candidate(host)=={}
 
-@pytest.mark.parametrize("profile", ["cpu", "integrated", "low", "balanced", "medium"])
-def test_reference_provisioning_respects_explicit_profile_ceiling(profile):
-    from local_ai_hub.basalt_distribution import registered_basalt_install_candidate
-    assert registered_basalt_install_candidate(inventory(), requested_profile=profile) == {}
-    if profile in {"low", "balanced", "medium"}:
-        # Discovery remains observed hardware metadata, not provisioning permission.
-        assert basalt_hardware_candidate(inventory(), requested_profile=profile)["candidate"]["vram_tier_gib"] == 16
 
-
-@pytest.mark.parametrize("profile", ["auto", "high", "max"])
-def test_reference_provisioning_remains_optional_on_compatible_high_profiles(profile):
-    from local_ai_hub.basalt_distribution import registered_basalt_install_candidate
-    plan = registered_basalt_install_candidate(inventory(), requested_profile=profile)
+@pytest.mark.parametrize("profile", ["low", "balanced", "medium", "high", "max", "auto"])
+@pytest.mark.parametrize("vram,free", [(16303, 15000), (24576, 24000)])
+def test_registered_stq3_candidate_is_profile_independent_and_reuses_approved_pack(profile, vram, free):
+    from local_ai_hub.basalt_distribution import registered_basalt_install_candidate, STQ3_REFERENCE
+    plan = registered_basalt_install_candidate(inventory(vram=vram, free=free), requested_profile=profile)
     assert plan["status"] == "registered_candidate"
+    assert plan["pack"]["sha256"] == STQ3_REFERENCE["sha256"]
+    assert plan["pack"]["filename"] == STQ3_REFERENCE["filename"]
+    assert plan["reference_settings"]["context_tokens"] == 32768
     assert not plan["auto_activate"] and not plan["physically_qualified"]

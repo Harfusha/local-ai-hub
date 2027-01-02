@@ -308,6 +308,7 @@ class StockRuntimeManifest:
             "runtime_id": self.runtime_id,
             "runtime_revision": self.revision,
             "platform": self.platform,
+            "portable_target": dict(self.portable_target),
             "sources": [source.compose() for source in self.sources],
         }
 

@@ -1200,7 +1200,18 @@ def native_only_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
                            "batch_size": 128, "ubatch_size": 32, "load_mode": "dio", "no_host": True, "fit": "off"}
     execution = {"parallel": 1, "context_tokens": context, "max_context_tokens": context,
                  "large_context_tokens": context, "max_prompt_tokens": context - 4096}
+    vision_artifact_bytes = 8_462_014_912 + 921_705_024
+    vision_fits_estimate = vram * 1024**2 > vision_artifact_bytes + 2 * 1024**3
     return {"candidate_only": True, "physically_qualified": False, "profile": profile,
+            "feature_candidates": {"vision": {
+                "eligibility_basis": "exact_model_projector_runtime_memory_and_qualification",
+                "model": "qwen3.5:9b-nvfp4-vision",
+                "artifact_bytes": vision_artifact_bytes,
+                "status": "candidate_requires_qualification" if vision_fits_estimate else "unavailable_estimated_vram",
+                "qualification_status": "candidate_partial_quality_gap",
+                "dispatch_eligible": False,
+                "reason": "exact stock vision candidate remains partially qualified; estimated bytes omit KV and runtime buffers",
+            }},
             "assets": assets, "policy": {"provision_without_start": True, "lazy_load_models": True,
                                           "allow_cpu_fallback": False, "minimum_vram_reserve_bytes": 2 * 1024**3},
             "configuration": {"models": named_roles, "features": {"vision": False},

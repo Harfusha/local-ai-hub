@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+from local_ai_hub.recipe_discovery import _distribution_platform_failures, build_recipe_discovery_plan
+from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
 
 
 def test_runtime_distribution_accepts_supported_macos_x64_target():
@@ -23,6 +24,53 @@ def test_runtime_distribution_accepts_supported_macos_x64_target():
         "backend_id": "llama_cpp:rev:cpu", "preferred_matches": [],
     }]
     assert plan["rejected_candidates"] == []
+
+
+def test_stock_distribution_target_rejects_wrong_cuda_family_and_openvino_gpu():
+    cuda_target = {
+        "platform": "windows", "architecture": "x86_64", "backend": "cuda",
+        "vendor": "nvidia", "family": "blackwell", "driver_min_major": 580,
+    }
+    candidate = {"runtime_distribution_manifest": {
+        "platform": "windows-amd64", "portable_target": cuda_target,
+    }}
+    older_gpu = {
+        "platform": "windows", "arch": "x86_64",
+        "static_capabilities": {"os": "windows", "architecture": "x86_64"},
+        "gpus": [{"vendor": "nvidia", "backend": "cuda", "compute_cap": 8.6, "driver": "590.0"}],
+    }
+    blackwell_gpu = {
+        "platform": "windows", "arch": "x86_64",
+        "static_capabilities": {"os": "windows", "architecture": "x86_64"},
+        "gpus": [{"vendor": "nvidia", "backend": "cuda", "compute_cap": 10.0, "driver": "590.0"}],
+    }
+    older_failures = _distribution_platform_failures(candidate, older_gpu)
+    assert older_failures and older_failures[0].startswith("runtime_distribution_capability_mismatch:")
+    assert _distribution_platform_failures(candidate, blackwell_gpu) == []
+
+    openvino = {"runtime_distribution_manifest": {
+        "platform": "windows-amd64",
+        "portable_target": {
+            "platform": "windows", "architecture": "x86_64", "backend": "openvino",
+            "vendor": "intel", "family": "integrated", "driver_min_major": None,
+        },
+    }}
+    wrong_intel_gpu = {
+        "platform": "windows", "arch": "x86_64",
+        "static_capabilities": {"os": "windows", "architecture": "x86_64"},
+        "gpus": [{"vendor": "intel", "integrated": False, "name": "Intel Arc"}],
+        "openvino_gpu_devices": [{
+            "backend": "openvino", "kind": "gpu", "runtime_available": True,
+            "device": "GPU.0", "name": "Intel Arc",
+        }],
+    }
+    failures = _distribution_platform_failures(openvino, wrong_intel_gpu)
+    assert failures and failures[0].startswith("runtime_distribution_capability_unreported:")
+
+
+def test_stock_roles_without_registered_recipe_are_empty_not_fabricated():
+    for role in ("fast_code", "primary", "max"):
+        assert selected_stock_recipe_candidates(role) == []
 
 
 def _candidate(candidate_id: str, *, requires: list[str], minimums: dict[str, int] | None = None):
@@ -201,3 +249,23 @@ def test_supported_cpu_architecture_selects_compatible_qualified_recipe(
     rejected = {row["candidate_id"]: row["reasons"] for row in plan["rejected_candidates"]}
     assert other_candidate in rejected
     assert any(reason.startswith("missing_capability:cpu:") for reason in rejected[other_candidate])
+
+
+def test_vision_candidate_is_capability_visible_but_not_promoted():
+    from local_ai_hub.hardware import native_only_text_profile
+
+    def detected(vram_mb: int):
+        return {
+            "platform": "win32", "arch": "AMD64", "profile": "balanced",
+            "gpus": [{"vendor": "nvidia", "integrated": False, "vram_mb": vram_mb}],
+            "ram": {"total_gb": 32},
+        }
+
+    constrained = native_only_text_profile(detected(6 * 1024))
+    roomy = native_only_text_profile(detected(16 * 1024))
+    assert constrained["feature_candidates"]["vision"]["eligibility_basis"] == "exact_model_projector_runtime_memory_and_qualification"
+    assert "minimum_profile" not in constrained["feature_candidates"]["vision"]
+    assert constrained["feature_candidates"]["vision"]["status"] == "unavailable_estimated_vram"
+    assert roomy["feature_candidates"]["vision"]["status"] == "candidate_requires_qualification"
+    assert roomy["feature_candidates"]["vision"]["dispatch_eligible"] is False
+    assert roomy["configuration"]["features"]["vision"] is False

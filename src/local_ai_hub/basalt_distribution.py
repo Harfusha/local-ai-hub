@@ -81,24 +81,25 @@ def configured_long_context_reference_limit(route: Mapping[str, Any]) -> int | N
 
 
 def registered_basalt_install_candidate(hardware: Mapping[str, Any], *, requested_profile: str = "auto") -> dict[str, Any]:
-    """Return exact review metadata only for the measured registered pack class.
+    """Return the pinned STQ3 review candidate when its measured envelope fits.
 
-    Other compatible tiers are diagnostics, not automatically selected packs.
-    A later opted-in installer must verify provisioned files with
-    prepare_basalt_identity_receipt and real scheduler admission before using it.
+    Profile names do not cap discovery of this already-approved artifact. Reuse
+    it on larger cards when the exact Windows x64, SM120, R580 route and the
+    reference memory headroom are present. This is review metadata only; a later
+    opted-in installer must verify files and obtain fresh native scheduler admission.
     """
     from copy import deepcopy
-    # The measured STQ3 reference is a High-class route. Hardware discovery
-    # stays independent; a lower explicit capability ceiling cannot offer this pack.
-    if str(requested_profile).lower() not in {"auto", "high", "max"}:
-        return {}
     if not isinstance(hardware, Mapping):
         return {}
     capability = basalt_hardware_candidate(hardware, requested_profile=requested_profile)
     candidate = capability.get("candidate")
+    ram = hardware.get("ram", {})
+    total_ram = ram.get("total_gb") if isinstance(ram, Mapping) else None
     if (capability.get("status") != "candidate" or not isinstance(candidate, dict)
-            or candidate.get("pack") != STQ3_REFERENCE["filename"]
-            or candidate.get("basis") != "reference_16gb_32gb_32768_measurement"):
+            or candidate.get("vram_tier_gib", 0) < 16
+            or type(total_ram) not in (int, float) or total_ram < 32
+            or candidate.get("available_vram_after_reserve_mib", 0) < 12952
+            or candidate.get("host_budget_available_mib", 0) < 9536):
         return {}
     runtime = deepcopy(WINDOWS_X64_V011)
     pack = deepcopy(STQ3_REFERENCE)
