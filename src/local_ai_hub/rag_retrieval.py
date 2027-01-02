@@ -32,6 +32,7 @@ from .rag_outcomes import unconfirmed_embedding_result
 from .search_modes import search_execution_stopped
 from .hybrid_fusion import (
     classify_query_intent,
+    reciprocal_rank_fusion,
     prepare_deterministic_boost,
     deduplicate_candidates,
 )
@@ -39,6 +40,68 @@ from .sqlite_support import connect_sqlite, sqlite_batches, write_transaction
 
 
 RAGStore = None
+
+
+def _fuse_retrieval_rankings(
+    dense_candidates: list[dict[str, Any]],
+    lexical_candidates: list[dict[str, Any]],
+    *,
+    weights: dict[str, float],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Fuse independently ranked retrieval candidates while preserving metadata."""
+    def candidate_id(candidate: dict[str, Any]) -> str:
+        return json.dumps(
+            [str(candidate["path"]), int(candidate["chunk_no"])],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
+    dense_by_id: dict[str, dict[str, Any]] = {}
+    lexical_by_id: dict[str, dict[str, Any]] = {}
+    for candidate in dense_candidates:
+        dense_by_id.setdefault(candidate_id(candidate), candidate)
+    for candidate in lexical_candidates:
+        lexical_by_id.setdefault(candidate_id(candidate), candidate)
+
+    fused = reciprocal_rank_fusion(
+        lexical_ranking=list(lexical_by_id),
+        dense_ranking=list(dense_by_id),
+        ast_ranking=(),
+        k=60,
+        weights=weights,
+        limit=len(dense_by_id) + len(lexical_by_id),
+    )
+    combined: list[dict[str, Any]] = []
+    for result in fused:
+        dense = dense_by_id.get(result.doc_id)
+        lexical = lexical_by_id.get(result.doc_id)
+        item = dict(dense if dense is not None else lexical or {})
+        item["rrf_score"] = result.composite_score
+        if result.dense_rank is not None:
+            item["dense_rank"] = result.dense_rank
+        if result.lexical_rank is not None:
+            item["lexical_rank"] = result.lexical_rank
+            if dense is not None and lexical is not None:
+                item["fts_score"] = lexical.get("fts_score", 0.0)
+        if dense is None:
+            item["embedding_score"] = 0.0
+        item["sources"] = [
+            source for source, present in (
+                ("dense", dense is not None),
+                ("lexical", lexical is not None),
+            ) if present
+        ]
+        combined.append(item)
+
+    return sorted(
+        combined,
+        key=lambda item: (
+            -float(item.get("rrf_score", 0.0)), str(item.get("path", "")),
+            int(item.get("chunk_no", 0)), str(item.get("content_hash", "")),
+        ),
+    )[:limit]
+
 
 # File-first traversal qualifies each document route once for large scans.
 _FILE_DRIVEN_SCAN_MIN_CHUNKS = 8192
@@ -1223,43 +1286,12 @@ class RAGRetrievalMixin(RAGIndexMixin):
             fallbacks.append(f"fts_{fts_result['status'].lower().replace('/', '_')}")
 
         intent_weights = classify_query_intent(query)
-        w_dense = float(intent_weights.get("dense", 1.0))
-        w_lexical = float(intent_weights.get("lexical", 1.0))
-        is_hybrid = bool(fts_candidates)
-        k_rrf = 60.0
-        combined: dict[tuple[str, int], dict[str, Any]] = {}
-        for rank, c in enumerate(candidates):
-            ckey = (c["path"], c["chunk_no"])
-            item = dict(c)
-            item["dense_rank"] = rank + 1
-            item["rrf_score"] = w_dense * (1.0 / (k_rrf + rank + 1))
-            item["sources"] = ["dense"]
-            combined[ckey] = item
-
-        if is_hybrid:
-            for rank, c in enumerate(fts_candidates):
-                ckey = (c["path"], c["chunk_no"])
-                rrf_delta = w_lexical * (1.0 / (k_rrf + rank + 1))
-                if ckey in combined:
-                    combined[ckey]["rrf_score"] += rrf_delta
-                    combined[ckey]["fts_score"] = c.get("fts_score", 0.0)
-                    combined[ckey]["lexical_rank"] = rank + 1
-                    combined[ckey]["sources"].append("lexical")
-                else:
-                    item = dict(c)
-                    item["rrf_score"] = rrf_delta
-                    item["embedding_score"] = 0.0
-                    item["lexical_rank"] = rank + 1
-                    item["sources"] = ["lexical"]
-                    combined[ckey] = item
-
-        candidates = sorted(
-            combined.values(),
-            key=lambda item: (
-                -float(item.get("rrf_score", 0.0)), str(item.get("path", "")),
-                int(item.get("chunk_no", 0)), str(item.get("content_hash", "")),
-            ),
-        )[:candidate_limit]
+        candidates = _fuse_retrieval_rankings(
+            candidates,
+            fts_candidates,
+            weights=intent_weights,
+            limit=candidate_limit,
+        )
 
         # Batch-hydrate missing chunk text (avoids N+1 SQLite round trips).
         needed_keys = list({
