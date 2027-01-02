@@ -94,7 +94,11 @@ def test_brief_status_preserves_authoritative_online_state_on_wire(
 def test_brief_gpu_admission_provenance(mcp_server_for_status, monkeypatch, flags, expected):
     from local_ai_hub.mcp_tools_status import local_ai_status
 
-    status = {"success": True, "hub_online": True, "gpu_admission_state": "available", **flags}
+    # Admission authority requires matching top-level and scheduler evidence.
+    status = {
+        "success": True, "hub_online": True, "gpu_admission_state": "available",
+        **flags, "scheduler": {"gpu_admission_state": "available", **flags.get("scheduler", {})},
+    }
     monkeypatch.setattr(mcp_server_for_status.CLIENT, "get", lambda *args, **kwargs: dict(status))
     assert local_ai_status(response_profile="compact")["gpu_admission_state"] == expected
 
@@ -108,13 +112,60 @@ def test_stale_gpu_admission_preserves_shared_probe(enabled):
     snapshot = {"scheduler": probe, "gpu_admission_state": "available", "snapshot_stale": True}
     projected = project_status_response(snapshot, enabled=enabled)
     assert projected["gpu_admission_state"] == "unknown"
+    assert projected["scheduler"]["stale"] is True
     if enabled:
         assert projected["scheduler"]["gpu_admission_state"] == "unknown"
     assert snapshot["gpu_admission_state"] == "available"
+    assert snapshot["scheduler"] is probe
     _mark_stale_activity(snapshot)
-    assert snapshot["gpu_admission_state"] == snapshot["scheduler"]["gpu_admission_state"] == "unknown"
+    # The raw cache retains the last-known nested state with explicit freshness.
+    # Only the current top-level admission claim and public projection are unknown.
+    assert snapshot["gpu_admission_state"] == "unknown"
+    assert snapshot["scheduler"]["gpu_admission_state"] == "available"
     assert snapshot["scheduler"]["stale"] is True
     assert probe == {"gpu_admission_state": "available"}
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize(
+    ("flags", "scheduler_flags", "stale"),
+    [
+        ({}, {}, False),
+        ({"snapshot_stale": True}, {}, True),
+        ({"hub_online": False}, {}, True),
+        ({"dependency_status": {"scheduler": {"stale": True}}}, {}, True),
+        ({}, {"degraded": True}, True),
+    ],
+)
+def test_stale_status_projection_does_not_publish_capacity_advice(enabled, flags, scheduler_flags, stale):
+    from copy import deepcopy
+    from local_ai_hub.agent_diagnostics import project_status_response
+
+    probe = {
+        "gpu_admission_state": "available", "capacity_sharing_active": True,
+        "queued": 0, **scheduler_flags,
+    }
+    snapshot = {
+        "success": True, "hub_online": True, "gpu_admission_state": "available",
+        "gpu_admission_scope": "scheduler_advisory", "capacity_sharing_active": True,
+        "gpu_capacity_hint": "Capacity is per-job or unknown; inspect local_ai_coord(action='gpu_reservation_status').",
+        **flags, "scheduler": probe,
+    }
+    original = deepcopy(snapshot)
+    projected = project_status_response(snapshot, enabled=enabled)
+    assert projected["gpu_admission_state"] == ("unknown" if stale else "available")
+    assert projected["scheduler"]["queued"] == 0
+    assert (projected["scheduler"].get("stale") is True) is stale
+    if stale:
+        assert "capacity_sharing_active" not in projected
+        assert "capacity_sharing_active" not in projected["scheduler"]
+        assert "gpu_capacity_hint" not in projected
+        assert projected["scheduler"].get("gpu_admission_state") != "available"
+    else:
+        assert projected["capacity_sharing_active"] is True
+        assert projected["scheduler"]["capacity_sharing_active"] is True
+        assert projected["gpu_capacity_hint"] == snapshot["gpu_capacity_hint"]
+    assert snapshot == original
+    assert snapshot["scheduler"] is probe
 
 
 def test_brief_status_rejects_unrepresentable_budget_without_false_success(

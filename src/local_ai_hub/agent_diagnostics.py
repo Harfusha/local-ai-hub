@@ -669,6 +669,18 @@ def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
     if isinstance(value, dict):
         value = dict(value)
         mark_stale_gpu_admission(value)
+        if scheduler_activity_stale(value):
+            # Keep raw cached probes as last-known observations; only their
+            # public projection must not describe stale admission as current.
+            scheduler = value.get("scheduler")
+            if isinstance(scheduler, dict) and scheduler:
+                scheduler = {**scheduler, "stale": True}
+                if "gpu_admission_state" in scheduler:
+                    scheduler["gpu_admission_state"] = "unknown"
+                scheduler.pop("capacity_sharing_active", None)
+                value["scheduler"] = scheduler
+            value.pop("capacity_sharing_active", None)
+            value.pop("gpu_capacity_hint", None)
     projected = project_agent_response(value, enabled=enabled, **kwargs)
     if not isinstance(projected, dict):
         return projected
