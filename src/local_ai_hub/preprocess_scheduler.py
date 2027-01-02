@@ -1012,7 +1012,7 @@ class PreprocessSchedulerMixin(PreprocessState):
         self, root: str, exc: Exception, poll: float, registration: Registration | None = None,
     ) -> None:
         from . import preprocess as services_module
-        from .preprocess_status import _preprocess_error_code
+        from .preprocess_status import _preprocess_error_code, _safe_nomic_failure_details
         with self._stats_lock:
             self._stats["errors"] += 1
         current = None
@@ -1039,6 +1039,13 @@ class PreprocessSchedulerMixin(PreprocessState):
             saved_stats["last_error_class"] = type(exc).__name__
             saved_stats["last_error_code"] = _preprocess_error_code(exc)
             saved_stats["last_error_at"] = failed_at
+            details = _safe_nomic_failure_details(getattr(exc, "failure_details", None))
+            if saved_stats["last_error_code"] in {
+                "nomic_candidate_runtime_failed", "nomic_candidate_measurement_unconfirmed",
+            } and details is not None:
+                saved_stats["last_failure_details"] = details
+            else:
+                saved_stats.pop("last_failure_details", None)
             # A timed-out running write may still commit. Never automatically
             # replay the checkpoint until its durable outcome is inspected.
             retryable = not isinstance(exc, WriteOutcomeUnknown) and getattr(exc, "retryable", True) is not False

@@ -577,7 +577,7 @@ class AppStatusMixin:
                         "filesystem_identity_state", "recorded_status", "recorded_phase",
                         "recorded_overall_progress_pct", "recorded_phase_progress_pct", "recorded_phase_progress_counts",
                         "git_common_dir", "is_worktree", "root_available", "paused", "waiting",
-                        "error_class", "error_code", "error_age_seconds", "recovery_action", "waiting_reason", "active_detail",
+                        "error_class", "error_code", "failure_details", "error_age_seconds", "recovery_action", "waiting_reason", "active_detail",
                         "preprocessing_route_error",
                         "phase_index", "total_phases", "phase_progress_pct", "phase_progress_measured", "phase_progress_counts",
                         "speed_str", "eta_str", "progress_age_seconds", "last_complete_at",

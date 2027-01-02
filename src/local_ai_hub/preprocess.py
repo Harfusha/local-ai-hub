@@ -458,9 +458,12 @@ class _NonRetryablePreprocessingError(RuntimeError):
 
     retryable = False
 
-    def __init__(self, message: str, *, error_code: str = "") -> None:
+    def __init__(
+        self, message: str, *, error_code: str = "", failure_details: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(message)
         self.error_code = error_code
+        self.failure_details = dict(failure_details) if isinstance(failure_details, dict) else None
 
 
 class _FileCardClaim(NamedTuple):

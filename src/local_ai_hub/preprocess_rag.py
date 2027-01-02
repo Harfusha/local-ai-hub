@@ -738,8 +738,15 @@ class PreprocessRAGMixin(PreprocessState):
                     vars(deferred)["denied_rag_snapshot"] = dict(row)
                 raise deferred
             if result.get("retryable") is False:
+                failure_details = None
+                if error_code in {"nomic_candidate_runtime_failed", "nomic_candidate_measurement_unconfirmed"}:
+                    failure_details = {
+                        key: result.get(key)
+                        for key in ("failure_stage", "failure_type", "failure_code")
+                        if result.get(key) is not None
+                    }
                 raise services_module._NonRetryablePreprocessingError(
-                    message, error_code=error_code,
+                    message, error_code=error_code, failure_details=failure_details,
                 )
             error = RuntimeError(message)
             vars(error)["error_code"] = error_code

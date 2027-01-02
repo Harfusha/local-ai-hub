@@ -1,6 +1,13 @@
+import json
+import threading
+from unittest.mock import Mock
+
 import pytest
 
-from local_ai_hub.preprocess_status import format_status_details
+from local_ai_hub.preprocess import _NonRetryablePreprocessingError
+from local_ai_hub.mcp_response_compact import _scoped_preprocess_summary
+from local_ai_hub.preprocess_status import _safe_nomic_failure_details, format_status_details
+from local_ai_hub.preprocess_scheduler import PreprocessSchedulerMixin
 
 
 def _detail(phase, counts):
@@ -39,3 +46,68 @@ def test_unknown_file_progress_is_distinct_from_zero(phase, basis):
               "completed": 0, "total": 0}
     assert "no registered files" in _detail(phase, counts)
     assert "progress unavailable" in _detail(phase, {**counts, "completed": False})
+
+
+def test_nomic_failure_details_keep_only_safe_typed_fields():
+    valid = {
+        "failure_stage": "owned_session_entry",
+        "failure_type": "NomicOwnerError",
+        "failure_code": "admitted_session_unavailable",
+        "error": "must not be exposed",
+        "path": "must not be exposed",
+    }
+    assert _safe_nomic_failure_details(valid) == {
+        "failure_stage": "owned_session_entry",
+        "failure_type": "NomicOwnerError",
+        "failure_code": "admitted_session_unavailable",
+    }
+    assert _safe_nomic_failure_details({**valid, "failure_stage": "C:\\private\\file"}) is None
+    assert _safe_nomic_failure_details({**valid, "failure_type": "OwnerError: secret"}) is None
+    assert _safe_nomic_failure_details({**valid, "failure_code": "secret token"}) is None
+
+
+def test_compact_preprocess_summary_preserves_safe_failure_details():
+    details = {
+        "failure_stage": "owned_session_entry",
+        "failure_type": "NomicOwnerError",
+        "failure_code": "admitted_session_unavailable",
+    }
+    summary = _scoped_preprocess_summary({"projects": [{
+        "root": "C:\\repo",
+        "phase": "rag",
+        "error_code": "nomic_candidate_runtime_failed",
+        "failure_details": details,
+        "private_stats": {"raw": "excluded"},
+    }]})
+    assert summary["projects"][0]["failure_details"] == details
+    assert "private_stats" not in summary["projects"][0]
+
+
+def test_scheduler_persists_only_safe_nomic_failure_details():
+    scheduler = PreprocessSchedulerMixin.__new__(PreprocessSchedulerMixin)
+    scheduler._stats_lock = threading.Lock()
+    scheduler._stats = {"errors": 0}
+    scheduler.cfg = {}
+    scheduler._stop = threading.Event()
+    scheduler.telemetry = None
+    scheduler._project_row = Mock(return_value={"stats_json": "{}"})
+    scheduler._set_project = Mock()
+    error = _NonRetryablePreprocessingError(
+        "Nomic candidate runtime failed.",
+        error_code="nomic_candidate_runtime_failed",
+        failure_details={
+            "failure_stage": "owned_session_entry",
+            "failure_type": "NomicOwnerError",
+            "failure_code": "admitted_session_unavailable",
+            "path": "C:\\private\\document.md",
+        },
+    )
+
+    scheduler._record_project_step_failure_owned("C:\\repo", error, 1.0)
+
+    saved = json.loads(scheduler._set_project.call_args.kwargs["stats_json"])
+    assert saved["last_failure_details"] == {
+        "failure_stage": "owned_session_entry",
+        "failure_type": "NomicOwnerError",
+        "failure_code": "admitted_session_unavailable",
+    }

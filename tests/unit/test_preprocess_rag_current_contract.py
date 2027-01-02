@@ -470,6 +470,39 @@ def test_removed_embedding_qualification_signal_does_not_create_retry_loop(prep,
         assert con.execute("SELECT rag_hash FROM file_refs").fetchone()[0] in ("", None)
 
 
+def test_nomic_runtime_failure_keeps_typed_details_on_nonretryable_error(prep, tmp_path):
+    root = str(tmp_path)
+    text = "cached text"
+    (tmp_path / "module.py").write_text(text, encoding="utf-8")
+    add_pending(prep, root, "module.py")
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    with closing(prep._connect()) as con:
+        con.execute("UPDATE file_refs SET content_hash=? WHERE root=? AND path=?", (digest, root, "module.py"))
+        con.execute("UPDATE source_index SET content_hash=? WHERE root=? AND path=?", (digest, root, "module.py"))
+        con.commit()
+    prep.rag.index_paths_step.return_value = {
+        "success": False,
+        "retryable": False,
+        "error_code": "nomic_candidate_runtime_failed",
+        "error": "Nomic candidate runtime failed.",
+        "failure_stage": "owned_session_entry",
+        "failure_type": "NomicOwnerError",
+        "failure_code": "admitted_session_unavailable",
+    }
+
+    with pytest.raises(_NonRetryablePreprocessingError) as raised:
+        prep._step_rag({"root": root, "workspace": "repo-workspace"})
+
+    assert raised.value.error_code == "nomic_candidate_runtime_failed"
+    assert raised.value.failure_details == {
+        "failure_stage": "owned_session_entry",
+        "failure_type": "NomicOwnerError",
+        "failure_code": "admitted_session_unavailable",
+    }
+    prep._record_progress.assert_not_called()
+    prep._set_project.assert_not_called()
+
+
 @pytest.mark.parametrize("index_preserved", [True, False])
 @pytest.mark.parametrize("retryable", [True, False])
 def test_rag_retry_follows_explicit_retryability_not_preserved_index(prep, tmp_path, index_preserved, retryable):

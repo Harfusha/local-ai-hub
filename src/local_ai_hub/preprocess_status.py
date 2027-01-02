@@ -28,6 +28,34 @@ def _safe_error_class(value: Any) -> str | None:
     return value
 
 
+_NOMIC_FAILURE_STAGES = frozenset({
+    "reservation_claim", "reservation_keepalive", "owner_initialization",
+    "owned_session_entry", "receipt_validation", "route_validation",
+    "document_split", "embedding_dispatch", "vector_validation",
+})
+
+
+def _safe_nomic_failure_details(value: Any) -> dict[str, str] | None:
+    """Retain only bounded typed Nomic failure identifiers, never exception text."""
+    if not isinstance(value, dict):
+        return None
+    stage = value.get("failure_stage")
+    error_type = value.get("failure_type")
+    code = value.get("failure_code")
+    if type(stage) is not str or stage not in _NOMIC_FAILURE_STAGES:
+        return None
+    if (type(error_type) is not str or not error_type.isascii()
+            or not error_type.isidentifier() or not 1 <= len(error_type) <= 48):
+        return None
+    result = {"failure_stage": stage, "failure_type": error_type}
+    if code is not None:
+        if (type(code) is not str or not code.isascii() or not code.isidentifier()
+                or code.lower() != code or not 3 <= len(code) <= 48):
+            return None
+        result["failure_code"] = code
+    return result
+
+
 def _preprocess_error_code(error: Exception) -> str | None:
     """Classify known failures without exposing paths or exception messages."""
     explicit = _safe_error_class(getattr(error, "error_code", None))
@@ -1617,6 +1645,7 @@ def _derive_preprocess_status(
                 stored_error_class = project_stats.pop("last_error_class", None)
                 stored_error_code = project_stats.pop("last_error_code", None)
                 stored_error_at = project_stats.pop("last_error_at", None)
+                stored_failure_details = project_stats.pop("last_failure_details", None)
                 project_stats.pop("last_error", None)
                 project_stats.pop("last_error_short", None)
             else:
@@ -1624,8 +1653,10 @@ def _derive_preprocess_status(
                 stored_error_class = None
                 stored_error_code = None
                 stored_error_at = None
+                stored_failure_details = None
 
             has_error = bool(row["last_error"]) and status_str in {"error", "waiting"}
+            failure_details = _safe_nomic_failure_details(stored_failure_details) if has_error else None
             error_class = _safe_error_class(stored_error_class) if has_error else None
             error_code = ((row["last_error"] if row["last_error"] in {
                                "project_cleanup_pending", "code_index_budget_limited", "project_root_missing",
@@ -1768,6 +1799,7 @@ def _derive_preprocess_status(
                 "status": projected_status, "index_status": status_str, "phase": phase_str,
                 "paused": is_paused_row, "waiting": is_waiting_row or projected_status == "waiting",
                 "error_class": error_class, "error_code": error_code, "error_age_seconds": error_age_seconds,
+                "failure_details": failure_details,
                 # A skipped folder probe cannot establish an access failure.
                 "recovery_action": _project_recovery_action(
                     "unknown" if light_status else status_str, is_paused_row, error_code, unknown_cards, terminal_cards,
