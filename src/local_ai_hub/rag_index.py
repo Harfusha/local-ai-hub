@@ -192,8 +192,8 @@ class RAGIndexMixin(RAGState):
 
         route_options = {"language": language} if language is not None else {}
         if self._nomic_index_selected():
-            from .nomic_managed_retrieval import qualified_nomic_retrieval_route
-            return qualified_nomic_retrieval_route(self.config, operation=operation, **route_options)
+            from .nomic_managed_retrieval import configured_nomic_retrieval_route
+            return configured_nomic_retrieval_route(self.config, operation=operation, **route_options)
         return current_embedding_retrieval_route(self.config, operation=operation, **route_options)
 
     def _embedding_document_route(

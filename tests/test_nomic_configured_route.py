@@ -125,3 +125,24 @@ def test_configured_production_runner_does_not_consult_candidate_qualification(t
     assert seen["expected_model_digest"] == NOMIC_Q5_SHA256
     assert seen["retrieval_route"]["model"] == NOMIC_V2_MOE_MODEL
     assert "qualification_id" not in seen["retrieval_route"]
+
+
+def test_rag_index_uses_configured_nomic_route_without_qualification_receipts(tmp_path, monkeypatch):
+    from local_ai_hub import model_capability_matrix, nomic_managed_retrieval
+    from local_ai_hub.rag_index import RAGIndexMixin
+
+    monkeypatch.setattr(
+        model_capability_matrix,
+        "load_capability_evidence",
+        lambda _config: pytest.fail("configured Nomic route must not request qualification evidence"),
+    )
+    config = _config(tmp_path)
+    probe = type("Probe", (RAGIndexMixin,), {"config": config})()
+
+    route = probe._embedding_retrieval_route("document", language="und")
+
+    assert route == nomic_managed_retrieval.configured_nomic_retrieval_route(
+        config, operation="document", language="und",
+    )
+    assert route is not None
+    assert route["embedding_space_id"]
