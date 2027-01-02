@@ -10,7 +10,6 @@ internal sealed class Wizard : Form
     private static readonly string[] Steps = ["Hardware", "Installation", "Models", "Components", "Coding agents", "Review", "Finish"];
     private const string RecommendedForegroundChoice = "recommended_foreground_models";
     private const string RecommendedSearchChoice = "recommended_search_models";
-    private const string RecommendedLayaChoice = "recommended_laya_model";
     private static readonly Color Ink = Color.FromArgb(22, 38, 48);
     private static readonly Color Muted = Color.FromArgb(75, 96, 107);
     private static readonly Color Accent = Color.FromArgb(0, 100, 103);
@@ -303,6 +302,7 @@ internal sealed class Wizard : Form
         request.Clear();
         foreach (var (key, value) in selection) request[key] = value?.DeepClone();
         request.Remove("profile");
+        Choices.Remove("laya_runtime");
         loadedTarget = Value(request, "install_dir");
         loadedConfig = Value(request, "config");
         inspection = await installer.Request("inspect", request);
@@ -332,16 +332,15 @@ internal sealed class Wizard : Form
         loadedTarget = Value(request, "install_dir");
         loadedConfig = import;
         customize |= Flag(inspection, "existing") || import.Length > 0;
-        if (!Flag(inspection, "existing") && import.Length == 0) ApplyRecommendations(initializeLayaDownloads: true);
+        if (!Flag(inspection, "existing") && import.Length == 0) ApplyRecommendations();
     }
 
-    private void ApplyRecommendations(bool initializeLayaDownloads = false)
+    private void ApplyRecommendations()
     {
         request["backend"] = Value(inspection, "recommended_backend");
         foreach (var (key, value) in inspection!["recommended_choices"]!.AsObject())
             Choices[key] = value?.DeepClone();
-        if (initializeLayaDownloads)
-            Settings["laya_downloads"] = Flag(Choices, "laya_runtime");
+        Choices.Remove("laya_runtime");
     }
 
     private async Task<bool> ReloadTargetIfChanged()
@@ -557,14 +556,9 @@ internal sealed class Wizard : Form
         var search = Checkbox("Download models for search by meaning", Flag(Choices, "download_hf_models"));
         search.Name = RecommendedSearchChoice;
         Add(inference, 3);
-        var hardware = inspection["hardware"];
-        Paragraph($"Profile: {Value(hardware, "profile", "unknown")}. {Value(inspection["recommendation_reasons"], "backend")}");
+        Paragraph(Value(inspection["recommendation_reasons"], "backend"));
         Add(search, 3);
         Paragraph(Value(inspection["recommendation_reasons"], "download_hf_models"));
-        var laya = Checkbox("Prepare Laya assistance and download its model", Flag(Choices, "laya_runtime") && Flag(Settings, "laya_downloads"));
-        laya.Name = RecommendedLayaChoice;
-        Add(laya, 3);
-        Paragraph("Laya is a separate optional assistant with its own model and runtime. This selection is independent of foreground AI and search models.");
         var plannedExtras = inspection["recommended_choices"]!.AsObject()
             .Where(item => item.Key is not ("download_hf_models" or "pull_ollama_models" or "laya_runtime") && Flag(Choices, item.Key))
             .Select(item => Value(Options, item.Key)).ToArray();
@@ -587,8 +581,7 @@ internal sealed class Wizard : Form
             Choices["pull_ollama_models"] = inference.Checked && suggested != "off";
             Choices["download_hf_models"] = search.Checked;
             if (search.Checked) Choices["local_nlp"] = true;
-            Choices["laya_runtime"] = laya.Checked;
-            Settings["laya_downloads"] = laya.Checked;
+            Choices.Remove("laya_runtime");
         };
     }
 
@@ -691,7 +684,7 @@ internal sealed class Wizard : Form
         var refresh = Button("Refresh recommendations");
         refresh.Click += async (_, _) => await Guard(async () => { readPage?.Invoke(); await RefreshModels(); Render(); });
         Add(refresh);
-        var defaults = Button("Use profile recommendations");
+        var defaults = Button("Use recommendations");
         defaults.Click += async (_, _) => await Guard(async () =>
         {
             readPage?.Invoke();
@@ -1100,23 +1093,19 @@ internal sealed class Wizard : Form
             throw new InvalidOperationException("Hardware profile selector must not be shown.");
 
         step = 1;
-        ApplyRecommendations(initializeLayaDownloads: true);
+        ApplyRecommendations();
         Render();
-        if (page.Controls.OfType<ComboBox>().Any(box => box.AccessibleName == "Hardware profile"))
-            throw new InvalidOperationException("Hardware profile selector must not be shown on model setup.");
+        if (page.Controls.Cast<Control>().Any(control => control.Text.Contains("profile", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("Hardware profile wording must not be shown on model setup.");
         var recommendedRequest = request.DeepClone().AsObject();
         var recommendedBackend = Value(inspection, "recommended_backend", "off");
-        var recommendedLaya = Flag(inspection!["recommended_choices"], "laya_runtime");
+        if (page.Controls.Cast<Control>().Any(control => control.Text.Contains("Laya", StringComparison.OrdinalIgnoreCase)) || Flag(Choices, "laya_runtime"))
+            throw new InvalidOperationException("Obsolete Laya model downloads must not be offered.");
         var inference = page.Controls.OfType<CheckBox>().Single(box => box.Name == RecommendedForegroundChoice);
         var search = page.Controls.OfType<CheckBox>().Single(box => box.Name == RecommendedSearchChoice);
-        var laya = page.Controls.OfType<CheckBox>().Single(box => box.Name == RecommendedLayaChoice);
         if (inference.Enabled != (recommendedBackend != "off") || inference.Checked || search.Checked ||
             Flag(Choices, "pull_ollama_models") || Flag(Choices, "download_hf_models"))
             throw new InvalidOperationException("Recommended foreground and search model downloads must remain opt-in.");
-        if (laya.Checked != recommendedLaya || Flag(Choices, "laya_runtime") != recommendedLaya ||
-            Flag(Settings, "laya_downloads") != recommendedLaya)
-            throw new InvalidOperationException("Recommended Laya selection must follow its independent recommendation.");
-
         search.Checked = true;
         readPage?.Invoke();
         if (!Flag(Choices, "download_hf_models") || Flag(Choices, "pull_ollama_models") || Value(request, "backend") != "off")
@@ -1134,18 +1123,10 @@ internal sealed class Wizard : Form
         if (Flag(Choices, "pull_ollama_models") || Value(request, "backend") != "off")
             throw new InvalidOperationException("An unchecked or disabled foreground selection must not provision models.");
 
-        laya.Checked = false;
-        readPage?.Invoke();
-        if (Flag(Choices, "laya_runtime") || Flag(Settings, "laya_downloads") || !Flag(Choices, "download_hf_models"))
-            throw new InvalidOperationException("The Laya opt-out must preserve independent search model choices.");
-        laya.Checked = true;
-        readPage?.Invoke();
-        if (!Flag(Choices, "laya_runtime") || !Flag(Settings, "laya_downloads") || !Flag(Choices, "download_hf_models"))
-            throw new InvalidOperationException("Explicit Laya selection must retain the selected search model choice.");
         search.Checked = false;
         readPage?.Invoke();
-        if (Flag(Choices, "download_hf_models") || !Flag(Choices, "laya_runtime") || !Flag(Settings, "laya_downloads"))
-            throw new InvalidOperationException("The search opt-out must preserve independent Laya selection.");
+        if (Flag(Choices, "download_hf_models"))
+            throw new InvalidOperationException("The search opt-out must remain independent of model provisioning.");
 
         // Render the actual untouched recommendation after exercising opt-in
         // controls. The smoke never carries test choices into later pages.
