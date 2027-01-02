@@ -160,6 +160,30 @@ def mark_managed() -> None:
     MANAGED.write_text(f"managed {time.time()}\n", encoding="utf-8")
 
 
+def _wmi_creation_outcome(result: subprocess.CompletedProcess[bytes]) -> str:
+    """Distinguish a reported creation from a proven ordinary non-start."""
+    if result.returncode != 0:
+        return "unknown"
+    try:
+        receipt = json.loads(result.stdout)
+    except (TypeError, ValueError, UnicodeError):
+        return "unknown"
+    if type(receipt) is not dict or set(receipt) != {"ReturnValue", "ProcessId"}:
+        return "unknown"
+    code, pid = receipt["ReturnValue"], receipt["ProcessId"]
+    if type(code) is not int or not 0 <= code <= 0xffffffff:
+        return "unknown"
+    if code == 0:
+        return "created" if type(pid) is int and 0 < pid <= 0xffffffff else "unknown"
+    if not (pid is None or type(pid) is int and pid == 0):
+        return "unknown"
+    if code in {2, 3}:
+        return "denied"
+    # Win32_Process.Create documents 9 as path not found and 21 as invalid
+    # parameter. Neither starts a process; other failures remain ambiguous.
+    return "not_started" if code in {9, 21} else "unknown"
+
+
 def spawn_detached() -> None:
     if supervisor_pid() > 0:
         return
@@ -169,12 +193,27 @@ def spawn_detached() -> None:
         if powershell and script_path.exists():
             cmdline = _windows_service_command_line()
             script = (
+                "$ErrorActionPreference = 'Stop'; "
                 f"$proc = Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
                 f"-Arguments @{{CommandLine = {_ps_quote(cmdline)}; CurrentDirectory = {_ps_quote(str(ROOT))}}}; "
-                f"exit [int]($proc.ReturnValue)"
+                "[pscustomobject]@{ReturnValue = $proc.ReturnValue; ProcessId = $proc.ProcessId} "
+                "| ConvertTo-Json -Compress"
             )
-            cp = run([powershell, "-NoProfile", "-NonInteractive", "-Command", script], timeout=10.0)
-            if cp.returncode == 0:
+            try:
+                cp = subprocess.run(
+                    [powershell, "-NoProfile", "-NonInteractive", "-Command", script],
+                    timeout=10.0, check=False, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    **hidden_run_kwargs(),
+                )
+                outcome = _wmi_creation_outcome(cp)
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                outcome = "unknown"
+            if outcome == "created":
+                return  # Creation only; wait_for_hub still verifies service readiness.
+            if outcome != "not_started":
+                print(f"WMI supervisor creation {outcome}; detached fallback skipped.", file=sys.stderr)
+                return
+            if supervisor_pid() > 0:
                 return
     env = os.environ.copy()
     env[INSTALL_ROOT_ENV] = str(ROOT)

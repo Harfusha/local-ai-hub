@@ -374,7 +374,25 @@ def test_registered_linux_service_without_systemctl_does_not_confirm_stop(tmp_pa
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows service launcher only")
-def test_wmi_spawn_detached_passes_active_config(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("returncode", "stdout", "outcome", "fallback"), [
+    (0, b'{"ReturnValue":0,"ProcessId":4321}', "created", False),
+    (0, b'', "unknown", False),
+    (0, b'{"ReturnValue":null,"ProcessId":null}', "unknown", False),
+    (0, b'{"ReturnValue":0,"ProcessId":0}', "unknown", False),
+    (0, b'{"ReturnValue":0,"ProcessId":true}', "unknown", False),
+    (0, b'{"ReturnValue":"0","ProcessId":4321}', "unknown", False),
+    (0, b'{"ReturnValue":0}', "unknown", False),
+    (0, b'{"ReturnValue":2,"ProcessId":null}', "denied", False),
+    (0, b'{"ReturnValue":3,"ProcessId":0}', "denied", False),
+    (0, b'{"ReturnValue":8,"ProcessId":0}', "unknown", False),
+    (0, b'{"ReturnValue":9,"ProcessId":0}', "not_started", True),
+    (0, b'{"ReturnValue":21,"ProcessId":null}', "not_started", True),
+    (0, b'{"ReturnValue":9,"ProcessId":4321}', "unknown", False),
+    (1, b'{"ReturnValue":0,"ProcessId":4321}', "unknown", False),
+    (None, b'', "unknown", False),
+])
+def test_wmi_spawn_detached_passes_active_config(tmp_path, monkeypatch, capsys,
+                                                 returncode, stdout, outcome, fallback):
     spec = importlib.util.spec_from_file_location('test_hub_service_wmi', Path(__file__).parents[1] / 'tools' / 'service.py')
     service = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(service)
@@ -394,12 +412,32 @@ def test_wmi_spawn_detached_passes_active_config(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "_ACTIVE_CONFIG_ARG", str(active_config))
     monkeypatch.setenv(service.INSTALL_ROOT_ENV, str(tmp_path / "Stale Runtime Root"))
     monkeypatch.setattr(service.shutil, "which", lambda name: "powershell.exe")
-    monkeypatch.setattr(service, "run", lambda cmd, **kwargs: called.append(cmd) or subprocess.CompletedProcess([], 0))
+    def completed(cmd, **kwargs):
+        called.append(cmd)
+        assert kwargs["stdout"] == subprocess.PIPE and kwargs["stderr"] == subprocess.DEVNULL
+        if returncode is None:
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        result = subprocess.CompletedProcess(cmd, returncode, stdout)
+        assert service._wmi_creation_outcome(result) == outcome
+        return result
+
+    monkeypatch.setattr(service.subprocess, "run", completed)
+    spawn = MagicMock()
+    monkeypatch.setattr(service.subprocess, "Popen", spawn)
 
     service.spawn_detached()
 
     assert len(called) == 1
+    assert spawn.call_count == int(fallback)
+    diagnostic = capsys.readouterr().err
+    if outcome in {"unknown", "denied"}:
+        assert f"WMI supervisor creation {outcome}; detached fallback skipped." in diagnostic
+    else:
+        assert "detached fallback skipped" not in diagnostic
     script = called[0][-1]
+    assert "$ErrorActionPreference = 'Stop'" in script
+    assert "ReturnValue = $proc.ReturnValue; ProcessId = $proc.ProcessId" in script
+    assert "ConvertTo-Json -Compress" in script
     assert service._windows_service_entry_args()[:3] == [
         "-X", "utf8", str(entrypoint)
     ]
