@@ -360,9 +360,9 @@ def test_advisory_semantic_endpoints_do_not_require_quality_evidence(monkeypatch
     features = FeatureSet({**cfg, "_execution_manifest": manifest})
     assert "solve" in features.supported_repo_actions()
     assert "reason" in features.supported_task_actions()
-    # Bounded mutation still requires physical capacity even with a high configured profile.
+    # Work actions follow configured route and flags; physical capacity is checked at dispatch.
     assert features.text_capability_profile == physical_profile
-    assert ("submit" in features.supported_work_actions()) is (physical_profile == "high")
+    assert "submit" in features.supported_work_actions()
     for name in ("semantic_analysis", "cross_file_design"):
         status = features.capability_status()[name]
         assert status["available"] is True

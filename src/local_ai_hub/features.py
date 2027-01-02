@@ -324,13 +324,12 @@ class FeatureSet:
         self.execution_manifest: dict[str, Any] | None = (
             dict(execution_manifest) if isinstance(execution_manifest, dict) else None
         )
-        self.bounded_work_minimum_profile = capability_minimum_profile("local_ai_work", "submit")
-        self.bounded_work_profile_available = capability_profile_available(
-            self.text_capability_profile, self.bounded_work_minimum_profile,
-        )
+        # Compatibility field stays true; dispatch still checks configured route,
+        # explicit feature flags, authority, and request-specific resource admission.
+        self.bounded_work_minimum_profile = ""
+        self.bounded_work_profile_available = True
         self.bounded_work_enabled = bool(
             self.work_orchestrator and self.bounded_work_allowed and self.tasks
-            and self.bounded_work_profile_available
         )
         self.capability_generation = (
             str(self.execution_manifest.get("generation_id", ""))
@@ -423,18 +422,9 @@ class FeatureSet:
             "error_code": "bounded_work_disabled", "terminal": True, "retryable": False,
             "error": f"bounded local work {operation} is disabled in configuration",
         }
-        if not self.bounded_work_profile_available:
-            result.update(
-                error=f"bounded local work {operation} requires an effective {self.bounded_work_minimum_profile} or higher profile",
-                reason="hardware_profile_below_minimum",
-                minimum_profile=self.bounded_work_minimum_profile,
-                effective_profile=self.text_capability_profile,
-            )
         return result
 
     def operation_enabled(self, tool: str, action: str) -> bool:
-        if not capability_profile_available(self.hardware_profile, capability_minimum_profile(tool, action)):
-            return False
         if tool == "local_ai_task" and action == "automation":
             # The broker enforces operator enablement and the concrete target,
             # session and action policy; model evaluation is not authorization.
@@ -560,7 +550,6 @@ class FeatureSet:
                 "semantic_analysis", "advisory_text", "repository_review",
                 "cross_file_design", "vision", "code_generation", "bounded_local_work",
             }
-            minimum = capability_minimum_profile(tool, action)
             definition = capability_definition(tool, action)
             semantic_capability = capability_id in {"semantic_analysis", "repository_review", "cross_file_design"}
             semantic_action = {
@@ -570,17 +559,13 @@ class FeatureSet:
             }.get(capability_id)
             # Evaluation describes prior output quality; feature availability is
             # configuration, and actual provider/resources are checked at dispatch.
-            profile_allowed = capability_profile_available(
-                self.text_capability_profile if complex_capability else self.hardware_profile, minimum,
-            )
-            usable = bool(enabled) and profile_allowed
+            usable = bool(enabled)
             missing_text_route = (
                 (complex_capability and capability_id != "vision" or capability_id == "search_summaries")
                 and self.task_tools_enabled and not self._text_route_configured
             )
             reason = (
-                None if usable else "hardware_profile_below_minimum" if not profile_allowed else
-                "no_configured_local_model" if missing_text_route else
+                None if usable else "no_configured_local_model" if missing_text_route else
                 "feature_disabled"
             )
             evidence_reason: str | None = None
@@ -622,7 +607,6 @@ class FeatureSet:
                 "available": usable,
                 "state": evidence_state,
                 "operational_state": "available" if usable else "feature_disabled",
-                "minimum_profile": minimum,
                 "reason": reason,
                 # Historical evaluation is independent of operational availability.
                 "evidence_reason": evidence_reason,

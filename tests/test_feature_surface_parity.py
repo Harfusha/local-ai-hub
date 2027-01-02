@@ -159,9 +159,8 @@ def test_profile_contract_matches_generated_action_surfaces(profile):
     # checks actual resources; AST review also works without a text route.
     complex_tasks = True
     review = complex_tasks
-    # Bounded mutations retain their effective hardware floor even though
-    # configured advisory text routes remain discoverable on every profile.
-    whole_work = profile in {"balanced", "medium", "high", "max"}
+    # Configured work routes remain visible; execution admission is request-specific.
+    whole_work = True
     assert features.tasks and features.has_any_model() and features.search_summaries
     assert features.complex_text_enabled is complex_tasks
     assert features.bounded_work_enabled is whole_work

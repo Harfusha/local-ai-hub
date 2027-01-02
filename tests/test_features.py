@@ -26,20 +26,23 @@ class FeatureSet(_FeatureSet):
                                      "vision": "fixture-vision"}, **config})
 
 
-def test_registered_profile_minima_apply_to_repo_and_task_actions(monkeypatch):
+def test_legacy_profile_metadata_does_not_gate_repo_or_task_actions(monkeypatch):
     from local_ai_hub import operation_contracts
 
     registry = operation_contracts.CAPABILITY_REGISTRY
-    monkeypatch.setitem(registry["repo.search_summary"], "minimum_profile", "high")
-    monkeypatch.setitem(registry["repo.diff_review"], "minimum_profile", "high")
+    assert all("minimum_profile" not in capability for capability in registry.values())
     low = _FeatureSet({"hardware": {"profile": "low"}, "features": {"search_summaries": True}})
     high = _FeatureSet({"hardware": {"profile": "high"}, "features": {"search_summaries": True}})
-    assert operation_contracts.capability_minimum_profile("local_ai_repo", "search_summaries") == "high"
-    assert operation_contracts.capability_minimum_profile("local_ai_task", "review_diff") == "high"
-    assert not low.operation_enabled("local_ai_repo", "search_summaries")
-    assert high.operation_enabled("local_ai_repo", "search_summaries")
+    assert operation_contracts.capability_minimum_profile("local_ai_repo", "search_summaries") == "cpu"
+    assert operation_contracts.capability_minimum_profile("local_ai_task", "review_diff") == "cpu"
+    assert low.operation_enabled("local_ai_repo", "search_summaries") == high.operation_enabled(
+        "local_ai_repo", "search_summaries"
+    )
     assert low.operation_enabled("local_ai_repo", "search")
-    assert operation_contracts.capability_minimum_profile("local_ai_task", "future_unknown") == "max"
+    assert operation_contracts.capability_minimum_profile("local_ai_task", "future_unknown") == "cpu"
+    assert operation_contracts.capability_minimum_profile("local_ai_work", "submit") == "cpu"
+    assert operation_contracts.capability_profile_available("low", "cpu")
+    assert not low.operation_enabled("local_ai_work", "submit")
 
 
 class TestFeatureSetDefaults:
@@ -74,7 +77,7 @@ class TestFeatureSetDefaults:
 def test_bounded_work_submit_uses_configured_route_and_explicit_optout(profile):
     fs = FeatureSet({"features": {"bounded_local_work": True}, "hardware": {"profile": profile}, "models": {"general": "fixture-text"}})
 
-    assert ("submit" in fs.supported_work_actions()) == (profile in {"balanced", "medium", "high", "max"})
+    assert "submit" in fs.supported_work_actions()
     assert {"status", "wait", "get", "cancel"} <= set(fs.supported_work_actions())
 
 
@@ -152,7 +155,7 @@ def test_automation_uses_one_operator_enable_and_concrete_broker_policy_on_cpu()
     assert "automation" in enabled.supported_task_actions()
     status = enabled.capability_status()["automation"]
     assert status["available"] is True
-    assert status["minimum_profile"] == "cpu"
+    assert "minimum_profile" not in status
     assert status["feature_gate"] is None
     assert "quality_gate" not in status
 
@@ -196,7 +199,7 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     }).capability_status()["bounded_local_work"]
 
     assert low["search_summaries"]["available"] is True
-    assert low["search_summaries"]["minimum_profile"] == "cpu"
+    assert "minimum_profile" not in low["search_summaries"]
     assert low["search_summaries"]["reason"] is None
     assert low["search_summaries"]["state"] == "grey"
     assert low["search_summaries"]["operational_state"] == "available"
@@ -209,7 +212,7 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     # Advisory text is available without a qualification receipt.
     assert {"reason", "review", "second_opinion"}.issubset(balanced_features.supported_task_actions())
     assert balanced["advisory_text"]["available"] is True
-    assert balanced["advisory_text"]["minimum_profile"] == "cpu"
+    assert "minimum_profile" not in balanced["advisory_text"]
     assert "qualified" not in balanced["advisory_text"]
     assert "qualification_required" not in balanced["advisory_text"]
     assert "quality_gate" not in balanced["advisory_text"]
@@ -219,13 +222,13 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     assert "qualified" not in balanced["semantic_analysis"]
     assert balanced["semantic_analysis"]["provider_readiness"] == "not_checked"
     assert balanced["semantic_analysis"]["feature_gate"] is None
-    assert balanced["semantic_analysis"]["minimum_profile"] == "cpu"
+    assert "minimum_profile" not in balanced["semantic_analysis"]
     assert "quality_gate" not in balanced["semantic_analysis"]
     assert balanced["repository_review"]["available"] is True
     assert "qualified" not in balanced["repository_review"]
     assert "quality_gate" not in balanced["repository_review"]
     assert bounded_work["available"] is True
-    assert bounded_work["minimum_profile"] == "balanced"
+    assert "minimum_profile" not in bounded_work
     assert bounded_work["reason"] is None
     assert "qualified" not in bounded_work
 
@@ -240,7 +243,7 @@ def test_configured_repository_model_actions_remain_available_on_low_profile():
     assert {"delegate", "review_diff", "solve"}.issubset(low)
     assert {"delegate", "review_diff", "solve"}.issubset(balanced)
     assert {"delegate", "review_diff", "solve"}.issubset(high)
-    assert low_features.capability_status()["semantic_analysis"]["minimum_profile"] == "cpu"
+    assert "minimum_profile" not in low_features.capability_status()["semantic_analysis"]
 
 
 def test_model_feature_optouts_and_missing_route_still_hide_model_actions():
@@ -254,16 +257,16 @@ def test_model_feature_optouts_and_missing_route_still_hide_model_actions():
     assert not {"delegate", "solve"}.intersection(missing_route.supported_repo_actions())
 
 
-def test_profile_minimum_blocks_runtime_actions(monkeypatch):
+def test_legacy_profile_metadata_does_not_block_configured_runtime_actions(monkeypatch):
     from local_ai_hub import features, http_server, operation_contracts
 
     monkeypatch.setattr(operation_contracts, "capability_minimum_profile", lambda *_args: "high")
     monkeypatch.setattr(features, "capability_minimum_profile", lambda *_args: "high")
-    config = {"hardware": {"profile": "low"}}
+    config = {"hardware": {"profile": "low"}, "models": {"general": "fixture-text"}}
     snapshot = features.FeatureSet(config)
-    assert not ({"delegate", "review_diff", "solve"} & set(snapshot.supported_repo_actions()))
-    assert snapshot.capability_status()["repository_review"]["available"] is False
-    assert http_server._http_hardware_capability_error("/api/review/diff", {}, config) is not None
+    assert {"delegate", "review_diff", "solve"} <= set(snapshot.supported_repo_actions())
+    assert snapshot.capability_status()["repository_review"]["available"] is True
+    assert http_server._http_hardware_capability_error("/api/review/diff", {}, config) is None
     assert "solve" not in features.FeatureSet({**config, "features": {"repo": False}}).supported_repo_actions()
 
 
@@ -608,12 +611,12 @@ def test_high_and_max_tiers_have_parity_without_qualifying_capabilities():
     assert high.supported_rag_actions() == maximum.supported_rag_actions()
     assert high.supported_work_actions() == maximum.supported_work_actions()
     assert high.capability_status() == maximum.capability_status()
-    assert all(capability["minimum_profile"] != "max" for capability in CAPABILITY_REGISTRY.values())
+    assert all("minimum_profile" not in capability for capability in CAPABILITY_REGISTRY.values())
     available = {name for name, capability in high.capability_status().items() if capability["available"]}
     assert available == {
         "advisory_text", "code_generation", "semantic_analysis",
         "repository_review", "cross_file_design", "bounded_assistance", "search_summaries",
-        "vision", "transcription", "embedding_retrieval", "bounded_local_work",
+        "vision", "transcription", "bounded_local_work",
     }
 
 
@@ -788,7 +791,7 @@ class TestBuildGlobalPolicy:
         ]
 
         assert 'local_ai_work(action="submit"' not in disabled
-        assert 'local_ai_work(action="submit"' not in low
+        assert 'local_ai_work(action="submit"' in low
         assert 'local_ai_work(action="submit"' in default
         assert all('local_ai_work(action="submit"' in policy for policy in enabled)
         assert all("current qualified bounded-work route" not in policy for policy in enabled)
@@ -940,7 +943,7 @@ def test_nvidia_hardware_metrics_include_total_and_free_vram(monkeypatch):
             "has_fp4": False,
         }
     ]
-    assert calls[0][1] == "--query-gpu=name,memory.total,memory.free,driver_version,compute_cap"
+    assert calls[0][1] == "--query-gpu=name,memory.total,memory.free,driver_version,compute_cap,uuid"
 
 
 def test_nvidia_hardware_metrics_keep_total_when_free_vram_query_fails(monkeypatch):
@@ -974,8 +977,8 @@ def test_nvidia_hardware_metrics_keep_total_when_free_vram_query_fails(monkeypat
             "has_fp4": False,
         }
     ]
-    assert calls[0][1] == "--query-gpu=name,memory.total,memory.free,driver_version,compute_cap"
-    assert calls[1][1] == "--query-gpu=name,memory.total,driver_version,compute_cap"
+    assert calls[0][1] == "--query-gpu=name,memory.total,memory.free,driver_version,compute_cap,uuid"
+    assert calls[1][1] == "--query-gpu=name,memory.total,driver_version,compute_cap,uuid"
 
 
 def test_nvidia_hardware_rejects_drivers_without_compute_cap_query(monkeypatch):
@@ -994,8 +997,8 @@ def test_nvidia_hardware_rejects_drivers_without_compute_cap_query(monkeypatch):
 
     assert hardware._nvidia() == []
     assert [call[1] for call in calls] == [
-        "--query-gpu=name,memory.total,memory.free,driver_version,compute_cap",
-        "--query-gpu=name,memory.total,driver_version,compute_cap",
+        "--query-gpu=name,memory.total,memory.free,driver_version,compute_cap,uuid",
+        "--query-gpu=name,memory.total,driver_version,compute_cap,uuid",
     ]
 
 

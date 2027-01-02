@@ -17,12 +17,12 @@ from typing import Any, TypeGuard
 from . import __version__
 from .features import FeatureSet
 from .operation_contracts import (
-    ASYNC_JOB_ACTIONS, CAPABILITY_REGISTRY, HARDWARE_PROFILE_ORDER, OPERATION_CONTRACTS,
-    capability_minimum_profile, capability_profile_available, operation_actions, operation_enabled,
+    ASYNC_JOB_ACTIONS, CAPABILITY_REGISTRY, OPERATION_CONTRACTS,
+    operation_actions, operation_enabled,
 )
 
 STATIC_SURFACE_PATH = "/api/capabilities?surface=static"
-STATIC_SURFACE_VERSION = 2
+STATIC_SURFACE_VERSION = 3
 STATIC_SURFACE_MAX_BYTES = 32 * 1024
 
 # Explicit allowlist of primitive derived values used by FeatureSet's
@@ -58,8 +58,7 @@ _LOCAL_POLICY_GATES = (
 
 _KEYS = {
     "success", "surface", "surface_version", "hub_version", "config_revision",
-    "registry_revision", "hardware_profile", "text_capability_profile", "feature_flags",
-    "tool_actions", "async_job_actions",
+    "registry_revision", "feature_flags", "tool_actions", "async_job_actions",
 }
 
 
@@ -102,11 +101,7 @@ def build_static_capability_surface(config: dict[str, Any]) -> tuple[int, dict[s
     if not isinstance(config, dict):
         return _unavailable()
     revision = config.get("_static_capability_config_revision")
-    inventory = config.get("_hardware", {})
-    if (not _revision(revision) or not isinstance(inventory, dict)
-            or inventory.get("inventory_deferred") is True or inventory.get("detection_error")
-            or inventory.get("profile") not in HARDWARE_PROFILE_ORDER
-            or not isinstance(inventory.get("gpus"), list)):
+    if not _revision(revision):
         return _unavailable()
     try:
         # FeatureSet's static projection reads config only, never provider
@@ -119,8 +114,6 @@ def build_static_capability_surface(config: dict[str, Any]) -> tuple[int, dict[s
             "hub_version": __version__,
             "config_revision": revision,
             "registry_revision": static_registry_revision(),
-            "hardware_profile": features.hardware_profile,
-            "text_capability_profile": features.text_capability_profile,
             "feature_flags": {name: getattr(features, attr) for name, attr in _FLAGS.items()},
             "tool_actions": _actions(features),
             "async_job_actions": _job_actions(features),
@@ -153,11 +146,7 @@ def observed_static_config_revision(surface: Any) -> str | None:
                    or not set(rows) <= set(OPERATION_CONTRACTS[tool]["action_order"])
                    for tool, rows in actions.items())
             or type(jobs) is not list or any(type(row) is not str for row in jobs)
-            or len(jobs) != len(set(jobs)) or not set(jobs) <= set(ASYNC_JOB_ACTIONS)
-            or type(surface["hardware_profile"]) is not str
-            or type(surface["text_capability_profile"]) is not str
-            or surface["hardware_profile"] not in HARDWARE_PROFILE_ORDER
-            or surface["text_capability_profile"] not in HARDWARE_PROFILE_ORDER):
+            or len(jobs) != len(set(jobs)) or not set(jobs) <= set(ASYNC_JOB_ACTIONS)):
         return None
     return revision
 
@@ -185,17 +174,8 @@ def apply_static_capability_surface(
             or surface["hub_version"] != __version__ or surface["config_revision"] != local_revision
             or surface["registry_revision"] != registry_revision):
         return None
-    profile, ceiling = surface["hardware_profile"], surface["text_capability_profile"]
-    if (profile not in HARDWARE_PROFILE_ORDER or ceiling not in HARDWARE_PROFILE_ORDER
-            or not capability_profile_available(profile, ceiling)):
-        return None
-    # A configured non-auto requested tier must be preserved. Only the
-    # observed physical ceiling may narrow it.
-    raw_hardware = config.get("hardware", {})
-    requested = raw_hardware.get("profile") if isinstance(raw_hardware, dict) else None
-    requested = requested.strip().lower() if isinstance(requested, str) else None
-    if requested in HARDWARE_PROFILE_ORDER and profile != requested:
-        return None
+    # Legacy profile fields remain wire-compatible during migration, but they
+    # carry no feature authority and are ignored when adopting the projection.
     flags = surface["feature_flags"]
     if (type(flags) is not dict or set(flags) != set(_FLAGS)
             or any(type(value) is not bool for value in flags.values())):
@@ -217,8 +197,6 @@ def apply_static_capability_surface(
         return None
     tasks = flags["task_tools_enabled"] and flags["text_route_configured"]
     complex_text = tasks
-    work_minimum = capability_minimum_profile("local_ai_work", "submit")
-    work_available = capability_profile_available(ceiling, work_minimum)
     if ((flags["task_tools_enabled"] and not flags["task_tool_available"])
             or flags["transcription_task_enabled"] is not flags["task_tools_enabled"]
             or flags["laya"] is not flags["laya_enabled"]
@@ -228,7 +206,7 @@ def apply_static_capability_surface(
             or (flags["vision"] and not flags["task_tools_enabled"])
             or flags["search_summaries"] is not (flags["repo"] and tasks)
             or flags["bounded_work_enabled"] is not (
-                flags["work_orchestrator"] and flags["bounded_work_allowed"] and tasks and work_available
+                flags["work_orchestrator"] and flags["bounded_work_allowed"] and tasks
             )):
         return None
     listed = surface["tool_actions"]
@@ -243,10 +221,6 @@ def apply_static_capability_surface(
     projected = copy(features)
     for name, value in flags.items():
         setattr(projected, _FLAGS[name], value)
-    projected.hardware_profile = profile
-    projected.text_capability_profile = ceiling
-    projected.bounded_work_minimum_profile = work_minimum
-    projected.bounded_work_profile_available = work_available
     projected.assist_kinds = ("classify", "extract", "summarize") if tasks else ()
     projected.code_generation_actions = ("complete_code", "scaffold", "speculative_draft") if complex_text else ()
     # The receipt intentionally carries no model names. Do not invent a

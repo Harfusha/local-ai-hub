@@ -64,10 +64,10 @@ def test_current_bounded_work_route_keeps_bounded_mode_schema():
     assert submit["properties"]["mode"] == {"type": "string", "const": "bounded"}
 
 
-def test_bounded_work_actions_follow_effective_profile_and_explicit_permission_not_manifest():
+def test_bounded_work_actions_follow_configured_route_and_explicit_permission():
     actions = [FeatureSet(_config(profile)).supported_work_actions() for profile in ("low", "balanced", "medium", "high", "max")]
-    assert "submit" not in actions[0] and "continue" not in actions[0]
-    assert all("submit" in value and "continue" in value for value in actions[1:])
+    assert all("submit" in value and "continue" in value for value in actions)
+    assert all(value == actions[0] for value in actions)
     assert all({"status", "wait", "get", "cancel"}.issubset(value) for value in actions)
     assert FeatureSet(_config("high", qualified=True)).supported_work_actions() == actions[-1]
 
@@ -188,7 +188,7 @@ def test_bounded_command_allowlist_does_not_need_duplicate_test_build_flags(tmp_
 
 
 @pytest.mark.parametrize("action", ["submit", "continue"])
-def test_http_work_route_accepts_enabled_work_on_each_profile(action):
+def test_http_work_route_accepts_enabled_work_independent_of_legacy_profile(action):
     from local_ai_hub.http_server import _http_hardware_capability_error
 
     config = _config("high")
@@ -197,6 +197,6 @@ def test_http_work_route_accepts_enabled_work_on_each_profile(action):
         request["mode"] = "bounded"
     assert _http_hardware_capability_error("/api/work-orders", request, config) is None
     low = _http_hardware_capability_error("/api/work-orders", request, _config("low"))
-    assert low["error_code"] == "bounded_work_disabled" and low["reason"] == "hardware_profile_below_minimum"
+    assert low is None
     assert _http_hardware_capability_error("/api/work-orders", request, {**config, "hardware": {"profile": "max"}}) is None
     assert _http_hardware_capability_error("/api/work-orders", {"action": "get"}, config) is None

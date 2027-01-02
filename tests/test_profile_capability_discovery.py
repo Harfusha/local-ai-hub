@@ -108,7 +108,7 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
         self.assertEqual(status["code_generation"]["available"], complex)
         self.assertEqual(status["bounded_local_work"]["available"], fs.bounded_work_enabled)
         self.assertEqual(status["advisory_text"]["provider_readiness"], "not_checked")
-        self.assertEqual(status["advisory_text"]["minimum_profile"], "cpu")
+        self.assertNotIn("minimum_profile", status["advisory_text"])
         if not complex:
             self.assertFalse(fs.subagents)
             self.assertEqual(fs.vision, explicit_vision)

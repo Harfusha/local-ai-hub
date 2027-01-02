@@ -298,70 +298,70 @@ HARDWARE_PROFILE_ORDER = ("cpu", "integrated", "low", "balanced", "medium", "hig
 _HARDWARE_PROFILE_RANK = {name: rank for rank, name in enumerate(HARDWARE_PROFILE_ORDER)}
 CAPABILITY_REGISTRY: dict[str, dict[str, Any]] = {
     "repo.search_summary": {
-        "operations": (("local_ai_repo", "search_summaries"),), "minimum_profile": "cpu",
+        "operations": (("local_ai_repo", "search_summaries"),),
         "backend": "local_model", "authority": "advisory",
         "unavailable_reason": "tasks_disabled",
     },
     "repo.diff_review": {
-        "operations": (("local_ai_repo", "review_diff"), ("local_ai_task", "review_diff")), "minimum_profile": "cpu",
+        "operations": (("local_ai_repo", "review_diff"), ("local_ai_task", "review_diff")), 
         "backend": "local_model", "authority": "advisory",
         "unavailable_reason": "tasks_disabled",
     },
     "repo.solve": {
-        "operations": (("local_ai_repo", "solve"),), "minimum_profile": "cpu",
+        "operations": (("local_ai_repo", "solve"),),
         "backend": "local_model", "authority": "advisory",
         "unavailable_reason": "tasks_disabled",
     },
     "task.semantic_analysis": {
-        "operations": (("local_ai_repo", "delegate"),), "minimum_profile": "cpu",
+        "operations": (("local_ai_repo", "delegate"),),
         "backend": "local_model", "authority": "advisory",
         "unavailable_reason": "tasks_disabled",
     },
     "task.advisory_text": {
         "operations": tuple(("local_ai_task", action) for action in (
             "delegate", "explore", "reason", "review", "second_opinion", "continue", "batch"
-        )), "minimum_profile": "cpu", "backend": "local_model", "authority": "advisory",
+        )), "backend": "local_model", "authority": "advisory",
         "advisory_only": True, "unavailable_reason": "tasks_disabled",
     },
     "task.async_submission": {
-        "operations": (("local_ai_task", "submit"),), "minimum_profile": "cpu",
+        "operations": (("local_ai_task", "submit"),),
         "backend": "local_job_queue", "authority": "queued_advisory",
         "unavailable_reason": "tasks_disabled",
     },
     "task.bounded_assistance": {
-        "operations": (("local_ai_task", "assist"),), "minimum_profile": "cpu",
+        "operations": (("local_ai_task", "assist"),),
         "backend": "local_model", "authority": "advisory",
         "advisory_only": True,
         "unavailable_reason": "tasks_disabled",
     },
     "task.vision": {
-        "operations": (("local_ai_task", "vision"),), "minimum_profile": "cpu",
+        "operations": (("local_ai_task", "vision"),),
         "backend": "vision_model", "authority": "advisory", "advisory_only": True,
         "unavailable_reason": "tasks_disabled",
     },
     "task.transcription": {
-        "operations": (("local_ai_task", "transcribe"),), "minimum_profile": "cpu",
+        "operations": (("local_ai_task", "transcribe"),),
         "backend": "local_whisper", "authority": "advisory", "advisory_only": True,
         "unavailable_reason": "tasks_disabled",
     },
     "task.code_generation": {
         "operations": tuple(("local_ai_task", action) for action in (
             "complete_code", "scaffold", "speculative_draft"
-        )) + (("local_ai_repo", "generate_tests"), ("local_ai_repo", "generate_tests_for_diff")), "minimum_profile": "cpu", "backend": "local_model", "authority": "proposal",
+        )) + (("local_ai_repo", "generate_tests"), ("local_ai_repo", "generate_tests_for_diff")), "backend": "local_model", "authority": "proposal",
         "unavailable_reason": "tasks_disabled",
     },
     "task.speculative_lint": {
         "operations": (("local_ai_task", "speculative_lint"),),
-        "minimum_profile": "cpu", "backend": "local_command", "authority": "local_validation",
+        "backend": "local_command", "authority": "local_validation",
         "feature_gate": "speculative_lint", "unavailable_reason": "speculative_lint_disabled",
     },
     "task.automation": {
-        "operations": (("local_ai_task", "automation"),), "minimum_profile": "cpu",
+        "operations": (("local_ai_task", "automation"),),
         "backend": "browser_automation", "authority": "explicitly_authorized_action",
         "unavailable_reason": "automation_disabled",
     },
     "work.bounded_submission": {
-        "operations": (("local_ai_work", "submit"), ("local_ai_work", "continue")), "minimum_profile": "balanced",
+        "operations": (("local_ai_work", "submit"), ("local_ai_work", "continue")), 
         "backend": "local_model", "authority": "bounded_mutation",
         "feature_gate": "bounded_local_work",
         "unavailable_reason": "bounded_local_work_disabled",
@@ -374,15 +374,8 @@ _CAPABILITY_BY_OPERATION = {
 }
 
 def capability_minimum_profile(tool: str, action: str) -> str:
-    """Return the minimum effective hardware profile for an operation action."""
-    capability_id = _CAPABILITY_BY_OPERATION.get((tool, action))
-    if capability_id is not None:
-        minimum = CAPABILITY_REGISTRY[capability_id].get("minimum_profile")
-        return minimum if isinstance(minimum, str) and minimum in _HARDWARE_PROFILE_RANK else "max"
-    # Unclassified known operations are cheap by default. Unknown task actions
-    # require an explicit policy before they can be exposed.
-    if tool == "local_ai_task" and action not in _TASK_ACTIONS:
-        return "max"
+    """Legacy compatibility value; hardware labels no longer gate operations."""
+    del tool, action
     return "cpu"
 
 
@@ -400,11 +393,9 @@ def capability_feature_gate(tool: str, action: str) -> str | None:
 
 
 def capability_profile_available(profile: Any, minimum_profile: str) -> bool:
-    """Fail closed for unknown profile names and compare known tier ceilings."""
-    if not isinstance(profile, str) or profile not in _HARDWARE_PROFILE_RANK:
-        profile = "cpu"
-    minimum = minimum_profile if minimum_profile in _HARDWARE_PROFILE_RANK else "max"
-    return _HARDWARE_PROFILE_RANK[profile] >= _HARDWARE_PROFILE_RANK[minimum]
+    """Legacy compatibility shim; callers must use capability and resource checks."""
+    del profile, minimum_profile
+    return True
 _REPO_CONDITIONAL_ROOT_ACTIONS = frozenset({"review_diff", "skeletonize", "preprocess_status"})
 
 
@@ -3013,10 +3004,9 @@ def _status_output_variants(action: str) -> list[dict[str, Any]]:
                         "available": {"type": "boolean"},
                         "state": {"type": "string", "enum": ["green", "amber", "red", "grey"]},
                         "operational_state": {"type": "string", "enum": [
-                            "available", "profile_blocked", "feature_disabled", "runtime_not_ready",
+                            "available", "feature_disabled", "runtime_not_ready",
                             "backend_unavailable", "model_unavailable",
                         ]},
-                        "minimum_profile": {"type": "string", "enum": list(HARDWARE_PROFILE_ORDER)},
                         "reason": {"type": ["string", "null"]},
                         "evidence_reason": {"type": ["string", "null"]},
                         "backend": {"type": "string"},

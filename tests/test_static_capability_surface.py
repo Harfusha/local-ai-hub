@@ -81,7 +81,7 @@ def test_static_route_uses_existing_authorization_and_never_full_diagnostics(tmp
     assert calls == ["full-diagnostics"] and trace == ["/api/capabilities"]
 
 
-@pytest.mark.parametrize("vram,models,submit", [(4096, True, False), (16384, False, False), (16384, True, True)])
+@pytest.mark.parametrize("vram,models,submit", [(4096, True, True), (16384, False, False), (16384, True, True)])
 def test_static_surface_round_trip_over_http(tmp_path, monkeypatch, vram, models, submit):
     from http.server import ThreadingHTTPServer
     from threading import Thread
@@ -197,30 +197,23 @@ def test_observed_dispatch_profile_keeps_configured_cpu_minimum_routes(tmp_path,
                                   declared='[models]\nprimary="explicit-text"\n')
     assert FeatureSet(local).complex_text_enabled
     status, projection = build_static_capability_surface(server)
-    assert status == 200 and projection["hardware_profile"] == "high"
-    assert projection["text_capability_profile"] == "low"
+    assert status == 200
+    assert "hardware_profile" not in projection and "text_capability_profile" not in projection
     restored = apply_static_capability_surface(local, FeatureSet(local), projection)
     assert restored is not None and restored.tasks and restored.complex_text_enabled
     assert "assist" in restored.supported_task_actions()
     assert "reason" in restored.supported_task_actions()
     assert "complete_code" in restored.supported_task_actions()
     assert "review_diff" in restored.supported_repo_actions()
-    assert not restored.bounded_work_profile_available
-    assert not restored.bounded_work_enabled
-    assert set(restored.supported_work_actions()) == {"status", "wait", "get", "cancel"}
-    # Bounded work is the one observed profile gate here: text advisory and
-    # source review remain configured, but new work needs at least balanced.
-    from local_ai_hub.operation_contracts import capability_minimum_profile
+    assert restored.bounded_work_profile_available
+    assert restored.bounded_work_enabled
+    assert "submit" in restored.supported_work_actions()
     observed = FeatureSet(server)
-    assert restored.bounded_work_minimum_profile == capability_minimum_profile("local_ai_work", "submit") == "balanced"
-    assert restored.bounded_work_profile_available is observed.bounded_work_profile_available is False
-    assert restored.bounded_work_enabled is observed.bounded_work_enabled is False
-    assert restored.supported_work_actions() == observed.supported_work_actions() == ["status", "wait", "get", "cancel"]
-    assert restored.bounded_work_admission_error("submit")["reason"] == "hardware_profile_below_minimum"
-    assert restored.bounded_work_admission_error("submit")["effective_profile"] == "low"
+    assert restored.bounded_work_enabled is observed.bounded_work_enabled
+    assert restored.supported_work_actions() == observed.supported_work_actions()
     assert restored.async_job_action_enabled("review_diff")
     tampered = deepcopy(projection)
-    tampered["feature_flags"]["bounded_work_enabled"] = True
+    tampered["feature_flags"]["bounded_work_enabled"] = False
     assert apply_static_capability_surface(local, FeatureSet(local), tampered) is None
 
     forged = deepcopy(projection)
@@ -232,7 +225,7 @@ def test_observed_dispatch_profile_keeps_configured_cpu_minimum_routes(tmp_path,
 @pytest.mark.parametrize("change", [
     "version", "registry", "revision", "unknown_field", "unknown_flag",
     "invalid_flag", "unknown_tool", "unknown_action", "reordered_actions",
-    "missing_action", "wrong_job_actions", "profile_mismatch", "invalid_ceiling",
+    "missing_action", "wrong_job_actions",
     "inconsistent_tier", "inconsistent_route", "policy_broadened", "duplicate_job",
 ])
 def test_projection_rejects_mismatched_malformed_receipt_without_mutating_base(tmp_path, monkeypatch, change):
@@ -255,14 +248,26 @@ def test_projection_rejects_mismatched_malformed_receipt_without_mutating_base(t
     elif change == "reordered_actions": candidate["tool_actions"]["local_ai_task"].reverse()
     elif change == "missing_action": candidate["tool_actions"]["local_ai_task"].pop()
     elif change == "wrong_job_actions": candidate["async_job_actions"] = []
-    elif change == "profile_mismatch": candidate["hardware_profile"] = "max"
-    elif change == "invalid_ceiling": candidate["text_capability_profile"] = "max"
     elif change == "inconsistent_tier": candidate["feature_flags"]["complex_text_enabled"] = False
     elif change == "inconsistent_route": candidate["feature_flags"]["text_route_configured"] = False
     elif change == "policy_broadened": candidate["feature_flags"]["coord"] = True
     elif change == "duplicate_job": candidate["async_job_actions"].append(candidate["async_job_actions"][0])
     assert apply_static_capability_surface(local, base, candidate) is None
     assert vars(base) == original
+
+
+def test_legacy_profile_metadata_does_not_change_static_actions(tmp_path, monkeypatch):
+    from local_ai_hub.static_capability_surface import apply_static_capability_surface, build_static_capability_surface
+
+    _, _, local, server = _configs(tmp_path, monkeypatch, actual_vram=4096,
+                                  declared='[models]\nprimary="explicit-text"\n')
+    status, projection = build_static_capability_surface(server)
+    assert status == 200
+    baseline = apply_static_capability_surface(local, FeatureSet(local), projection)
+    assert baseline is not None
+    altered = deepcopy(projection)
+    altered["hardware_profile"] = "max"
+    assert apply_static_capability_surface(local, FeatureSet(local), altered) is None
 
 
 def test_registry_fingerprint_once_per_process_and_optional_failure_is_neutral(tmp_path, monkeypatch):
@@ -284,7 +289,7 @@ def test_registry_fingerprint_once_per_process_and_optional_failure_is_neutral(t
 
 
 @pytest.mark.parametrize("kind", ["deferred", "missing_revision", "no_inventory", "failed_inventory"])
-def test_missing_actual_projection_never_promotes_model_actions(tmp_path, monkeypatch, kind):
+def test_static_projection_survives_unknown_hardware_inventory(tmp_path, monkeypatch, kind):
     from local_ai_hub.static_capability_surface import build_static_capability_surface
     _, _, local, server = _configs(tmp_path, monkeypatch)
     candidate = deepcopy(local if kind == "deferred" else server)
@@ -292,5 +297,11 @@ def test_missing_actual_projection_never_promotes_model_actions(tmp_path, monkey
     elif kind == "no_inventory": candidate["_hardware"].pop("gpus")
     elif kind == "failed_inventory": candidate["_hardware"]["detection_error"] = "private-exception"
     status, result = build_static_capability_surface(candidate)
-    assert status == 503 and result["success"] is False
-    assert "tool_actions" not in result and "private-exception" not in json.dumps(result)
+    if kind == "missing_revision":
+        assert status == 503 and result["success"] is False
+        assert "tool_actions" not in result
+    else:
+        assert status == 200 and result["success"] is True
+        assert "tool_actions" in result
+        assert "hardware_profile" not in result and "text_capability_profile" not in result
+    assert "private-exception" not in json.dumps(result)
