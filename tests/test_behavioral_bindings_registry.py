@@ -54,3 +54,23 @@ def test_source_snapshot_includes_gate_and_registry(tmp_path, monkeypatch):
     gate_path.write_text("# gate", encoding="utf-8")
     registry_path.write_text("# changed", encoding="utf-8")
     assert not registry.bindings_unchanged()
+
+
+def test_executable_binding_source_is_rejected_without_running(tmp_path, monkeypatch):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    registry_path = tools / "behavioral_bindings_registry.py"
+    registry_path.write_text("# registry", encoding="utf-8")
+    (tools / "behavioral_surface_gate.py").write_text("# gate", encoding="utf-8")
+    marker = tmp_path / "executed"
+    (tools / "behavioral_bindings_example.py").write_text(
+        f'from pathlib import Path\nPath({str(marker)!r}).write_text("ran")\n'
+        'REVIEWED = {"op": ("selector", "marker", "claim")}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(registry, "__file__", str(registry_path))
+    monkeypatch.setattr(registry, "_LOADED_SNAPSHOT", None)
+
+    with pytest.raises(ValueError, match="only literal assignments"):
+        registry.load_reviewed({})
+    assert not marker.exists()
