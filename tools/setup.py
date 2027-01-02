@@ -6939,9 +6939,13 @@ def _llmfit_estimates(requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for item in requests:
         result_row = {**item, "status": "unknown"}
         try:
+            required = ("runtime", "format", "context", "quantization")
+            missing = [key for key in required if item.get(key) is None]
+            if missing:
+                raise ValueError(f"exact_{'_'.join(missing)}_metadata_missing")
             result = run_llmfit(
-                "plan", model=item["model"], context=item.get("context"),
-                quantization=item.get("quantization"),
+                "recommend", model=item["model"], context=item["context"],
+                quantization=item["quantization"], runtime=item["runtime"], format=item["format"],
             )
             if not isinstance(result, dict) or result.get("source") != "llmfit" or result.get("advisory_only") is not True:
                 raise ValueError("unexpected_adapter_result")
@@ -6953,18 +6957,35 @@ def _llmfit_estimates(requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
             returned_model = returned_request.get("model", returned_request.get("model_id"))
             if returned_model != item["model"]:
                 raise ValueError("model_identity_missing_or_mismatched")
-            for input_key, returned_key in (("context", "context"), ("quantization", "quantization")):
+            for input_key, returned_key in (("runtime", "runtime"), ("format", "format"),
+                                             ("context", "context"), ("quantization", "quantization")):
                 expected = item.get(input_key)
                 if expected is not None and returned_request.get(returned_key) != expected:
                     raise ValueError(f"{input_key}_mismatch")
+            model = result.get("model")
+            if not isinstance(model, dict) or model.get("name") != item["model"]:
+                raise ValueError("model_identity_missing_or_mismatched")
+            if (model.get("estimated_runtime") != item["runtime"] or model.get("format") != item["format"]
+                    or model.get("effective_context_length") != item["context"]
+                    or model.get("quantization") != item["quantization"]):
+                raise ValueError("model_runtime_format_context_or_quantization_mismatch")
             result_row.update({
                 "status": "advisory_estimate",
                 "cli_version": result["cli_version"],
                 "advisory_only": True,
                 "request": returned_request,
-                "current": result.get("current"),
-                "run_paths": result.get("run_paths", []),
-                "estimates": result.get("estimates", {}),
+                "identity": {
+                    "model": model["name"], "runtime": model["estimated_runtime"],
+                    "format": model["format"], "context": model["effective_context_length"],
+                    "quantization": model["quantization"],
+                },
+                "estimates": {
+                    "memory_required_gb": model["estimated_memory_gb"],
+                    "memory_available_gb": model["scored_memory_pool_gb"],
+                    "estimated_tps": model["estimated_tps"],
+                    "estimate_confidence": model["estimate_confidence"],
+                    "disk_size_gb": model["disk_size_gb"],
+                },
             })
         except Exception as exc:
             result_row["reason"] = str(exc) or type(exc).__name__
@@ -6985,10 +7006,16 @@ def _llmfit_plan_requests(
         row: dict[str, Any] = {"source": "Ollama", "model": model}
         context = route.get("context_length")
         quantization = route.get("quantization")
+        runtime = route.get("runtime")
+        model_format = route.get("format")
         if type(context) is int and context > 0:
             row["context"] = context
         if isinstance(quantization, str) and quantization:
             row["quantization"] = quantization
+        if isinstance(runtime, str) and runtime:
+            row["runtime"] = runtime
+        if isinstance(model_format, str) and model_format:
+            row["format"] = model_format
         requests.append(row)
     llama = cfg.get("llama_cpp", {})
     model_routes = llama.get("models", {}) if isinstance(llama, dict) else {}
@@ -7000,10 +7027,16 @@ def _llmfit_plan_requests(
         row = {"source": "Native CUDA", "model": model}
         context = route.get("context_length")
         quantization = route.get("quantization")
+        runtime = route.get("runtime", "llamacpp")
+        model_format = route.get("format", "gguf")
         if type(context) is int and context > 0:
             row["context"] = context
         if isinstance(quantization, str) and quantization:
             row["quantization"] = quantization
+        if isinstance(runtime, str) and runtime:
+            row["runtime"] = runtime
+        if isinstance(model_format, str) and model_format:
+            row["format"] = model_format
         requests.append(row)
     return requests
 

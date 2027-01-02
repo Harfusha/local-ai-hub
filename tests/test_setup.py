@@ -440,18 +440,19 @@ def test_setup_plan_uses_exact_managed_metadata_for_advisory_llmfit_estimate(mon
 
     calls = []
 
-    def fake_plan(command, **kwargs):
+    def fake_recommend(command, **kwargs):
         calls.append((command, kwargs))
         return {
             "source": "llmfit", "cli_version": "1.1.28", "advisory_only": True,
-            "request": {"model": kwargs["model"], "context": kwargs["context"],
-                        "quantization": kwargs["quantization"]},
-            "current": {"fit_level": "good", "run_mode": "gpu"},
-            "run_paths": [{"path": "gpu", "fit_level": "good"}],
-            "estimates": {"disk_size_gb": 8.0},
+            "request": {key: kwargs[key] for key in ("model", "runtime", "format", "context", "quantization")},
+            "model": {"name": kwargs["model"], "estimated_runtime": kwargs["runtime"],
+                      "format": kwargs["format"], "effective_context_length": kwargs["context"],
+                      "quantization": kwargs["quantization"], "estimated_memory_gb": 9.0,
+                      "scored_memory_pool_gb": 12.0, "estimated_tps": 42.0,
+                      "estimate_confidence": "estimated", "disk_size_gb": 8.0},
         }
 
-    monkeypatch.setattr(llmfit_adapter, "run_llmfit", fake_plan)
+    monkeypatch.setattr(llmfit_adapter, "run_llmfit", fake_recommend)
     monkeypatch.setattr(llama_cpp_runtime, "llama_cpp_managed_selected", lambda _cfg: True)
     monkeypatch.setattr(setup, "_configured_ollama_model_candidates", lambda _cfg: [])
     monkeypatch.setattr(setup, "ollama_setup_required", lambda _cfg: False)
@@ -469,15 +470,19 @@ def test_setup_plan_uses_exact_managed_metadata_for_advisory_llmfit_estimate(mon
         cfg, requested_ollama_models=[], requested_managed_models=["fixture/model"],
     )
 
-    assert calls == [("plan", {"model": "fixture/model", "context": 8192, "quantization": "Q4_K_M"})]
+    assert calls == [("recommend", {"model": "fixture/model", "context": 8192, "quantization": "Q4_K_M",
+                                     "runtime": "llamacpp", "format": "gguf"})]
     assert plan["advisory_estimates"] == [{
         "source": "Native CUDA", "model": "fixture/model", "context": 8192,
-        "quantization": "Q4_K_M", "status": "advisory_estimate", "cli_version": "1.1.28",
+        "quantization": "Q4_K_M", "runtime": "llamacpp", "format": "gguf",
+        "status": "advisory_estimate", "cli_version": "1.1.28",
         "advisory_only": True,
-        "request": {"model": "fixture/model", "context": 8192, "quantization": "Q4_K_M"},
-        "current": {"fit_level": "good", "run_mode": "gpu"},
-        "run_paths": [{"path": "gpu", "fit_level": "good"}],
-        "estimates": {"disk_size_gb": 8.0},
+        "request": {"model": "fixture/model", "runtime": "llamacpp", "format": "gguf",
+                    "context": 8192, "quantization": "Q4_K_M"},
+        "identity": {"model": "fixture/model", "runtime": "llamacpp", "format": "gguf",
+                     "context": 8192, "quantization": "Q4_K_M"},
+        "estimates": {"memory_required_gb": 9.0, "memory_available_gb": 12.0,
+                      "estimated_tps": 42.0, "estimate_confidence": "estimated", "disk_size_gb": 8.0},
     }]
     assert plan["runtime_admission"] == "not_evaluated"
 
@@ -487,7 +492,8 @@ def test_setup_plan_uses_exact_managed_metadata_for_advisory_llmfit_estimate(mon
     [
         ({"model": "other/model", "context": 8192, "quantization": "Q4_K_M"}, "model_identity_missing_or_mismatched"),
         ({"context": 8192, "quantization": "Q4_K_M"}, "model_identity_missing_or_mismatched"),
-        ({"model": "fixture/model", "context": 8192, "quantization": "Q5_K_M"}, "quantization_mismatch"),
+        ({"model": "fixture/model", "runtime": "llamacpp", "format": "gguf",
+          "context": 8192, "quantization": "Q5_K_M"}, "quantization_mismatch"),
     ],
 )
 def test_setup_plan_keeps_llmfit_identity_or_quantization_mismatch_unknown(
@@ -495,10 +501,15 @@ def test_setup_plan_keeps_llmfit_identity_or_quantization_mismatch_unknown(
 ):
     from local_ai_hub import llama_cpp_runtime, llmfit_adapter
 
-    monkeypatch.setattr(llmfit_adapter, "run_llmfit", lambda *_args, **_kwargs: {
-        "source": "llmfit", "cli_version": "1.1.28", "advisory_only": True,
-        "request": returned_request, "current": {"fit_level": "perfect", "run_mode": "gpu"},
-    })
+    def fake_mismatch(*_args, **kwargs):
+        model = {"name": "fixture/model", "estimated_runtime": kwargs["runtime"], "format": kwargs["format"],
+                 "effective_context_length": kwargs["context"], "quantization": kwargs["quantization"],
+                 "estimated_memory_gb": 9.0, "scored_memory_pool_gb": 12.0, "estimated_tps": 42.0,
+                 "estimate_confidence": "estimated", "disk_size_gb": 8.0}
+        return {"source": "llmfit", "cli_version": "1.1.28", "advisory_only": True,
+                "request": returned_request, "model": model}
+
+    monkeypatch.setattr(llmfit_adapter, "run_llmfit", fake_mismatch)
     monkeypatch.setattr(llama_cpp_runtime, "llama_cpp_managed_selected", lambda _cfg: True)
     monkeypatch.setattr(setup, "_configured_ollama_model_candidates", lambda _cfg: [])
     monkeypatch.setattr(setup, "ollama_setup_required", lambda _cfg: False)
@@ -530,7 +541,7 @@ def test_setup_plan_records_unavailable_llmfit_as_unknown(monkeypatch):
     cfg = {
         "features": {"pull_models_during_setup": True}, "models": {}, "ollama": {},
         "llama_cpp": {"mode": "on", "backend": "cuda", "managed_model_logicals": ["fixture/model"],
-                      "models": {"fixture/model": {}}},
+                      "models": {"fixture/model": {"context_length": 8192, "quantization": "Q4_K_M"}}},
     }
 
     plan = setup.build_setup_model_plan(cfg, requested_ollama_models=[], requested_managed_models=["fixture/model"])

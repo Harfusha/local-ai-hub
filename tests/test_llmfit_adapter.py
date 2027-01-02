@@ -158,6 +158,8 @@ def test_local_runner_uses_exact_argv_and_no_shell_for_each_allowed_command(monk
 
     outputs = [
         b'llmfit 1.1.28\n',
+        json.dumps(_document()).encode(),
+        b'llmfit 1.1.28\n',
         json.dumps({"request": {"context": 8192}, "current": {"fit_level": "good", "run_mode": "gpu"},
                     "run_paths": [], "upgrade_deltas": []}).encode(),
         b'llmfit 1.1.28\n',
@@ -183,12 +185,23 @@ def test_local_runner_uses_exact_argv_and_no_shell_for_each_allowed_command(monk
         return Proc(outputs.pop(0))
 
     monkeypatch.setattr(adapter.subprocess, "Popen", fake_popen)
+    recommended = adapter.run_llmfit(
+        "recommend", model="fixture/model", context=8192, quantization="Q4_K_M",
+        runtime="llamacpp", format="gguf",
+    )
     plan = adapter.run_llmfit("plan", model="fixture/model", context=8192, quantization="Q4_K_M")
     concurrency = adapter.run_llmfit("concurrency", model="fixture/model")
     storage = adapter.run_llmfit("storage", keep=2, selection="largest")
 
+    assert recommended["advisory_only"] and recommended["model"]["name"] == "fixture/model"
+    assert recommended["request"] == {
+        "model": "fixture/model", "runtime": "llamacpp", "format": "gguf",
+        "context": 8192, "quantization": "Q4_K_M",
+    }
     assert plan["advisory_only"] and concurrency["advisory_only"] and storage["advisory_only"]
     assert [call[0] for call in calls] == [
+        ["llmfit", "--version"],
+        ["llmfit", "recommend", "--json", "--codes", "--models", "fixture/model", "--max-context", "8192"],
         ["llmfit", "--version"],
         ["llmfit", "plan", "fixture/model", "--context", "8192", "--quant", "Q4_K_M", "--json", "--codes"],
         ["llmfit", "--version"],
@@ -198,6 +211,39 @@ def test_local_runner_uses_exact_argv_and_no_shell_for_each_allowed_command(monk
     ]
     assert all(call[1] is False and call[2] == adapter.subprocess.PIPE for call in calls)
     assert all(call[3] == adapter.subprocess.DEVNULL for call in calls)
+
+
+@pytest.mark.parametrize("mutation,expected", [
+    (lambda doc: doc["models"].append(dict(doc["models"][0])), "exactly the selected model"),
+    (lambda doc: doc["models"][0].update(runtime="mlx"), "runtime or format mismatch"),
+    (lambda doc: doc["models"][0].update(quantization="Q5_K_M"), "quantization mismatch"),
+    (lambda doc: doc["models"][0].update(effective_context_length=4096), "context mismatch"),
+])
+def test_exact_recommendation_rejects_mismatched_identity(monkeypatch, mutation, expected):
+    import io
+    from local_ai_hub import llmfit_adapter as adapter
+
+    document = _document()
+    mutation(document)
+
+    class Proc:
+        def __init__(self, data): self.stdout = io.BytesIO(data)
+        def wait(self, timeout=None): return 0
+        def kill(self): raise AssertionError("unexpected kill")
+
+    monkeypatch.setattr(adapter.subprocess, "Popen", lambda argv, **_kwargs: Proc(
+        b"llmfit 1.1.28\n" if argv[-1] == "--version" else json.dumps(document).encode()
+    ))
+    with pytest.raises(LlmfitAdapterError, match=expected):
+        adapter.run_llmfit("recommend", model="fixture/model", context=8192, quantization="Q4_K_M",
+                           runtime="llamacpp", format="gguf")
+
+
+def test_exact_recommendation_rejects_multiple_model_selector_without_launching(monkeypatch):
+    from local_ai_hub import llmfit_adapter as adapter
+    monkeypatch.setattr(adapter.subprocess, "Popen", lambda *_args, **_kwargs: pytest.fail("must not launch"))
+    with pytest.raises(LlmfitAdapterError, match="exactly one model identifier"):
+        adapter.run_llmfit("recommend", model="fixture/one,fixture/two", runtime="llamacpp", format="gguf")
 
 
 def test_local_runner_instances_uses_json_without_codes_and_validates_version(monkeypatch):
@@ -262,7 +308,7 @@ def test_local_runner_fails_closed_on_timeout_and_oversized_stdout(monkeypatch):
 def test_local_runner_rejects_unsafe_command_arguments_without_launching(monkeypatch):
     from local_ai_hub import llmfit_adapter as adapter
     monkeypatch.setattr(adapter.subprocess, "Popen", lambda *a, **k: pytest.fail("must not launch"))
-    with pytest.raises(LlmfitAdapterError, match="only plan, concurrency, and storage"):
+    with pytest.raises(LlmfitAdapterError, match="only recommend, plan, concurrency, and storage"):
         adapter.run_llmfit("bench")
     with pytest.raises(LlmfitAdapterError, match="plain model identifier"):
         adapter.run_llmfit("plan", model="--share")

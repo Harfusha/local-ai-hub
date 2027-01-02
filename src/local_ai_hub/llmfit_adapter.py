@@ -464,6 +464,7 @@ def _model_arg(value: Any) -> str:
 
 def run_llmfit(command: str, *, model: str | None = None, context: int | None = None,
                quantization: str | None = None, target_tps: float | None = None,
+               runtime: str | None = None, format: str | None = None,
                instances: bool = False, keep: int = 3, selection: str = "score",
                executable: str = "llmfit", timeout_seconds: float = _RUN_TIMEOUT_SECONDS,
                max_stdout_bytes: int = _MAX_STDOUT_BYTES) -> dict[str, Any]:
@@ -480,8 +481,24 @@ def run_llmfit(command: str, *, model: str | None = None, context: int | None = 
         raise LlmfitAdapterError("max_stdout_bytes must be in 256..4000000")
     if type(instances) is not bool:
         raise LlmfitAdapterError("instances must be a boolean")
-    if command == "plan":
-        if model is None:
+    if command == "recommend":
+        if any(value is not None for value in (target_tps,)) or instances:
+            raise LlmfitAdapterError("recommend accepts only an exact model, context, quantization, runtime, and format")
+        model = _model_arg(model)
+        if "," in model:
+            raise LlmfitAdapterError("recommend accepts exactly one model identifier")
+        if runtime not in _RUNTIMES - {"unsupported"} or format not in _FORMATS:
+            raise LlmfitAdapterError("recommend requires exact supported runtime and format metadata")
+        if context is not None and (type(context) is not int or not 1 <= context <= 10_000_000):
+            raise LlmfitAdapterError("context must be an integer in 1..10000000")
+        if quantization is not None:
+            quantization = _model_arg(quantization)
+        argv = [executable, "recommend", "--json", "--codes", "--models", model]
+        if context is not None:
+            argv.extend(("--max-context", str(context)))
+        parser = parse_recommendations
+    elif command == "plan":
+        if model is None or runtime is not None or format is not None:
             raise LlmfitAdapterError("plan requires a model")
         argv = [executable, "plan", _model_arg(model)]
         if context is not None:
@@ -498,7 +515,7 @@ def run_llmfit(command: str, *, model: str | None = None, context: int | None = 
         argv.extend(("--json", "--codes"))
         parser = parse_plan
     elif command == "concurrency":
-        if model is None or any(value is not None for value in (context, quantization, target_tps)):
+        if model is None or any(value is not None for value in (context, quantization, target_tps, runtime, format)):
             raise LlmfitAdapterError("concurrency requires only a model and optional instances mode")
         argv = [executable, "concurrency", _model_arg(model)]
         if instances:
@@ -507,7 +524,8 @@ def run_llmfit(command: str, *, model: str | None = None, context: int | None = 
             argv.extend(("--json", "--codes"))
         parser = lambda output, version: parse_concurrency(output, version, instances=instances)
     elif command == "storage":
-        if model is not None or context is not None or quantization is not None or target_tps is not None or instances:
+        if (model is not None or context is not None or quantization is not None or target_tps is not None
+                or runtime is not None or format is not None or instances):
             raise LlmfitAdapterError("storage accepts only keep and selection options")
         if type(keep) is not int or not 1 <= keep <= 100:
             raise LlmfitAdapterError("keep must be an integer in 1..100")
@@ -516,11 +534,31 @@ def run_llmfit(command: str, *, model: str | None = None, context: int | None = 
         argv = [executable, "storage", "--keep", str(keep), "--selection", selection, "--json", "--codes"]
         parser = parse_storage
     else:
-        raise LlmfitAdapterError("only plan, concurrency, and storage commands are allowed")
+        raise LlmfitAdapterError("only recommend, plan, concurrency, and storage commands are allowed")
     version_output = _run_local([executable, "--version"], timeout_seconds=timeout_seconds,
                                 max_stdout_bytes=4096)
     # The version helper returns exactly one bounded version line.
     if not re.fullmatch(r"\s*llmfit\s+v?1\.1\.28\s*", version_output, flags=re.IGNORECASE):
         raise LlmfitAdapterError(f"unsupported llmfit CLI version; expected {LLMFIT_CLI_VERSION}")
     stdout = _run_local(argv, timeout_seconds=timeout_seconds, max_stdout_bytes=max_stdout_bytes)
-    return parser(stdout, version_output)
+    result = parser(stdout, version_output)
+    if command == "recommend":
+        rows = result.get("models")
+        if not isinstance(rows, list) or len(rows) != 1:
+            raise LlmfitAdapterError("recommend must return exactly the selected model")
+        row = rows[0]
+        if row.get("name") != model:
+            raise LlmfitAdapterError("recommend model identity mismatch")
+        if row.get("estimated_runtime") != runtime or row.get("format") != format:
+            raise LlmfitAdapterError("recommend runtime or format mismatch")
+        if quantization is not None and row.get("quantization") != quantization:
+            raise LlmfitAdapterError("recommend quantization mismatch")
+        if context is not None and row.get("effective_context_length") != context:
+            raise LlmfitAdapterError("recommend context mismatch")
+        result["request"] = {
+            "model": model, "runtime": runtime, "format": format,
+            "context": context, "quantization": quantization,
+        }
+        result["model"] = row
+        del result["models"]
+    return result
