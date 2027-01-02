@@ -95,6 +95,17 @@ def _finite_number(value: Any) -> bool:
 class NomicOwnerError(RuntimeError):
     """No unverified vector may leave the owner."""
 
+    _FAILURE_CODES = frozenset({
+        "gpu_identity_unavailable", "capacity_or_host_memory_unavailable",
+        "prelaunch_sample_unavailable", "prelaunch_sample_inconsistent",
+        "runtime_not_provisioned", "engine_identity_mismatch", "model_identity_mismatch",
+        "admitted_session_unavailable", "launch_sample_missing",
+    })
+
+    def __init__(self, message: str, *, failure_code: str | None = None) -> None:
+        self.failure_code = failure_code if type(failure_code) is str and failure_code in self._FAILURE_CODES else None
+        super().__init__(message)
+
 
 def _decode_nomic_base64_vector(value: Any) -> list[float]:
     """Strict canonical standard Base64 of 768 little-endian float32."""
@@ -461,19 +472,19 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 or resource.get("integrated") is True
                 or resource.get("shared_memory") is True
                 or (self._gpu_identity is not None and gpu != self._gpu_identity)):
-            raise NomicOwnerError("Nomic dedicated GPU identity is unavailable")
+            raise NomicOwnerError("Nomic dedicated GPU identity is unavailable", failure_code="gpu_identity_unavailable")
         budget = sharing_budget(resource, self.config)
         needed = estimate_weight_budget(self._model_stat[2]) if loading and self._model_stat else 0
         if (budget is None or type(needed) is not int or budget[1] <= 0 or budget[1] < needed
                 or _host_memory_admission(5 * _GIB + (needed if loading else 0)) is not None):
-            raise NomicOwnerError("Nomic capacity or host memory admission unavailable")
+            raise NomicOwnerError("Nomic capacity or host memory admission unavailable", failure_code="capacity_or_host_memory_unavailable")
         self._gpu_identity = gpu
         if not loading:
             return None
         timestamp = resource.get("timestamp")
         if (not _finite_number(timestamp) or not 0 <= time.time() - timestamp <= 5.0
                 or type(needed) is not int or needed <= 0):
-            raise NomicOwnerError("Nomic prelaunch capacity sample unavailable")
+            raise NomicOwnerError("Nomic prelaunch capacity sample unavailable", failure_code="prelaunch_sample_unavailable")
         # Same exact sample and headroom calculation used for admission, not
         # a separate GPU reading or a second model-size estimate.
         total = int(resource["vram_total_mb"] * 1024**2)
@@ -481,7 +492,7 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
         protected = total - budget[0]
         if (not 0 <= protected <= total or available - protected != budget[1]
                 or needed + protected > available):
-            raise NomicOwnerError("Nomic prelaunch capacity sample inconsistent")
+            raise NomicOwnerError("Nomic prelaunch capacity sample inconsistent", failure_code="prelaunch_sample_inconsistent")
         return {"requested_bytes": needed, "total_bytes": total, "available_bytes": available,
                 "free_sample_timestamp": timestamp, "capacity_gpu_identity": gpu,
                 "protected_free_bytes": protected}
@@ -499,18 +510,18 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
             expected = ":".join(spec[1] for spec in CUDA_WINDOWS_X64)
             marker = self.engine_dir / ".runtime-sha256"
             if (_ordinary(marker).st_size > 1024 or marker.read_text(encoding="utf-8").strip() != expected):
-                raise NomicOwnerError("Exact existing CUDA runtime is not provisioned")
+                raise NomicOwnerError("Exact existing CUDA runtime is not provisioned", failure_code="runtime_not_provisioned")
         self._engine_stat = model_file_stat_identity(self.engine_path)
         expected_engine = self.runtime_observation["engine_sha256"] if getattr(self, "cpu_selected", False) else NOMIC_CUDA_ENGINE_SHA256
         if self._sha256(self.engine_path) != expected_engine or model_file_stat_identity(self.engine_path) != self._engine_stat:
-            raise NomicOwnerError("Nomic engine identity mismatch")
+            raise NomicOwnerError("Nomic engine identity mismatch", failure_code="engine_identity_mismatch")
         self._active(deadline, should_stop)
         _ordinary(self.model_path)
         self._model_stat = model_file_stat_identity(self.model_path)
         # Reuses the existing strong, stat-bound GGUF verification cache.
         if (not self._verify_model_asset_once(self.model_path, NOMIC_Q5_SHA256, model_dir=self.model_path.parent)
                 or model_file_stat_identity(self.model_path) != self._model_stat):
-            raise NomicOwnerError("Nomic GGUF identity mismatch")
+            raise NomicOwnerError("Nomic GGUF identity mismatch", failure_code="model_identity_mismatch")
         self._active(deadline, should_stop)
         self._resource_check(loading=True)
 
@@ -823,7 +834,7 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
             if (self._started_once or self._capacity_lease is not None or self._capacity_bound
                     or self._managed_process is not None or not self._session_guard_active
                     or self._session_thread != threading.get_ident()):
-                raise NomicOwnerError("Nomic start requires the one admitted namespace session")
+                raise NomicOwnerError("Nomic start requires the one admitted namespace session", failure_code="admitted_session_unavailable")
             self._active(deadline, should_stop)
             self._prepare_assets(deadline, should_stop)
             port = int(self.preset.url.rsplit(":", 1)[-1])
@@ -847,7 +858,7 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
             try:
                 from .nomic_terminal_evidence import validate_nomic_capacity_row
                 if not isinstance(sample, dict):
-                    raise NomicOwnerError("Nomic prelaunch capacity sample missing")
+                    raise NomicOwnerError("Nomic prelaunch capacity sample missing", failure_code="launch_sample_missing")
                 launch_id = secrets.token_hex(16)
                 if getattr(self, "cpu_selected", False):
                     row = {"lease_id": self.lease.lease_id, "generation": self.lease.generation,

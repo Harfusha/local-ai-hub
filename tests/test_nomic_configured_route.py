@@ -369,6 +369,28 @@ def test_candidate_runtime_failure_preserves_bounded_pre_dispatch_diagnostics(me
     assert "private path and payload" not in repr(result)
 
 
+def test_candidate_runtime_failure_exposes_only_approved_owner_code():
+    from local_ai_hub.nomic_candidate_execution import _runtime_failure
+    from local_ai_hub.nomic_managed_owner import NomicOwnerError
+
+    error = NomicOwnerError("private path and payload", failure_code="capacity_or_host_memory_unavailable")
+    result = _runtime_failure(error, "owned_session_entry", measured=False)
+
+    assert result["failure_code"] == "capacity_or_host_memory_unavailable"
+    assert "private path and payload" not in repr(result)
+
+
+def test_candidate_runtime_failure_drops_unapproved_owner_code():
+    from local_ai_hub.nomic_candidate_execution import _runtime_failure
+    from local_ai_hub.nomic_managed_owner import NomicOwnerError
+
+    error = NomicOwnerError("private path", failure_code="C:\\Users\\Adam\\secret")
+    result = _runtime_failure(error, "owned_session_entry", measured=False)
+
+    assert "failure_code" not in result
+    assert "private path" not in repr(result)
+
+
 def test_candidate_runtime_failure_rejects_unrecognized_stage():
     from local_ai_hub.nomic_candidate_execution import _runtime_failure
 

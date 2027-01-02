@@ -58,6 +58,10 @@ def _runtime_failure(error: BaseException, stage: str, *, measured: bool) -> dic
                                 else "candidate_execution")
     error_type = type(error).__name__
     result["failure_type"] = error_type if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,47}", error_type) else "UnknownError"
+    if type(error).__module__ == "local_ai_hub.nomic_managed_owner" and error_type == "NomicOwnerError":
+        owner_code = getattr(error, "failure_code", None)
+        if type(owner_code) is str and re.fullmatch(r"[a-z][a-z0-9_]{2,47}", owner_code):
+            result["failure_code"] = owner_code
     return result
 
 
