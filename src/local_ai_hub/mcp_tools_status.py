@@ -50,7 +50,7 @@ def local_ai_status(
                 if isinstance(item.get(k), str):
                     cap[k] = item[k]
             if not is_avail:
-                for k in ("reason", "minimum_profile"):
+                for k in ("reason",):
                     if k in item and item[k] is not None:
                         cap[k] = item[k]
             capabilities[name] = cap

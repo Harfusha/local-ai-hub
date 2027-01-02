@@ -11,7 +11,9 @@ def test_status_preserves_snapshot_and_scheduler_provenance(monkeypatch, stale):
     snapshot = {
         "success": True, "hub_online": True, "version": "test",
         "snapshot_cached": True, "snapshot_stale": stale, "status_age_ms": 32041,
-        "degraded": False, "hardware_profile": "high", "capabilities": {},
+        "degraded": False, "hardware_profile": "high", "capabilities": {"task.advisory_text": {
+            "available": False, "reason": "bounded_work_disabled", "minimum_profile": "balanced",
+        }},
         "gpu_admission_state": "available",
         "scheduler": {"background_allowed": True, "gpu_admission_state": "available",
                       "foreground_inflight": 2},
@@ -33,6 +35,10 @@ def test_status_preserves_snapshot_and_scheduler_provenance(monkeypatch, stale):
     assert result["snapshot_stale"] is stale
     assert result["degraded"] is stale
     assert result["status_age_ms"] == 32041
+    assert result["capabilities"]["task.advisory_text"] == {
+        "available": False, "reason": "bounded_work_disabled",
+    }
+    assert "hardware_profile" not in result
     scheduler = result["scheduler"]
     assert scheduler["foreground_inflight"] == 2
     assert result["gpu_admission_state"] == ("unknown" if stale else "available")
