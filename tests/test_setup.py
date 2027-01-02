@@ -3402,19 +3402,23 @@ def test_managed_llama_setup_fails_closed_when_server_never_becomes_healthy(monk
         setup.ensure_llama_cpp_for_setup({"ollama": {"enabled": False}, "llama_cpp": {"mode": "on"}})
 
 
-def test_pull_ollama_models_includes_vision_when_enabled(monkeypatch):
+def test_pull_ollama_models_includes_explicitly_selected_vision_when_enabled(monkeypatch):
     pulled = []
     monkeypatch.setattr(setup, "find_ollama_executable", lambda: "ollama")
-    monkeypatch.setattr(setup, "run", lambda args, **kwargs: pulled.append(args))
+    monkeypatch.setattr(
+        setup, "run",
+        lambda args, **kwargs: (pulled.append(args), subprocess.CompletedProcess(args, 0))[1],
+    )
 
     setup.pull_ollama_models(
         {
             "ollama": {"enabled": True},
-            "features": {"pull_models_during_setup": True, "vision": True},
+            "features": {"tasks": True, "pull_models_during_setup": True, "vision": True},
             "_hardware": {"profile": "high"},
             "server": {"auto_start_ollama": True},
             "llama_cpp": {"fallback_to_ollama": True},
             "models": {"general": "qwen2.5-coder:7b", "vision": "qwen3-vl:4b"},
+            "_setup_ollama_models": {"qwen2.5-coder:7b", "qwen3-vl:4b"},
             "ollama_subagents": {"enabled": False},
         }
     )
