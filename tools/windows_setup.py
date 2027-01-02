@@ -337,7 +337,7 @@ def _selection(request: dict[str, Any], cfg: dict[str, Any], existing: bool, age
         choices.update({f"agent_{agent}": detected for agent, detected in agents.items()})
         choices.update({"download_hf_models": False, "pull_ollama_models": False})
     choices["pull_ollama_models"] = bool(
-        cfg.get("features", {}).get("pull_models_during_setup", True)
+        cfg.get("features", {}).get("pull_models_during_setup", False)
         and (
             cfg.get("llama_cpp", {}).get("lazy_load_models") is True
             or (

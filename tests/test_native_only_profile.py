@@ -1,7 +1,7 @@
 from unittest.mock import patch
 
 import pytest
-from local_ai_hub.hardware import native_only_text_profile
+from local_ai_hub.hardware import native_only_cuda_text_plan as native_only_text_profile
 from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS
 
 
@@ -47,6 +47,13 @@ def test_native_plan_contains_only_exact_registered_candidates(profile,vram,expe
         assert plan["assets"][name] == {"repo":repo,"revision":revision,"filename":filename,"size_bytes":size,"sha256":digest}
         assert cfg["llama_cpp"]["models"][name]["model_sha256"] == digest
         assert size+2*1024**3 < vram*1024**2
+
+
+def test_legacy_profile_label_does_not_change_capability_plan():
+    balanced_label = inventory("balanced", 12 * 1024)
+    max_label = inventory("max", 12 * 1024)
+
+    assert native_only_text_profile(balanced_label) == native_only_text_profile(max_label)
 
 
 def test_unregistered_asset_returns_no_candidate():

@@ -252,17 +252,17 @@ def test_supported_cpu_architecture_selects_compatible_qualified_recipe(
 
 
 def test_vision_candidate_is_capability_visible_but_not_promoted():
-    from local_ai_hub.hardware import native_only_text_profile
+    from local_ai_hub.hardware import native_only_cuda_text_plan
 
     def detected(vram_mb: int):
         return {
-            "platform": "win32", "arch": "AMD64", "profile": "balanced",
+            "platform": "win32", "arch": "AMD64",
             "gpus": [{"vendor": "nvidia", "integrated": False, "vram_mb": vram_mb}],
             "ram": {"total_gb": 32},
         }
 
-    constrained = native_only_text_profile(detected(6 * 1024))
-    roomy = native_only_text_profile(detected(16 * 1024))
+    constrained = native_only_cuda_text_plan(detected(6 * 1024))
+    roomy = native_only_cuda_text_plan(detected(16 * 1024))
     assert constrained["feature_candidates"]["vision"]["eligibility_basis"] == "exact_model_projector_runtime_memory_and_qualification"
     assert "minimum_profile" not in constrained["feature_candidates"]["vision"]
     assert constrained["feature_candidates"]["vision"]["status"] == "unavailable_estimated_vram"

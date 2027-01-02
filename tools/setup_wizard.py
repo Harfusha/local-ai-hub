@@ -134,11 +134,11 @@ def defaults_from_config(cfg: dict[str, Any]) -> dict[str, Any]:
     code_intelligence = cfg.get("code_intelligence", {})
     agents = cfg.get("agents", {})
     tool_policy = cfg.get("tool_policy", {})
-    from local_ai_hub.hardware import native_only_text_profile
-    native_candidate = bool(native_only_text_profile(cfg.get("_hardware", {})))
+    from local_ai_hub.hardware import native_only_cuda_text_plan
+    native_candidate = bool(native_only_cuda_text_plan(cfg.get("_hardware", {})))
     return {
         "pull_ollama_models": bool(
-            features.get("pull_models_during_setup", True)
+            features.get("pull_models_during_setup", False)
             and isinstance(llama_cpp, dict) and (
                 llama_cpp.get("lazy_load_models") is True or native_candidate
                 or (isinstance(ollama, dict) and ollama.get("enabled") is True

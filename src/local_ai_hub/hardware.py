@@ -891,7 +891,7 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
     gpus = [g for g in gpus_list if isinstance(g, dict)] if isinstance(gpus_list, list) else []
     # Hardware inventory and provider selection are separate. The portable
     # fallback uses real Ollama model tags; exact pinned MiniCPM/Qwen GGUF routes
-    # are installed only by native_text_profile on a compatible CUDA host.
+    # are planned only by native_cuda_text_routes on a compatible CUDA host.
     dedicated_mb = max((_safe_vram(gpu.get("vram_mb", 0)) for gpu in gpus
                         if not gpu.get("integrated")), default=0)
     unified_mb = max((_safe_vram(gpu.get("unified_memory_mb", 0)) for gpu in gpus
@@ -1090,16 +1090,13 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
     return result
 
 
-def native_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
-    """Native CUDA recommendations for a Windows host that selected Ollama too.
+def native_cuda_text_routes(detected: dict[str, Any]) -> dict[str, Any]:
+    """Plan native CUDA text routes from observed device and memory capacity.
 
-    High is measured on the reference RTX 5070 Ti; Medium and Max are
-    conservative capacity projections, not measured performance promises.
+    The returned routes are candidates. Runtime identity, installed assets and
+    current memory admission remain separate checks.
     """
     if detected.get("platform") != "win32" or str(detected.get("arch", "")).lower() not in {"amd64", "x86_64"}:
-        return {}
-    profile = detected.get("profile")
-    if profile not in {"medium", "high", "max"}:
         return {}
     vram = max((_safe_vram(gpu.get("vram_mb", 0)) for gpu in detected.get("gpus", [])
                 if isinstance(gpu, dict) and gpu.get("vendor") == "nvidia" and not gpu.get("integrated")), default=0)
@@ -1107,8 +1104,8 @@ def native_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
     if vram < 10 * 1024 or type(ram) not in (int, float) or not math.isfinite(ram) or ram < 12:
         return {}
     compact = vram < 12 * 1024 or ram < 16
-    full = vram >= 15 * 1024 and ram >= 24 and profile in {"high", "max"}
-    max_q4 = full and profile == "max" and vram >= 24 * 1024
+    full = vram >= 15 * 1024 and ram >= 24
+    max_q4 = full and vram >= 24 * 1024
     mini = _MINI_IQ3 if compact else _MINI_Q4
     smart = _QWEN_27_NATIVE_Q4 if max_q4 else _QWEN_27_IQ3 if full else mini
     mini_ctx = 131072 if full else 16384 if compact else 32768
@@ -1148,18 +1145,15 @@ def native_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
             "ollama_subagents": _advisory_profiles(mini, mini, mini)}
 
 
-def native_only_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
-    """Plan registered Windows CUDA foreground routes, without provisioning or activation.
+def native_only_cuda_text_plan(detected: dict[str, Any]) -> dict[str, Any]:
+    """Plan pinned Windows CUDA candidates from observed capacity, without activation.
 
     This is a capacity candidate, not an installed-model/readiness receipt. The
     installer must provision these exact assets and validate provider/resource
     fit before adopting the returned configuration. CPU and shared-memory
-    profiles remain auxiliary-only; their retrieval/preprocessing is separate.
+    devices are planned by their own qualified routes.
     """
     if detected.get("platform") != "win32" or str(detected.get("arch", "")).lower() not in {"amd64", "x86_64"}:
-        return {}
-    profile = detected.get("profile")
-    if profile not in {"balanced", "medium", "high", "max"}:
         return {}
     vram = max((_safe_vram(gpu.get("vram_mb", 0)) for gpu in detected.get("gpus", [])
                 if isinstance(gpu, dict) and gpu.get("vendor") == "nvidia" and not gpu.get("integrated")), default=0)
@@ -1168,8 +1162,8 @@ def native_only_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
         return {}
     from .llama_cpp_runtime import MANAGED_MODEL_ASSETS
 
-    full = profile in {"high", "max"} and vram >= 15 * 1024 and ram >= 24
-    if vram < 10 * 1024 or profile == "balanced":
+    full = vram >= 15 * 1024 and ram >= 24
+    if vram < 10 * 1024:
         fast = _QWEN_4
         context = 8192 if vram < 8 * 1024 else 16384
     elif vram < 12 * 1024 or ram < 16:
@@ -1202,7 +1196,7 @@ def native_only_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
                  "large_context_tokens": context, "max_prompt_tokens": context - 4096}
     vision_artifact_bytes = 8_462_014_912 + 921_705_024
     vision_fits_estimate = vram * 1024**2 > vision_artifact_bytes + 2 * 1024**3
-    return {"candidate_only": True, "physically_qualified": False, "profile": profile,
+    return {"candidate_only": True, "physically_qualified": False,
             "feature_candidates": {"vision": {
                 "eligibility_basis": "exact_model_projector_runtime_memory_and_qualification",
                 "model": "qwen3.5:9b-nvfp4-vision",
@@ -1222,6 +1216,17 @@ def native_only_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
                     "model_vram_estimates_bytes": {name: int(estimates[name] * 1024**3) for name in logicals}},
                 "model_execution": {role: dict(execution) for role in ("background", "fast", "smart", "generic", "opencode")},
                 "ollama_subagents": _advisory_profiles(fast, fast, fast)}}
+
+
+# Compatibility import for older setup extensions. This is the same resource-only
+# planner; it does not read or select a hardware profile.
+native_only_text_profile = native_only_cuda_text_plan
+
+
+# Compatibility names for older setup extensions. Both delegate to the
+# resource-only planners and do not read or select a hardware profile.
+native_text_profile = native_cuda_text_routes
+native_only_text_profile = native_only_cuda_text_plan
 
 
 def _deep_merge_dict(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

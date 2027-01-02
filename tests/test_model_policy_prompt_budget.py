@@ -329,12 +329,12 @@ def test_registered_qwen_caveman_keeps_specialist_input_and_raw_contracts():
 
 
 @pytest.mark.parametrize("profile,vram", [("high", 16384), ("max", 24576)])
-def test_reference_cuda_profile_enables_exact_qwen_generation_identity(profile, vram):
-    from local_ai_hub.hardware import native_text_profile
+def test_reference_cuda_capacity_enables_exact_qwen_generation_identity(profile, vram):
+    from local_ai_hub.hardware import native_cuda_text_routes
     from local_ai_hub.caveman_instructions import caveman_flags
     from local_ai_hub.config import deep_merge
-    cfg = native_text_profile({"platform": "win32", "arch": "AMD64", "profile": profile,
-                               "gpus": [{"vendor": "nvidia", "vram_mb": vram}], "ram": {"total_gb": 32}})
+    cfg = native_cuda_text_routes({"platform": "win32", "arch": "AMD64",
+                                   "gpus": [{"vendor": "nvidia", "vram_mb": vram}], "ram": {"total_gb": 32}})
     model = next(name for name in cfg["llama_cpp"]["models"] if name.startswith("qwen3.8"))
     alias = cfg["llama_cpp"]["models"][model]["served_model"]
     cfg = deep_merge({"token_saving": {"caveman_by_model": {"qwen*": False, "hub-qwen*": False}}}, cfg)
@@ -342,6 +342,18 @@ def test_reference_cuda_profile_enables_exact_qwen_generation_identity(profile, 
     assert caveman_flags(cfg, model) == (True, True)
     assert caveman_flags(cfg, alias) == (True, True)
     assert caveman_flags(cfg, cfg["models"]["vision"]) == (False, False)
+def test_legacy_hardware_profile_labels_do_not_change_mixed_cuda_routes():
+    from local_ai_hub.hardware import native_cuda_text_routes
+
+    hardware = {
+        "platform": "win32", "arch": "AMD64",
+        "gpus": [{"vendor": "nvidia", "vram_mb": 16 * 1024}],
+        "ram": {"total_gb": 32},
+    }
+
+    assert native_cuda_text_routes({**hardware, "profile": "balanced"}) == native_cuda_text_routes({**hardware, "profile": "max"})
+
+
 def test_explicit_smaller_context_does_not_allocate_default_window():
     from local_ai_hub.model_policy import ModelExecutionPolicy
 

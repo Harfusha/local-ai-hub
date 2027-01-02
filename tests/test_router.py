@@ -183,13 +183,13 @@ def test_hardware_profiles_allow_explicit_fast_model_for_heavy_review(profile):
 
 
 @pytest.mark.parametrize("profile,vram", [("medium", 12288), ("high", 16384), ("max", 24576)])
-def test_reasoning_profiles_allow_explicit_heavy_model_override(profile, vram):
-    from local_ai_hub.hardware import native_text_profile
+def test_reasoning_capability_routes_allow_explicit_heavy_model_override(profile, vram):
+    from local_ai_hub.hardware import native_cuda_text_routes
     from local_ai_hub.router import ModelRouter
 
-    models = native_text_profile({"platform": "win32", "arch": "AMD64", "profile": profile,
-                                  "gpus": [{"vendor": "nvidia", "vram_mb": vram}],
-                                  "ram": {"total_gb": 32}})["models"]
+    models = native_cuda_text_routes({"platform": "win32", "arch": "AMD64",
+                                      "gpus": [{"vendor": "nvidia", "vram_mb": vram}],
+                                      "ram": {"total_gb": 32}})["models"]
     router = ModelRouter({"models": {**models, "draft_code": "explicit-model"}})
     route = router.classify("Analyze root cause", task_type="reasoning", complexity="heavy")
 

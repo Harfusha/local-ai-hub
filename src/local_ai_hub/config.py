@@ -1310,8 +1310,8 @@ def load_config(
                         and chosen_provider in {"", "auto", "configured"}
                         and not explicit_provider.intersection(configured.get("llama_cpp", {}))
                         and configured.get("llama_cpp", {}).get("explicit_model_loads") is not True):
-                    from .hardware import native_text_profile
-                    native = native_text_profile(detected)
+                    from .hardware import native_cuda_text_routes
+                    native = native_cuda_text_routes(detected)
                     if native:
                         # User/runtime overrides win per role. Drop native
                         # artifacts that no selected role or advisory worker uses.

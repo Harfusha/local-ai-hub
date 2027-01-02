@@ -31,6 +31,14 @@ def test_windows_options_cover_the_console_wizard():
     assert set(windows_setup.option_labels()) == set(setup_wizard.BOOLEAN_CHOICES)
 
 
+def test_model_provisioning_is_opt_in_and_explicit_choice_is_preserved():
+    cfg = {"llama_cpp": {"lazy_load_models": True}}
+
+    assert setup_wizard.defaults_from_config(cfg)["pull_ollama_models"] is False
+    assert setup_wizard.defaults_from_config({**cfg, "features": {"pull_models_during_setup": True}})["pull_ollama_models"] is True
+    assert setup_wizard.defaults_from_config({**cfg, "features": {"pull_models_during_setup": False}})["pull_ollama_models"] is False
+
+
 def test_transcription_is_enabled_by_default_but_weight_downloads_are_not():
     defaults = tomllib.loads((Path(__file__).resolve().parents[1] / "defaults.toml").read_text(encoding="utf-8"))
     settings, _descriptions = windows_setup._effective_settings(defaults)

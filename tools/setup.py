@@ -5047,7 +5047,6 @@ def prepare_isolated_laya_runtime(install_dir: Path, cfg: dict[str, Any], *, all
 
 def _configured_ollama_model_candidates(cfg: dict[str, Any], *, defaults_only: bool = False) -> list[str]:
     from local_ai_hub.features import FeatureSet
-    from local_ai_hub.operation_contracts import capability_profile_available
     from local_ai_hub.model_retirement import is_retired_model_on_host
 
     features = FeatureSet(cfg)
@@ -5064,9 +5063,7 @@ def _configured_ollama_model_candidates(cfg: dict[str, Any], *, defaults_only: b
     # Discovery permits configured advisory routes on every tier. A bulk
     # download must not preselect extra models for those routes on small hosts.
     # Shared model IDs already selected above remain available for those roles.
-    if features.tasks and (
-        not defaults_only or capability_profile_available(features.text_capability_profile, "balanced")
-    ):
+    if features.tasks and not defaults_only:
         if features.complex_text_enabled and any(features.operation_enabled(tool, action) for tool, action in (
             ("local_ai_task", "review"), ("local_ai_repo", "review_diff"),
             ("local_ai_task", "reason"), ("local_ai_repo", "solve"),
@@ -6538,8 +6535,8 @@ def fresh_native_text_plan(raw: dict[str, Any], effective: dict[str, Any], insta
             or raw.get("smart_ollama")
             or any(raw.get(table) for table in ("scheduler", "model_execution", "ollama_subagents"))):
         return {}
-    from local_ai_hub.hardware import native_only_text_profile
-    plan = native_only_text_profile(effective.get("_hardware", {}))
+    from local_ai_hub.hardware import native_only_cuda_text_plan
+    plan = native_only_cuda_text_plan(effective.get("_hardware", {}))
     if not plan:
         return {}
     # Existing optional policy values survive candidate selection; the named
@@ -6629,8 +6626,6 @@ def prepared_setup_config(
     if getattr(args, "no_backup_existing_state", False):
         persistent.setdefault("setup", {})["backup_existing_configs"] = False
     apply_setup_choices(persistent_args, persistent, selection)
-    if args.profile is not None:
-        persistent.setdefault("hardware", {})["profile"] = args.profile
     changes = {
         table: {key: value for key, value in values.items() if cfg.get(table, {}).get(key) != value}
         for table, values in persistent.items()
@@ -6723,7 +6718,6 @@ def main() -> int:
         raise SystemExit("Python 3.11+ is required. Use install.ps1/install.sh to bootstrap a supported Python automatically.")
     parser = argparse.ArgumentParser(description="Install Local AI Hub")
     parser.add_argument("--config", type=Path, default=None, help="Import/replace config from this path. Without it, reruns preserve the installed config.")
-    parser.add_argument("--profile", choices=["auto", "cpu", "integrated", "low", "balanced", "medium", "high", "max"])
     parser.add_argument("--skip-model-pull", action="store_true", default=None)
     parser.add_argument("--provision-basalt", action="store_true", help="Explicitly provision the registered Basalt candidate without routing or inference activation")
     parser.add_argument("--basalt-uv", type=Path, help="Existing absolute uv executable")
