@@ -25,7 +25,7 @@ SINGLE_OWNER_CONTRACT = (
 
 T21_HANDOFF_CONTRACT = """Project configuration and PathHint core: `resolve_project_context(root, state_dir)` provides effective settings. Candidate ranking: `entry_points`, request hints, then saved hints. For tracked tasks and formal acceptance, map declared criteria to authentic test or command results before completion. Routine solo work does not require tasks, receipts or completion gates."""
 
-T19_RUNTIME_PARITY_CONTRACT = """Installed schema is authoritative. Hub modes: `active`, `gaming`, `maintenance`, `preprocessing`. Use Agent OS tasks when substantial work needs tracking, coordination across owners or sessions, or formal acceptance. Checkpoint when useful; record verification receipts for formal acceptance. Routine solo work needs none. If live schema lacks an action, use authorized native tool directly. Native fallback after Hub action requires `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`; never bypass authorization."""
+T19_RUNTIME_PARITY_CONTRACT = """Installed schema is authoritative. Hub modes: `active`, `gaming`, `maintenance`, `preprocessing`. Use Agent OS tasks when substantial work needs tracking, coordination across owners or sessions, or formal acceptance. Checkpoint when useful; record verification receipts for formal acceptance. Routine solo work needs none. Follow the Hub-first routing and exact-request native fallback rules above."""
 
 TASK_SESSION_FENCING_CONTRACT = (
     "For an existing session-bound task, generic MCP clients call `task_claim` with the exact stored "
@@ -331,8 +331,6 @@ def context_economy_contract(cfg: dict[str, Any] | None = None, *, include_hub_f
 - For large task responses, omit `max_response_tokens` unless an explicit cap is needed.
 - If a result is truncated or too large, request the missing page or a narrower source slice; do not replay an unchanged request.
 - For a response-budget rejection, reduce the requested envelope or fetch a smaller artifact page/slice; do not repeat the same oversized request.
-- If the live MCP schema has no action for an operation, skip Hub and use the authorized native tool directly; no Hub failure or `native_fallback_allowed` signal is needed.
-- After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`.
 - On `outcome_unknown` or `in_progress`, do independent work; never poll or repeat the identical operation.
 - Prefer `response_profile=\"minimal\"`/`\"compact\"`; request only decision-grade fields.
 - Pass a stable `reuse_key` for repeated logical queries. Use `response_profile="delta"` when only changes are needed; unchanged calls report `unchanged=true`. Required task memory may remain inline.
@@ -370,7 +368,7 @@ def _common_mcp_call_examples(fs: FeatureSet) -> str:
     if "git_diff" in repo:
         lines.append('- Inspect one file diff: `local_ai_repo(action="git_diff", root="<absolute-root>", path="src/file.py")`. Use path, not paths.')
     if "batch_replace" in repo:
-        lines.append('- Exact edit: `local_ai_repo(action="batch_replace", root="<absolute-root>", edits=[{"path":"src/file.py","old":"before","new":"after"}])`. Each edit has path, old, new (empty new deletes that exact match).')
+        lines.append('- Optional Hub exact edit: `local_ai_repo(action="batch_replace", root="<absolute-root>", edits=[{"path":"src/file.py","old":"before","new":"after"}])`. Each edit has path, old, new (empty new deletes that exact match).')
     if "source" in artifact:
         lines.append('- Read a located file: `local_ai_artifact(action="source", root="<absolute-root>", path="src/file.py", line_start=1, line_end=20)`.')
     elif "source" in repo:
@@ -408,7 +406,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
 - Skip: Self-contained questions; reuse fresh results.
 - Example: Read one bounded source slice from an authorized absolute repository root.
 - Expected: Relevant source lines with enough context to answer.
-- On failure: Preserve the result. Use bounded native reads when no Hub action exists or the action reports terminal=true and retryable=false. Do not repeat an operation with an unknown outcome.
+- On failure: Preserve the result. Use bounded authorized native reads according to the Hub-first routing rules below. Do not repeat an operation with an unknown outcome.
 """
     task_action_notes = []
     advertised_task_actions = set(fs.supported_task_actions())
@@ -660,7 +658,7 @@ Use Agent OS when substantial work needs tracking, coordination across owners, o
         batch_replacement_contract = """
 ## Batch repository replacement
 
-Use `local_ai_repo(action="batch_replace", edits=[...])` for exact replacements; `dry_run=true` provides an optional preview. Use `dry_run` for preview; `staged` is not accepted for batch replacement. Each edit must exact-match once. Non-overlapping dirty Git hunks may be preserved; overlapping edits require an active path lease claimed with the actual execution owner, then pass its exact `owner` and returned `lease_id`. The engine preflights all edits, rolls back write failures, and performs no auto-commit. Routine authorized edits need no separate approval or preview.
+When choosing Hub-managed exact replacements, use `local_ai_repo(action="batch_replace", edits=[...])`; `dry_run=true` provides an optional preview. Use `dry_run` for preview; `staged` is not accepted for batch replacement. Each edit must exact-match once. Non-overlapping dirty Git hunks may be preserved; overlapping edits require an active path lease claimed with the actual execution owner, then pass its exact `owner` and returned `lease_id`. The engine preflights all edits, rolls back write failures, and performs no auto-commit. Routine authorized edits need no separate approval or preview.
 """
 
     git_change_section = ""
@@ -733,9 +731,9 @@ Routine authorized local commits can use native Git after inspecting the selecte
 ## READ-ONLY AUDIT CONTRACT
 
 - Read-only means no Git writes, no `git worktree add` or removal, dependency installation, builds, generated artifacts, or other workspace side effects. Run needed side-effecting validation within the user's authorized scope and identify it separately.
-- Use matching bounded Hub reads and checks first; inherently native or unavailable operations use authorized host tools. For formal audits, retain relevant Hub action, root, status and evidence IDs. If the live schema has no action for an operation, use the authorized native tool directly. After an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`.
+- Use matching bounded Hub reads and checks first; follow the direct-native and failure rules above. For formal audits, retain relevant Hub action, root, status and evidence IDs.
 {audit_fallback}
-- Respect explicit policy denials and native-tool permissions. An unrecognized command is not itself a denial; apply the fallback rule above only after a Hub action was called.
+- Respect explicit policy denials and native-tool permissions. An unrecognized command is not itself a denial; apply the post-call fallback rule only after a Hub action was called.
 - The host controls native subagent permissions per task. Subagents may write only when the host explicitly enables it within the authorized scope, and write work stays in the assigned workspace/worktree. The primary agent remains integrator.
 - Do not run parallel duplicate commands or scopes. Tool labels are not evidence; preserve exact action, arguments, result, and ownership in the audit record.
 
@@ -759,7 +757,7 @@ Routine authorized local commits can use native Git after inspecting the selecte
 - `in_progress=true`: do not duplicate the work.
 - `retryable`/429/503: back off and do independent work.
 - `degraded`/`stale`: verify only the affected slice.
-- If the live schema has no action for an operation, use the authorized native tool directly. After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`. A transport failure without those fields permits only a bounded authorized native read for a positively read-only operation, never a repeated mutation or denial bypass. For `outcome_unknown` or `in_progress`, do independent work without polling or repeating the same operation.
+- Follow the exact-request native fallback rule above. For `outcome_unknown` or `in_progress`, do independent work without polling or repeating the same operation.
 
 Do not fan out overlapping retrieval layers. Stop escalating when evidence is sufficient. Local AI Hub handles its own bounded work; the primary agent handles native subagent scope, review and integration.
 {subagents_section}{agent_os_section}
@@ -988,7 +986,7 @@ For ordinary tracked tasks, use `task_complete` when the work is done. No verifi
             task_specific_sections.append(
                 "## Long output and failures\n\n"
                 + " ".join(long_output_guidance)
-                + " Reuse cache/coalesced results, do not duplicate `in_progress` work, and use native fallback under the Hub-first failure contract (read-only transport failure or explicit `terminal=true` and `retryable=false`)."
+                + " Use native fallback under the Hub-first failure contract above."
             )
         task_specific_notes = "\n\n".join(task_specific_sections)
         task_notes = f"""
@@ -1161,9 +1159,6 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
     prioritization_bullets.append(
         "> - **Git operations**: The active MCP connection and its advertised schema determine which Hub actions are available; instructions do not create tools. When exposed, `git_status` and `git_diff` inspect state; `synthesize_commit` drafts a message. These actions do not run `git commit` or `git push`. Hub prioritization alone does not require a Hub approval or receipt for Git; apply a Hub-only gate only when explicit project instructions require an exposed action. If that required action is unavailable, report the mismatch and stop the mutation. Dashboard diagnostics affect diagnostic detail only; they do not expose or enable tools."
     )
-    prioritization_bullets.append(
-        "> - **Unsupported Hub operations**: If the live schema has no action, use the authorized native tool directly without calling Hub. After dispatch, honor the fallback rule below; a positively read-only unavailable transport can use bounded native reads."
-    )
     if "plan_board_view" in fs.supported_coord_actions():
         prioritization_bullets.append(
             "> - **Plan budgets**: For a large plan, use `plan_board_view` with `plan_id` and the exact task ID in `query`; retain `plan_file_revision`. On budget rejection, narrow the query or fetch a smaller artifact slice; never replay the oversized request or raise its cap."
@@ -1172,7 +1167,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         "> - **Optional checks**: Use native tests, builds, or lint only when requested or useful to diagnose a concrete issue."
     )
     prioritization_bullets.append(
-        "> - **Retries and retrieval**: Reuse fresh evidence and stop when sufficient. For `in_progress`/`outcome_unknown`, do independent work; never poll, repeat, or duplicate retrieval. After an advertised Hub action, fallback requires `terminal=true` and `retryable=false`, except read-only transport failure or a proven not-started mode rejection (`operation_not_started=true`, `outcome_unknown=false`)."
+        "> - **Retries and retrieval**: Reuse fresh evidence and stop when sufficient. For `in_progress`/`outcome_unknown`, do independent work; never poll, repeat, or duplicate retrieval."
     )
     if fs.repo:
         prioritization_bullets.append(
@@ -1207,7 +1202,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         '> - **Antigravity lazy tools**: For the native Hub plugin route, the wrapper may use `call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="<tool>", Arguments={<same arguments>})`. For a setup-managed standalone route, use the alias advertised by that host. Inspect the live surface before calling; never assume the plugin namespace applies to every installation.'
     )
     prioritization_bullets.append(
-        "> - **Native fallback**: Use authorized native tools when the schema has no matching Hub action; after an advertised action fails, fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`. Full routing and scope rules are in `local-ai-orchestrator`."
+        "> - **Native fallback**: Follow the direct-native and exact-request failure rules above. Full routing and scope rules are in `local-ai-orchestrator`."
     )
     prioritization_directive = (
         "> [!IMPORTANT]\n"
@@ -1254,7 +1249,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         "- Read-only excludes Git writes, `git worktree add` or removal, dependency installation, builds/imports,"
         " generated artifacts and other workspace side effects. Never label side-effecting work read-only;"
         " identify validation separately when needed.\n"
-        "- For formal audits, retain relevant Hub action, root, status and evidence IDs. Fallback after an advertised action requires `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`.\n"
+        "- For formal audits, retain relevant Hub action, root, status and evidence IDs. Follow the exact-request native fallback rule above.\n"
         + "- Keep delegated write scopes disjoint and authorized.\n"
         "- Retain relevant evidence and ownership for formal audits.\n"
         + ("\nBackground preprocessing may inspect and index project files, but project-derived `validation_commands` execute repository code. Keep `preprocessing.idle_diagnostics_enabled=false` by default; set it to `true` only with explicit operator approval for those commands. On Windows, `.cmd` and `.bat` validation executables are rejected; do not route them through a shell or interpreter.\n" if fs.preprocessing else "")
@@ -1368,12 +1363,16 @@ def generate_token_economy_policy(cfg: dict[str, Any] | None = None) -> str:
     """Generate the compact global policy; the installed skill holds details."""
     return (
         "<!-- BEGIN TOKEN ECONOMY POLICY -->\n"
-        "- Before repo work load `local-ai-orchestrator` (full reference).\n"
-        "- Hub first for matching advertised, enabled, available, authorized actions. Reuse fresh indexed evidence. Skip duplicates, rituals and unrelated calls. Use allowed cheap actions in gaming, preprocessing and eco modes.\n"
-        "- Use authorized native tools for native-only, absent or known disabled/unavailable routes. After dispatch require `terminal=true` and `retryable=false` for fallback, except bounded native reads after read-only transport failure or explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`. Never repeat uncertain writes.\n"
-        "- Start Hub only if confirmed stopped. Never stop/restart for one timeout or transport error. Coordinate restarts with install/maintenance owners.\n"
-        "- Use only live Hub actions. Routine solo edits need no plan or receipt.\n"
-        "- Preserve authorization and truthful evidence.\n"
+        "- Use `local-ai-orchestrator` (full reference).\n"
+        "- Hub first when useful/allowed. Authorized native for bounded owned edits unless Hub explicitly required; "
+        "skip absent/disabled/known unavailable/nonessential routes. Required unavailable stays blocked.\n"
+        "- Failed read: bounded native after read-only transport failure, `terminal=true`/`retryable=false` or proven no dispatch. "
+        "Failed write: trusted exact no dispatch (`request_not_sent=true` or `operation_not_started=true`), "
+        "terminal nonmutation (`terminal=true`, `retryable=false`, `mutation_applied=false`), "
+        "or authoritative no effect and no pending dispatch. outcome_unknown/in_progress/conflicts, "
+        "timeout/file absence/HTTP defaults alone: never repeat. No denial/authorization/ownership/required-action/cancellation bypass.\n"
+        "- Use only live Hub actions. Start only if confirmed stopped; no restart for one timeout; coordinate restarts.\n"
+        "- No plan/receipt for routine solo edits.\n"
         + TOKEN_ECONOMY_POLICY_END
     )
 
@@ -1563,7 +1562,7 @@ def generate_antigravity_instructions(cfg: dict[str, Any] | None = None) -> str:
         HUB_FIRST_ROUTING,
         "- **Run commands and optional checks**: Use the agent host native command tool. Tests, lint, builds and independent review are optional for ordinary local changes; run them when requested or needed to diagnose a concrete issue.",
         "- **Unsupported operation**: If the live MCP schema has no action for the requested operation, skip Hub and use the authorized native tool directly (for example, `git worktree list`). Do not call Hub or wait for a Hub failure signal.",
-        "- **Advertised action failure**: After calling a Hub action exposed by the live schema, use native fallback only when the result has `terminal=true` and `retryable=false` or the operation is positively read-only and the transport failed; never bypass a denial.",
+        "- **Advertised action failure**: Follow the exact-request native fallback rule above; never bypass a denial.",
     ]
     if repo_actions:
         lines.append(f"- **Search code & repository facts**: Call an advertised local_ai_repo action ({'|'.join(repo_actions)}) with the project root. Avoid unconstrained directory dumping.")

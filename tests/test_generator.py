@@ -778,7 +778,7 @@ def test_auxiliary_only_profiles_do_not_claim_all_model_inference_disabled(profi
     cfg = profile_overrides(profile, hardware)
     fs = FeatureSet.from_config(cfg)
     assert not fs.tasks and "assist" not in fs.supported_task_actions()
-    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.laya_enabled
+    assert fs.preprocessing and fs.laya_enabled
     refs = generate_skill_references(cfg)
     repo = generate_mcp_tool_schemas(cfg)["local_ai_repo"]["description"]
     assert "Model-backed repository reasoning is not advertised" in repo
@@ -810,3 +810,19 @@ def test_model_guidance_preserves_all_roles_for_shared_identity():
     guidance = _model_capability_guidance({"models": {"fast_code": "shared", "reasoning": "shared", "vision": "shared"}})
     assert guidance.count("`shared`") == 1
     assert "reasoning" in guidance and "vision" in guidance
+
+
+def test_typed_decision_guidance_names_classical_route_and_separate_laya_advisor(monkeypatch):
+    from local_ai_hub.mcp_tool_descriptions import describe_coord
+
+    monkeypatch.setattr(FeatureSet, "supported_coord_actions", lambda self: ["laya_decision"])
+    cfg = {"laya": {"enabled": True}}
+    features = FeatureSet.from_config(cfg)
+    coord = describe_coord(features, False, lambda _actions: "", lambda: "", lambda _tool: "")
+    skill = generate_skill_markdown(cfg)
+
+    assert "qualified classical CPU artifact or its deterministic server baseline" in coord
+    assert "does not load or call a neural Decision model" in coord
+    assert "Typed Decision evaluations use the qualified classical CPU artifact" in skill
+    assert "Laya remains a separate optional advisory" in skill
+    assert "do not call the neural Laya model" in skill
