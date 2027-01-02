@@ -15,7 +15,11 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_ROOT_ENV = "LOCAL_AI_INSTALL_ROOT"
 WINDOWS_RUN_COMMAND_MAX_UTF16_UNITS = 260
-sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT))
+from tools.service_entry import _service_source
+
+# Match the managed entrypoint's installed wheel or editable checkout selection.
+sys.path.insert(0, str(_service_source(ROOT)))
 from local_ai_hub.config import load_config
 from local_ai_hub.client import HubClient
 from local_ai_hub.process_utils import (
