@@ -599,6 +599,10 @@ def test_clean_setup_review_provisions_candidate_without_runtime_admission(paths
 
 @pytest.mark.parametrize("report_status", [None, "failed"])
 def test_install_requires_a_successful_fresh_report(paths, monkeypatch, report_status):
+    monkeypatch.setattr(
+        "local_ai_hub.hardware.detect_hardware",
+        lambda _requested: {"platform": "win32", "arch": "AMD64", "gpus": [], "ram": {"total_gb": 32}},
+    )
     home, scratch = paths
     target = home / ".local-ai-hub"
     request = {"choices": {"service": False}}
@@ -683,7 +687,11 @@ def test_review_binds_saved_component_preferences(paths):
         windows_setup.verify_review(request, scratch)
 
 
-def test_existing_config_migration_is_reviewed_without_mutating_live_files(paths):
+def test_existing_config_migration_is_reviewed_without_mutating_live_files(paths, monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.hardware.detect_hardware",
+        lambda _requested: {"platform": "win32", "arch": "AMD64", "gpus": [], "ram": {"total_gb": 32}},
+    )
     home, scratch = paths
     root = _existing_installation(home)
     base = root / "config.toml"
@@ -856,6 +864,10 @@ def test_ready_probe_refuses_unverified_local_install_before_http(tmp_path, monk
     ({"installed": {"agent_config": "configured"}}, False),
 ])
 def test_result_distinguishes_repairs_from_manual_client_activation(paths, monkeypatch, component, needs_repair):
+    monkeypatch.setattr(
+        "local_ai_hub.hardware.detect_hardware",
+        lambda _requested: {"platform": "win32", "arch": "AMD64", "gpus": [], "ram": {"total_gb": 32}},
+    )
     home, scratch = paths
     root = home / ".local-ai-hub"
     request = {"choices": {"service": False}}
