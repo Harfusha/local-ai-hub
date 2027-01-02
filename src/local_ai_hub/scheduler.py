@@ -2043,7 +2043,8 @@ class AffinityScheduler:
         fields.update({key: metadata[key] for key in ("vram_available_bytes", "vram_budget_bytes",
             "vram_incremental_required_bytes", "dispatch_vram_free_bytes", "dispatch_ram_free_bytes",
             "dispatch_commit_free_bytes", "native_sample_age_ms", "native_vram_free_bytes", "native_ram_free_bytes",
-            "native_commit_free_bytes", "native_owned_rss_bytes", "native_vram_reserve_bytes", "native_ram_reserve_bytes")
+            "native_commit_free_bytes", "native_owned_rss_bytes", "native_vram_reserve_bytes", "native_ram_reserve_bytes",
+            "native_commit_reserve_bytes")
             if type(metadata.get(key)) is int})
         with self._cond:
             self._resident_basalt_last_admission = {"model": model, "context_tokens": context_tokens,

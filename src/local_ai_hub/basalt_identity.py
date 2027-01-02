@@ -493,7 +493,9 @@ def observe_basalt_identity(route: Any, ready: Any, proof: Any) -> dict[str, Any
             return None
         settings={"context":cfg.context,"kv":cfg.kv,"spec":cfg.spec,"gpu_index":cfg.gpu_index,
                   "resident_budget_gib":cfg.resident_budget_gib,"ram_cap_bytes":cfg.ram_cap_bytes,
-                  "vram_cap_bytes":cfg.vram_cap_bytes,"ram_reserve_mib":cfg.ram_reserve_mib,
+                  "vram_cap_bytes":cfg.vram_cap_bytes,"physical_ram_reserve_mib":cfg.physical_ram_reserve_mib,
+                  "commit_reserve_mib":cfg.commit_reserve_mib,
+                  "ram_reserve_mib":cfg.ram_reserve_mib if cfg.native_profile == MINICPM_PROFILE else cfg.physical_ram_reserve_mib,
                   "vram_reserve_mib":cfg.vram_reserve_mib,"vision":cfg.vision}
         if cfg.prefill_chunk_tokens is not None:
             if getattr(ready, "prefill_chunk_tokens", None) != cfg.prefill_chunk_tokens: return None

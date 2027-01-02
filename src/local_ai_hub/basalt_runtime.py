@@ -47,12 +47,19 @@ class BasaltConfig:
     resident_budget_gib: int | None = 6
     ram_cap_bytes: int = 10_000_000_000
     vram_cap_bytes: int = 13 * GIB
+    physical_ram_reserve_mib: int = 512
+    # Legacy native option reserves Windows commit/host spill capacity, not physical RAM.
     ram_reserve_mib: int = 6144
     vram_reserve_mib: int = 2048
     cuda_dll_dir: Path | None = None
     vision: bool = False
     native_profile: str = "stable"
     prefill_chunk_tokens: int | None = None
+
+    @property
+    def commit_reserve_mib(self) -> int:
+        """Explicit name for legacy RAM reserve, which gates commit/host spill capacity."""
+        return self.ram_reserve_mib
 
 
 @dataclass(frozen=True)
@@ -154,7 +161,8 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
         available = min(physical_available, _nonnegative(host, 'available'))
         if ram > cfg.ram_cap_bytes:
             raise RuntimeError('Basalt RAM cap exceeded')
-        if available - ram < cfg.ram_reserve_mib * MIB:
+        ram_reserve = cfg.ram_reserve_mib if cfg.native_profile == MINICPM_PROFILE else cfg.physical_ram_reserve_mib
+        if available - ram < ram_reserve * MIB:
             raise RuntimeError('Basalt RAM reserve low')
     except (KeyError, TypeError, IndexError) as exc:
         raise RuntimeError('Invalid Basalt native plan') from exc
@@ -392,7 +400,8 @@ class BasaltRuntime:
                 "native_commit_free_bytes": sample.commit_available_bytes,
                 "native_owned_rss_bytes": sample.owned_rss_bytes,
                 "native_vram_reserve_bytes": guard.vram_reserve_bytes,
-                "native_ram_reserve_bytes": guard.ram_reserve_bytes}
+                "native_ram_reserve_bytes": guard.physical_ram_reserve_bytes,
+                "native_commit_reserve_bytes": guard.commit_reserve_bytes}
         if age is not None and math.isfinite(age * 1000):
             data["native_sample_age_ms"] = int(age * 1000)
         if (age is None or age > FULL_RESOURCE_SAMPLE_MAX_AGE_SECONDS or baseline_age is None
@@ -424,7 +433,8 @@ class BasaltRuntime:
         if age is None or age > FULL_RESOURCE_SAMPLE_MAX_AGE_SECONDS:
             raise ResourceTelemetryError("Basalt full resource measurement expired")
         guard = ResourceGuard(baseline, ram_cap_bytes=cfg.ram_cap_bytes, vram_cap_bytes=cfg.vram_cap_bytes,
-                              ram_reserve_bytes=cfg.ram_reserve_mib * MIB,
+                              physical_ram_reserve_bytes=cfg.physical_ram_reserve_mib * MIB,
+                              commit_reserve_bytes=cfg.commit_reserve_mib * MIB,
                               vram_reserve_bytes=cfg.vram_reserve_mib * MIB)
         reason = guard.violation(baseline)
         if reason:
@@ -527,7 +537,8 @@ class BasaltRuntime:
         elif c.native_profile != 'stable' or type(c.resident_budget_gib) is not int or c.resident_budget_gib <= 0:
             raise ValueError('Invalid Basalt native profile or resident budget')
         if (c.gpu_index < 0 or c.context <= 0 or c.spec < 0
-                or min(c.ram_cap_bytes, c.vram_cap_bytes, c.ram_reserve_mib, c.vram_reserve_mib) <= 0):
+                or min(c.ram_cap_bytes, c.vram_cap_bytes, c.physical_ram_reserve_mib,
+                       c.commit_reserve_mib, c.vram_reserve_mib) <= 0):
             raise ValueError('Invalid Basalt resource settings')
 
     def _environment(self) -> dict[str, str]:
@@ -567,7 +578,7 @@ class BasaltRuntime:
         return {'model': str(c.pack), 'alias': c.alias, 'gpu': 0, 'kv': c.kv, 'max-context': c.context,
                 'max-running': 1, **({'ple-io': ple_mode} if ple_mode in ('direct', 'ram') else {}),
                 'resident-budget-gib': c.resident_budget_gib,
-                'ram-reserve-mib': c.ram_reserve_mib, 'vram-reserve-mib': c.vram_reserve_mib if reserve_mib is None else reserve_mib,
+                'ram-reserve-mib': c.physical_ram_reserve_mib, 'vram-reserve-mib': c.vram_reserve_mib if reserve_mib is None else reserve_mib,
                 'prompt-cache': 0, 'spec': c.spec, 'vision': 'dynamic' if c.vision else 'off',
                 **({'vram-elastic': True} if elastic else {}),
                 **({'expert-cache': expert_cache} if expert_cache is not None else {}),

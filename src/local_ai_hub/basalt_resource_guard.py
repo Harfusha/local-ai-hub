@@ -143,15 +143,18 @@ class ResourceGuard:
     """Policy only. Lifecycle caller owns cancellation and teardown, never other processes."""
 
     def __init__(self, baseline: ResourceSample, *, ram_cap_bytes: int, vram_cap_bytes: int,
-                 ram_reserve_bytes: int, vram_reserve_bytes: int, failure_grace_seconds: float = 5.0):
-        if min(ram_cap_bytes, vram_cap_bytes, ram_reserve_bytes, vram_reserve_bytes) <= 0 or failure_grace_seconds < 0:
+                 physical_ram_reserve_bytes: int, commit_reserve_bytes: int, vram_reserve_bytes: int,
+                 failure_grace_seconds: float = 5.0):
+        if min(ram_cap_bytes, vram_cap_bytes, physical_ram_reserve_bytes, commit_reserve_bytes,
+               vram_reserve_bytes) <= 0 or failure_grace_seconds < 0:
             raise ValueError("invalid Basalt resource limits")
         self.baseline = baseline
         self.last_sample = baseline
         self.last_error: str | None = None
         self.ram_cap_bytes = ram_cap_bytes
         self.vram_cap_bytes = vram_cap_bytes
-        self.ram_reserve_bytes = ram_reserve_bytes
+        self.physical_ram_reserve_bytes = physical_ram_reserve_bytes
+        self.commit_reserve_bytes = commit_reserve_bytes
         self.vram_reserve_bytes = vram_reserve_bytes
         self.failure_grace_seconds = failure_grace_seconds
         self._unavailable_since: float | None = None
@@ -162,9 +165,9 @@ class ResourceGuard:
             return "gpu_identity_changed"
         if sample.owned_rss_bytes > self.ram_cap_bytes:
             return "owned_ram_cap_exceeded"
-        if sample.physical_available_bytes < self.ram_reserve_bytes:
+        if sample.physical_available_bytes < self.physical_ram_reserve_bytes:
             return "system_physical_ram_reserve_low"
-        if sample.commit_available_bytes is not None and sample.commit_available_bytes < self.ram_reserve_bytes:
+        if sample.commit_available_bytes is not None and sample.commit_available_bytes < self.commit_reserve_bytes:
             return "system_commit_reserve_low"
         if sample.vram_free_bytes < self.vram_reserve_bytes:
             return "device_vram_reserve_low"

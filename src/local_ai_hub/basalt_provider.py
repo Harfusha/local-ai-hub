@@ -78,7 +78,8 @@ class BasaltRoute:
                               resident_budget_gib=None if mini else settings.get("resident_budget_gib", 6),
                               ram_cap_bytes=settings.get("ram_cap_bytes", 10_000_000_000),
                               vram_cap_bytes=settings.get("vram_cap_bytes", (12 if mini else 13) * 1024**3),
-                              ram_reserve_mib=settings.get("ram_reserve_mib", 6144),
+                              physical_ram_reserve_mib=settings.get("physical_ram_reserve_mib", 512),
+                              ram_reserve_mib=settings.get("commit_reserve_mib", settings.get("ram_reserve_mib", 6144)),
                               vram_reserve_mib=settings.get("vram_reserve_mib", 2048),
                               cuda_dll_dir=Path(settings["cuda_dll_dir"]) if settings.get("cuda_dll_dir") else None,
                               vision=settings.get("allow_images") is True, native_profile=MINICPM_PROFILE if mini else "stable",
@@ -190,7 +191,10 @@ class BasaltProvider:
             "kv": c.kv, "spec": c.spec, "resident_budget_gib": c.resident_budget_gib,
             "allow_images": c.vision, "gpu_index": c.gpu_index,
             "ram_cap_bytes": c.ram_cap_bytes, "vram_cap_bytes": c.vram_cap_bytes,
-            "ram_reserve_mib": c.ram_reserve_mib, "vram_reserve_mib": c.vram_reserve_mib}, proof)
+            "physical_ram_reserve_mib": c.physical_ram_reserve_mib,
+            "commit_reserve_mib": c.commit_reserve_mib,
+            "ram_reserve_mib": c.ram_reserve_mib if c.native_profile == MINICPM_PROFILE else c.physical_ram_reserve_mib,
+            "vram_reserve_mib": c.vram_reserve_mib}, proof)
 
     def execution_identity(self, model: str, payload: Any = None) -> dict[str, Any] | None:
         route, runtime, binding = self.route, self.runtime, self._loaded_proof_binding

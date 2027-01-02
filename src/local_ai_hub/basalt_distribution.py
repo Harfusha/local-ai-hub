@@ -109,7 +109,8 @@ def registered_basalt_install_candidate(hardware: Mapping[str, Any], *, requeste
             "identity_receipt_schema": "basalt-execution-proof/1", "runtime": runtime, "pack": pack,
             "reference_settings": {"context_tokens": 32768, "kv": "int8", "spec": 8,
                    "resident_budget_gib": 4, "ram_cap_bytes": 10_000_000_000,
-                   "vram_cap_bytes": 16_000_000_000, "ram_reserve_mib": 6144, "vram_reserve_mib": 2048},
+                   "vram_cap_bytes": 16_000_000_000, "physical_ram_reserve_mib": 512,
+                   "commit_reserve_mib": 6144, "ram_reserve_mib": 512, "vram_reserve_mib": 2048},
             "current_headroom_reason": capability.get("reason"),
             "next_step": "verify_local_artifacts_and_native_scheduler_acceptance"}
 

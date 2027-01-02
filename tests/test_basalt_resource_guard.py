@@ -17,7 +17,8 @@ def baseline():
 
 def guard(b=None):
     return rg.ResourceGuard(b or baseline(), ram_cap_bytes=10_000_000_000, vram_cap_bytes=12 * GIB,
-                            ram_reserve_bytes=6 * GIB, vram_reserve_bytes=2 * GIB)
+                            physical_ram_reserve_bytes=512 * 1024**2, commit_reserve_bytes=6 * GIB,
+                            vram_reserve_bytes=2 * GIB)
 
 
 def process(pid, created, rss, children=()):
@@ -82,7 +83,7 @@ def test_sample_combines_actual_resources_without_inventing_commit(monkeypatch):
 
 @pytest.mark.parametrize("edit,reason", [
     ({"owned_rss_bytes": 10_000_000_001}, "owned_ram_cap_exceeded"),
-    ({"physical_available_bytes": 6 * GIB - 1}, "system_physical_ram_reserve_low"),
+    ({"physical_available_bytes": 512 * 1024**2 - 1}, "system_physical_ram_reserve_low"),
     ({"commit_available_bytes": 6 * GIB - 1}, "system_commit_reserve_low"),
     ({"vram_free_bytes": 2 * GIB - 1}, "device_vram_reserve_low"),
     ({"vram_used_bytes": 14 * GIB + 1}, "device_vram_increment_cap_exceeded"),
@@ -92,10 +93,20 @@ def test_limits_are_observed_and_explicit(edit, reason):
     assert guard().violation(replace(baseline(), **edit)) == reason
 
 
+def test_physical_ram_reserve_is_small_and_independent_from_commit():
+    g = guard()
+    assert g.violation(replace(baseline(), physical_available_bytes=GIB,
+                               commit_available_bytes=6 * GIB)) is None
+    assert g.violation(replace(baseline(), physical_available_bytes=512 * 1024**2 - 1,
+                               commit_available_bytes=6 * GIB)) == "system_physical_ram_reserve_low"
+    assert g.violation(replace(baseline(), physical_available_bytes=GIB,
+                               commit_available_bytes=6 * GIB - 1)) == "system_commit_reserve_low"
+
+
 def test_coexisting_foreign_ram_only_matters_at_system_reserve():
     g = guard()
     # Whole system RAM delta14GiB exceeds the app10GB cap, but the owned tree is only8GiB.
-    s = replace(baseline(), physical_available_bytes=6 * GIB, owned_rss_bytes=8 * GIB,
+    s = replace(baseline(), physical_available_bytes=GIB, owned_rss_bytes=8 * GIB,
                 vram_used_bytes=14 * GIB, vram_free_bytes=2 * GIB)
     assert g.violation(s) is None
 
