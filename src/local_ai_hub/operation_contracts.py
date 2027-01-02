@@ -2987,14 +2987,13 @@ def _status_output_variants(action: str) -> list[dict[str, Any]]:
         return []
     return [{
         "type": "object",
-        "required": ["success", "version", "ollama_online", "active_model", "degraded", "hardware_profile", "capabilities"],
+        "required": ["success", "version", "ollama_online", "active_model", "degraded", "capabilities"],
         "properties": {
             "success": {"type": "boolean"},
             "version": {"type": ["string", "null"]},
             "ollama_online": {"type": ["boolean", "null"]},
             "active_model": {"type": ["string", "null"]},
             "degraded": {"type": "boolean"},
-            "hardware_profile": {"type": "string", "enum": list(HARDWARE_PROFILE_ORDER)},
             "capabilities": {
                 "type": "object",
                 "additionalProperties": {

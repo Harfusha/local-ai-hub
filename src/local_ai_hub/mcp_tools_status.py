@@ -59,7 +59,7 @@ def local_ai_status(
             name: {
                 key: item[key]
                 for key in (
-                    "available", "state", "operational_state", "minimum_profile",
+                    "available", "state", "operational_state",
                     "reason", "evidence_reason", "backend", "feature_gate", "provider_readiness", "authority",
                     "eligible_actions", "eligible_kinds",
                     "model_digest", "receipt_id", "host_fingerprint",
@@ -76,9 +76,6 @@ def local_ai_status(
     })
     if not admission_current:
         gpu_admission_state = "unknown"
-    hardware_profile = status.get("hardware_profile")
-    if not isinstance(hardware_profile, str) or hardware_profile not in services_module.HARDWARE_PROFILE_ORDER:
-        hardware_profile = services_module.FEATURES.hardware_profile
     result: dict[str, Any] = {
         "success": success,
         "version": status.get("version"),
@@ -91,7 +88,6 @@ def local_ai_status(
         "gpu_admission_state": gpu_admission_state,
         "degraded": (status.get("degraded") is True or status.get("snapshot_stale") is True
                      or observation_unavailable or len(valid_capabilities) != len(raw_capabilities)),
-        "hardware_profile": hardware_profile,
         "capabilities": capabilities,
     }
     if catalog_reconnect:

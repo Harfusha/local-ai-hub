@@ -694,7 +694,6 @@ class AppStatusMixin:
                 },
                 "models": dict(self.config.get("models", {})),
                 "hardware": dict(self.config.get("_hardware", {})),
-                "hardware_profile": fs.hardware_profile,
                 "capabilities": fs.capability_status(),
                 "execution_capabilities": capability_snapshot(self.config, manifest),
                 "capability_generation": fs.capability_generation,

@@ -2018,11 +2018,11 @@ def test_registered_mcp_dispatch_rejects_non_object_output_without_replaying_han
 
 def test_status_brief_output_requires_identity_and_preserves_failures():
     payload = {"success": True, "version": "1.0", "ollama_online": True, "active_model": None, "degraded": False,
-               "hardware_profile": "low",
                "capabilities": FeatureSet({"hardware": {"profile": "low"}}).capability_status()}
     schema = operation_output_schema("local_ai_status", "brief")
     assert schema["anyOf"]
     encoded_schema = json.dumps(schema)
+    assert '"hardware_profile"' not in encoded_schema
     assert '"qualified":' not in encoded_schema
     assert '"quality_gate":' not in encoded_schema
     assert '"unqualified"' not in encoded_schema

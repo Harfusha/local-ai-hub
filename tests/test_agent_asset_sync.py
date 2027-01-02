@@ -149,4 +149,5 @@ def test_mcp_status_surfaces_operational_mode(monkeypatch) -> None:
     monkeypatch.setattr(mcp_server.FEATURES, "status", True)
     res = mcp_tools_status.local_ai_status(detail="brief")
     assert res["success"] is True
+    assert "hardware_profile" not in res
     assert res["operational_mode"] == "preprocessing"
