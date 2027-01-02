@@ -5,6 +5,8 @@ import pytest
 
 from local_ai_hub import recipe_runtime_probe as probe
 
+_original_isolated_options = probe._isolated_options
+
 
 @pytest.fixture
 def staged(tmp_path, monkeypatch):
@@ -71,3 +73,38 @@ def test_help_probe_uses_isolated_process_and_checks_reported_syntax(tmp_path, m
     assert kwargs["cwd"] == tmp_path
     assert kwargs["shell"] is False
     assert kwargs["timeout"] == 3
+
+
+@pytest.mark.parametrize("failure,reason", [
+    ("timeout", "recipe_runtime_probe_help_failed"),
+    ("exit", "recipe_runtime_probe_help_unverified"),
+])
+def test_unavailable_help_retains_only_verified_closure_observation(staged, monkeypatch, failure, reason):
+    stage, executable, _calls = staged
+    monkeypatch.setattr(probe, "_isolated_options", _original_isolated_options)
+
+    def interrupted(*args, **kwargs):
+        if failure == "timeout":
+            raise probe.subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+        return SimpleNamespace(returncode=1, stdout="")
+
+    monkeypatch.setattr(probe.subprocess, "run", interrupted)
+    with pytest.raises(ValueError, match=reason) as caught:
+        probe.probe_staged_recipe_runtime(stage, probe_authorized=True)
+    evidence = caught.value.observation
+    assert evidence["profile_id"] == stage.profile_id
+    assert evidence["manifest_sha256"] == stage.manifest_sha256
+    assert evidence["runtime_executable_sha256"] == hashlib.sha256(b"fixture").hexdigest()
+    assert evidence["runtime_probe_status"] == "unavailable"
+    assert evidence["command_error"] == reason
+    assert evidence["advertised_options"] == [] and evidence["command_template"] is None
+    assert not evidence["model_loaded"] and not evidence["device_placement_verified"]
+    assert not evidence["precision_values_verified"] and not evidence["execution_authorized"]
+
+    executable.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="digest_mismatch") as invalid:
+        probe.probe_staged_recipe_runtime(stage, probe_authorized=True)
+    assert getattr(invalid.value, "observation", None) is None
+    with pytest.raises(ValueError, match="authorization_required") as denied:
+        probe.probe_staged_recipe_runtime(stage, probe_authorized=False)
+    assert getattr(denied.value, "observation", None) is None

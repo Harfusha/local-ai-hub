@@ -132,7 +132,14 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         if candidate_catalog != "selected_stock_models" or probe_request == "-":
             raise ValueError("runtime probe requires the stock catalog and a separate request file")
         from local_ai_hub.recipe_runtime_syntax import attach_stock_runtime_syntax
-        result = attach_stock_runtime_syntax(result, candidates, _probe_staged_runtime(probe_request))
+        from local_ai_hub.recipe_runtime_probe import RuntimeHelpUnavailable
+        try:
+            observation = _probe_staged_runtime(probe_request)
+        except RuntimeHelpUnavailable as exc:
+            if exc.observation is None:
+                raise
+            observation = exc.observation
+        result = attach_stock_runtime_syntax(result, candidates, observation)
     if candidate_catalog == "selected_stock_models":
         from local_ai_hub.recipe_discovery_alternatives import plan_discovery_alternatives
 

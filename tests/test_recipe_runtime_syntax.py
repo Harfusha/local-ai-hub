@@ -203,3 +203,93 @@ def test_cli_probe_requires_stock_catalog_and_separate_request(tmp_path, monkeyp
     with pytest.raises(ValueError, match="separate request"):
         cli._read_input(str(source), probe_request="-")
     assert calls == [request]
+
+
+def unavailable_observation(role, profile_id):
+    profile = packs.stock._profile(profile_id)
+    return {
+        "schema": "hub-recipe-runtime-probe/1", "profile_id": profile_id,
+        "manifest_sha256": packs.compose_portable_stock_pack(profile_id).manifest_sha256,
+        "runtime_executable_sha256": profile["runtime"]["executable_sha256"],
+        "runtime_roster_sha256": "a" * 64, "runtime_probe_status": "unavailable",
+        "advertised_options": [], "command_template": None,
+        "command_error": "recipe_runtime_probe_help_failed",
+        "model_loaded": False, "device_placement_verified": False,
+        "precision_values_verified": False, "execution_authorized": False,
+    }
+
+
+@pytest.mark.parametrize("role,failed,cpu", [
+    ("embedding", "nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4"),
+    ("preprocessing", "gemma-notebook-arc-ov-4096", "gemma-cpu-short-4k"),
+])
+def test_optional_failed_accelerator_help_keeps_independent_cpu_discovery(tmp_path, monkeypatch, role, failed, cpu):
+    import json
+    from local_ai_hub import recipe_runtime_probe as probe
+    from tools import recipe_discovery as cli
+
+    observation = unavailable_observation(role, failed)
+    failure = getattr(probe, "RuntimeHelpUnavailable", ValueError)(observation["command_error"])
+    failure.observation = observation
+
+    def interrupted(_path):
+        raise failure
+
+    source = tmp_path / "input.json"
+    source.write_text(json.dumps({
+        "role": role, "candidate_catalog": "selected_stock_models",
+        "hardware": {
+            "capabilities": {"cpu": True, "igpu": True, "cuda": False, "openvino": False},
+            "static_capabilities": {"os": "windows", "architecture": "amd64"},
+            "available_resources": {"ram_mib": 12288},
+        },
+    }), encoding="utf-8")
+    plain = cli._read_input(str(source))
+    monkeypatch.setattr(cli, "_probe_staged_runtime", interrupted)
+    result = cli._read_input(str(source), probe_request=str(tmp_path / "probe.json"))
+    assert result["runtime_probe"] == {
+        "candidate_id": failed, "status": "unavailable", "reason": observation["command_error"],
+        "device_placement_verified": False, "execution_authorized": False,
+    }
+    def cpu_rows(plan):
+        return [row for row in plan["discovery_next_steps"]["alternatives"] if row["candidate_id"] == cpu]
+    assert cpu_rows(result) == cpu_rows(plain) and cpu_rows(result)
+    assert result["execution"]["performed"] is False
+    assert result["discovery_next_steps"]["execution_authorized"] is False
+    for reason in ("recipe_runtime_probe_authorization_required", "recipe_runtime_probe_digest_mismatch",
+                   "recipe_runtime_probe_unpinned_binary"):
+        def invalid(_path):
+            raise ValueError(reason)
+        monkeypatch.setattr(cli, "_probe_staged_runtime", invalid)
+        with pytest.raises(ValueError, match=reason):
+            cli._read_input(str(source), probe_request=str(tmp_path / "probe.json"))
+
+
+def test_unavailable_syntax_clears_only_matching_work_and_not_claimed_missing_flags():
+    candidates, observation, plan = fixture()
+    cid = observation["profile_id"]
+    candidate = next(c for c in candidates if c["id"] == cid)
+    observation = unavailable_observation("preprocessing", cid)
+    plan["fallback_guidance"] = {"candidates": [
+        {"candidate_id": cid, "runtime_fingerprint": {"status": "not_observed", "sha256": None}},
+        {"candidate_id": "other", "runtime_fingerprint": {"status": "not_observed", "sha256": None}},
+    ]}
+    other = {"candidate_id": "other", "kind": "baseline", "scheduler_input": {"untouched": True}}
+    plan["benchmark"] = {"schedule": [
+        {"candidate_id": cid, "kind": "baseline", "scheduler_input": {"test": True}}, other,
+    ]}
+    proposal = {"experiment_id": "broken", "scheduler_input": {"candidate": candidate, "spec": {}},
+                "execution_authorized": False}
+    plan["tuning"] = {"proposals": [proposal]}
+    result = attach_stock_runtime_syntax(plan, candidates, observation)
+    assert result["runtime_probe"]["status"] == "unavailable"
+    assert result["experiments"][0]["scheduler_input"] is None
+    assert result["experiments"][0]["runtime_command_state"] == "unavailable"
+    assert result["experiments"][0]["runtime_knob_evidence"]["cli_syntax"]["missing"] == []
+    assert result["experiments"][0]["runtime_knob_evidence"]["cli_syntax"]["status"] == "unavailable"
+    assert result["benchmark"]["schedule"][0]["scheduler_input"] is None
+    assert result["benchmark"]["schedule"][1] == other
+    assert proposal["scheduler_input"] is None and proposal["runtime_command_state"] == "unavailable"
+    observed, untouched = result["fallback_guidance"]["candidates"]
+    assert observed["runtime_fingerprint"]["status"] == "runtime_probe_unavailable"
+    assert untouched["runtime_fingerprint"]["status"] == "not_observed"

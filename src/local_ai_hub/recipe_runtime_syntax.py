@@ -94,6 +94,17 @@ def attach_stock_runtime_syntax(
                 or any(candidate.get(key) != value for key, value in base.items() if key not in mutable)
                 or set(candidate) - set(base) - mutable):
             raise ValueError("recipe_runtime_syntax_candidate_mismatch")
+    unavailable = observation.get("runtime_probe_status") == "unavailable"
+    if unavailable:
+        if (options or observation.get("command_template") is not None
+                or observation.get("command_error") not in
+                {"recipe_runtime_probe_help_failed", "recipe_runtime_probe_help_unverified"}):
+            raise ValueError("recipe_runtime_syntax_observation_invalid")
+        plan["runtime_probe"] = {
+            "candidate_id": candidate["id"], "status": "unavailable",
+            "reason": observation["command_error"], "device_placement_verified": False,
+            "execution_authorized": False,
+        }
     guidance = plan.get("fallback_guidance")
     if isinstance(guidance, dict):
         for row in guidance.get("candidates", []):
@@ -101,7 +112,7 @@ def attach_stock_runtime_syntax(
                 fingerprint = row.get("runtime_fingerprint")
                 if isinstance(fingerprint, dict):
                     fingerprint.update({
-                        "status": "runtime_syntax_observed",
+                        "status": "runtime_probe_unavailable" if unavailable else "runtime_syntax_observed",
                         "sha256": observation["runtime_executable_sha256"],
                         "digest_kind": "runtime_executable_sha256",
                         "runtime_roster_sha256": observation["runtime_roster_sha256"],
@@ -120,17 +131,20 @@ def attach_stock_runtime_syntax(
         experiment["command_template"] = command
         if command is None:
             experiment["scheduler_input"] = None
+        if unavailable:
+            experiment["runtime_command_state"] = "unavailable"
         evidence = experiment["runtime_knob_evidence"]
         proposed = evidence["proposed"]
         evidence["cli_syntax"] = {
             "observed": sorted(key for key in proposed if key in _FLAGS and _FLAGS[key] in options),
-            "missing": sorted(key for key in proposed if key in _FLAGS and _FLAGS[key] not in options),
+            "missing": [] if unavailable else sorted(key for key in proposed if key in _FLAGS and _FLAGS[key] not in options),
             "unmapped": sorted(key for key in proposed if key not in _FLAGS),
             "manifest_sha256": pack.manifest_sha256,
             "runtime_executable_sha256": observation["runtime_executable_sha256"],
             "runtime_roster_sha256": observation["runtime_roster_sha256"],
             "values_verified": False,
             "device_placement_verified": False,
+            **({"status": "unavailable"} if unavailable else {}),
         }
     baseline_command = (_command_template(observation, base["recipe"], variant) if variant
                         else observation.get("command_template"))
@@ -175,6 +189,8 @@ def attach_stock_runtime_syntax(
                 command = None
             proposal["command_template"] = command
             proposal["runtime_command_state"] = "syntax_only" if command else "unavailable"
+            if unavailable:
+                proposal["scheduler_input"] = None
             proposal["device_placement_verified"] = False
     benchmark = plan.get("benchmark", {})
     groups = benchmark.get("candidate_schedules")

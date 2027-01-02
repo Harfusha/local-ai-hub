@@ -20,6 +20,14 @@ from .selected_pack_installer import compose_portable_stock_pack, stock
 _probe_lock = threading.Lock()
 
 
+class RuntimeHelpUnavailable(ValueError):
+    """The pinned runtime help could not be observed; no syntax was proved."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.observation: dict | None = None
+
+
 def _isolated_options(executable: Path) -> frozenset[str]:
     """Run only the pinned help command with an isolated DLL search context."""
     system_root = os.environ.get("SystemRoot", "") if os.name == "nt" else ""
@@ -34,10 +42,10 @@ def _isolated_options(executable: Path) -> frozenset[str]:
             timeout=3, check=False, text=True, encoding="utf-8", errors="replace",
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ValueError("recipe_runtime_probe_help_failed") from exc
+        raise RuntimeHelpUnavailable("recipe_runtime_probe_help_failed") from exc
     output = result.stdout or ""
     if result.returncode != 0 or len(output) > 1_000_000:
-        raise ValueError("recipe_runtime_probe_help_unverified")
+        raise RuntimeHelpUnavailable("recipe_runtime_probe_help_unverified")
     options = {"--" + name for name in re.findall(r"(?<![A-Za-z0-9])--([a-z0-9]+(?:-[a-z0-9]+)*)", output)}
     if "--spec-type" in options:
         for value in ("draft-dspark", "draft-mtp", "draft-dflash2"):
@@ -96,7 +104,23 @@ def probe_staged_recipe_runtime(stage: Any, *, probe_authorized: bool) -> dict:
             for p in entries
         ):
             raise ValueError("recipe_runtime_probe_unpinned_binary")
-        options = _isolated_options(executable)
+        roster = [{"filename": name, "size_bytes": size, "sha256": sha}
+                  for name, (size, sha) in sorted(expected.items())]
+        identity = {"schema": "hub-recipe-runtime-probe/1", "profile_id": stage.profile_id,
+                    "manifest_sha256": pack.manifest_sha256, "runtime_executable_sha256": executable_sha,
+                    "runtime_roster_sha256": hashlib.sha256(json.dumps(
+                        roster, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+                    "model_loaded": False, "device_placement_verified": False,
+                    "precision_values_verified": False, "execution_authorized": False}
+        try:
+            options = _isolated_options(executable)
+        except RuntimeHelpUnavailable as exc:
+            # Only an exact, already verified closure may contribute a failed
+            # advisory observation. Standalone probes still fail explicitly.
+            exc.observation = {**identity, "runtime_probe_status": "unavailable",
+                               "advertised_options": [], "command_template": None,
+                               "command_error": str(exc)}
+            raise
         if type(options) is not frozenset:
             raise ValueError("recipe_runtime_probe_options_invalid")
         model_id = profile["model"] + "@sha256:" + profile["artifacts"][0]["sha256"]
@@ -109,16 +133,7 @@ def probe_staged_recipe_runtime(stage: Any, *, probe_authorized: bool) -> dict:
             argv[argv.index("--port") + 1] = "<allocated-loopback-port>"
         except native.ManagedStockSmokeError as exc:
             command_error = str(exc)
-        roster = [{"filename": name, "size_bytes": size, "sha256": sha}
-                  for name, (size, sha) in sorted(expected.items())]
-        result = {"schema": "hub-recipe-runtime-probe/1", "profile_id": stage.profile_id,
-                  "manifest_sha256": pack.manifest_sha256, "runtime_executable_sha256": executable_sha,
-                  "runtime_roster_sha256": hashlib.sha256(json.dumps(
-                      roster, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
-                  "advertised_options": sorted(options), "command_template": argv,
-                  "command_error": command_error, "model_loaded": False,
-                  "device_placement_verified": False, "precision_values_verified": False,
-                  "execution_authorized": False}
-        return result
+        return {**identity, "advertised_options": sorted(options), "command_template": argv,
+                "command_error": command_error}
     finally:
         _probe_lock.release()
