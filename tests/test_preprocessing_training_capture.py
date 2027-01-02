@@ -3,6 +3,7 @@ from contextlib import closing
 import hashlib
 import inspect
 import os
+from pathlib import Path
 import sqlite3
 import textwrap
 
@@ -62,7 +63,7 @@ def test_capture_rejects_unregistered_or_inactive_registered_root(tmp_path):
     assert pipeline.list_records(retrieval_authorized=True) == []
 
 
-def test_authorized_current_file_card_enters_raw_pipeline_and_teacher_queue(tmp_path):
+def test_authorized_current_file_card_enters_raw_pipeline_and_teacher_queue(tmp_path, monkeypatch):
     root = tmp_path / "personal"
     source_path = root / "src" / "module.py"
     source_path.parent.mkdir(parents=True)
@@ -71,6 +72,7 @@ def test_authorized_current_file_card_enters_raw_pipeline_and_teacher_queue(tmp_
     source_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
     pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite")
     owner = _capture_owner(root, pipeline)
+    monkeypatch.setattr("local_ai_hub.retrieval_candidates.retrieval_project_group_id", lambda _root: "a" * 64)
 
     captured = owner._capture_preprocessing_training_example(
         str(root),
@@ -85,6 +87,8 @@ def test_authorized_current_file_card_enters_raw_pipeline_and_teacher_queue(tmp_
     record = pipeline.get_record(captured["record_id"], retrieval_authorized=True)
     assert record["stage"] == "raw"
     assert record["task_types"] == ["preprocessing"]
+    assert record["sample"]["group_id"] == "a" * 64
+    assert record["sample"]["provenance"]["group_id_scheme"] == "project-id-sha256-v1"
     assert record["sample"]["input"]["source"] == source_text
     assert record["sample"]["result"]["summary"] == "Defines reserve behavior."
     assert record["sample"]["quality"] == {"status": "unreviewed"}
@@ -95,7 +99,80 @@ def test_authorized_current_file_card_enters_raw_pipeline_and_teacher_queue(tmp_
     assert claim["record_id"] == captured["record_id"]
 
 
-def test_stored_file_card_uses_shared_capture_hook(tmp_path):
+def test_preprocessing_clones_share_split_group_but_keep_source_ids_distinct(tmp_path, monkeypatch):
+    from local_ai_hub import retrieval_candidates
+
+    pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    captured = []
+    roots = [tmp_path / f"clone-{index}" / "personal" for index in range(2)]
+    for root in roots:
+        (root / ".git").mkdir(parents=True)
+    project_id = "11111111-1111-4111-8111-111111111111"
+    project_ids = {root.resolve(): project_id for root in roots}
+    monkeypatch.setattr(retrieval_candidates, "project_scope_id", lambda root: project_ids[Path(root).resolve()])
+    monkeypatch.setattr(retrieval_candidates, "read_git_project_id", lambda root: project_ids[Path(root).resolve()])
+    for index, source_text in enumerate((
+        "def reserve_left(): return True\n",
+        "def reserve_right(): return False\n",
+    )):
+        root = roots[index]
+        source_path = root / "src" / "module.py"
+        source_path.parent.mkdir(parents=True)
+        source_path.write_text(source_text, encoding="utf-8")
+        owner = _capture_owner(root, pipeline)
+        captured.append(owner._capture_preprocessing_training_example(
+            str(root),
+            {"path": "src/module.py"},
+            "c" * 64,
+            {"summary": f"Synthetic fixture {index}."},
+            "preprocess-fixture-model@revision",
+            hashlib.sha256(source_path.read_bytes()).hexdigest(),
+        ))
+
+    assert all(item is not None for item in captured)
+    records = [
+        pipeline.get_record(item["record_id"], retrieval_authorized=True)
+        for item in captured
+    ]
+    group_ids = [record["sample"]["group_id"] for record in records]
+    assert group_ids[0] == group_ids[1]
+    assert len(group_ids[0]) == 64
+    assert all(
+        record["sample"]["provenance"]["group_id_scheme"] == "project-id-sha256-v1"
+        for record in records
+    )
+    assert len({record["sample"]["provenance"]["source_id"] for record in records}) == 2
+
+
+def test_preprocessing_capture_fails_closed_without_enrolled_project_group(tmp_path, monkeypatch):
+    root = tmp_path / "personal"
+    source_path = root / "src" / "module.py"
+    source_path.parent.mkdir(parents=True)
+    source_path.write_text("def reserve(): return True\n", encoding="utf-8")
+    pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    owner = _capture_owner(root, pipeline)
+
+    def missing_identity(_root):
+        raise ValueError("retrieval split requires an explicitly enrolled project identity")
+
+    monkeypatch.setattr(
+        "local_ai_hub.retrieval_candidates.retrieval_project_group_id",
+        missing_identity,
+    )
+    captured = owner._capture_preprocessing_training_example(
+        str(root),
+        {"path": "src/module.py"},
+        "c" * 64,
+        {"summary": "Synthetic fixture."},
+        "preprocess-fixture-model@revision",
+        hashlib.sha256(source_path.read_bytes()).hexdigest(),
+    )
+
+    assert captured is None
+    assert pipeline.list_records(retrieval_authorized=True) == []
+
+
+def test_stored_file_card_uses_shared_capture_hook(tmp_path, monkeypatch):
     root = tmp_path / "personal"
     source_path = root / "src" / "module.py"
     source_path.parent.mkdir(parents=True)
@@ -104,6 +181,7 @@ def test_stored_file_card_uses_shared_capture_hook(tmp_path):
     source_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
     pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite")
     owner = _capture_owner(root, pipeline)
+    monkeypatch.setattr("local_ai_hub.retrieval_candidates.retrieval_project_group_id", lambda _root: "a" * 64)
     con = sqlite3.connect(tmp_path / "cards.sqlite")
     con.row_factory = sqlite3.Row
     con.executescript("""
@@ -181,7 +259,8 @@ def test_preprocessing_capture_rejects_excluded_and_sensitive_paths(tmp_path):
     assert pipeline.list_records(retrieval_authorized=True) == []
 
 
-def test_preprocessor_constructor_wires_model_pipeline_to_training_capture(tmp_path):
+def test_preprocessor_constructor_wires_model_pipeline_to_training_capture(tmp_path, monkeypatch):
+    monkeypatch.setattr("local_ai_hub.retrieval_candidates.retrieval_project_group_id", lambda _root: "a" * 64)
     root = tmp_path / "personal"
     source_path = root / "src" / "module.py"
     source_path.parent.mkdir(parents=True)

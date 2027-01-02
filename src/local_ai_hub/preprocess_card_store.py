@@ -837,9 +837,11 @@ class PreprocessCardStoreMixin(PreprocessState):
         except (OSError, UnicodeDecodeError, ValueError):
             return None
         source_id = hashlib.sha256((scope + "\\0" + relative.as_posix()).encode("utf-8")).hexdigest()
-        group_id = "preprocess-" + hashlib.sha256(
-            (scope + "\\0" + relative.as_posix()).encode("utf-8")
-        ).hexdigest()[:32]
+        from .retrieval_candidates import RETRIEVAL_GROUP_ID_SCHEME, retrieval_project_group_id
+        try:
+            group_id = retrieval_project_group_id(scope)
+        except (OSError, ValueError):
+            return None
         from . import preprocess as services_module
         sample = {
             "input": {"source": source_text},
@@ -849,6 +851,7 @@ class PreprocessCardStoreMixin(PreprocessState):
             "group_id": group_id,
             "provenance": {
                 "source": "preprocess_file_card",
+                "group_id_scheme": RETRIEVAL_GROUP_ID_SCHEME,
                 "source_id": source_id,
                 "source_sha256": source_hash,
                 "source_newline_styles": newline_styles,

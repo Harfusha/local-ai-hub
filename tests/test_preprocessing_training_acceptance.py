@@ -19,6 +19,10 @@ from tools.model_training.pipeline_export import (
 
 
 def test_grounded_capture_review_and_preprocessing_export(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        "local_ai_hub.retrieval_candidates.retrieval_project_group_id",
+        lambda root: hashlib.sha256(("synthetic-enrolled:" + os.path.basename(str(root))).encode()).hexdigest(),
+    )
     pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
     record = pipeline.record
 
