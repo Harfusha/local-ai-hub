@@ -786,10 +786,10 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
                 "production_authorized": False}
             shadow_identity = shadow_config["nomic_candidate_shadow"]["identity"]
             service = _CandidateServices(owner, shadow_identity, source_store, startup_receipt)
-            reservation.check()
-            store = store_factory(shadow_config, services=service)
-            reservation.check()
             with _materialized_shadow_sources(staging_dir, source_rows, should_stop) as materialized_root:
+                reservation.check()
+                store = store_factory(shadow_config, services=service)
+                reservation.check()
                 candidate_workspace = store.workspace_id(str(materialized_root))
                 session_result = _scan_shadow_workspace(store, materialized_root, candidate_workspace, should_stop)
             reservation.check()
