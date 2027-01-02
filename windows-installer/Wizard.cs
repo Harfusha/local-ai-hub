@@ -663,6 +663,13 @@ internal sealed class Wizard : Form
         var vram = string.Join(", ", gpus);
         Paragraph($"RAM: {hardware?["ram"]?["total_gb"]?.ToJsonString() ?? "unknown"} GiB. " +
             (vram.Length == 0 ? "No GPU reported." : vram));
+        var cpu = hardware?["cpu"];
+        var integratedGpus = Items(hardware?["gpus"]).Where(item => item["integrated"]?.GetValue<bool>() == true)
+            .Select(item => $"{Value(item, "name", "iGPU")} ({Value(item, "vendor", "unknown vendor")})");
+        var npus = Items(hardware?["npus"]).Select(item => $"{Value(item, "name", "NPU")} ({Value(item, "vendor", "unknown vendor")}; {Value(item, "backend", "detected")})");
+        Paragraph($"CPU fallback: {Value(cpu, "name", "unknown CPU")} ({Value(cpu, "logical_cores", "?")} logical cores). " +
+            $"Integrated GPU: {string.Join(", ", integratedGpus.DefaultIfEmpty("none reported"))}. " +
+            $"NPU: {string.Join(", ", npus.DefaultIfEmpty("none reported"))}.");
         var backend = Select("Inference backend", names, names[Math.Max(0, Array.IndexOf(ids, Value(request, "backend")))]);
         var recommended = Value(inspection, "recommended_backend") switch {
             "ollama" => "Ollama", "preserve" => "automatic native CUDA / preserve configuration", _ => "auxiliary tools only"

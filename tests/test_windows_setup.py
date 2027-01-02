@@ -31,6 +31,15 @@ def test_windows_options_cover_the_console_wizard():
     assert set(windows_setup.option_labels()) == set(setup_wizard.BOOLEAN_CHOICES)
 
 
+def test_installer_hardware_summary_includes_integrated_devices_and_cpu_fallback():
+    wizard = (Path(__file__).resolve().parents[1] / "windows-installer" / "Wizard.cs").read_text(encoding="utf-8")
+
+    assert 'hardware?["npus"]' in wizard
+    assert 'item["integrated"]' in wizard
+    assert 'CPU fallback:' in wizard
+    assert 'none reported' in wizard
+
+
 def test_model_provisioning_is_opt_in_and_explicit_choice_is_preserved():
     cfg = {"llama_cpp": {"lazy_load_models": True}}
 
