@@ -215,6 +215,19 @@ def test_update_refuses_state_migration_and_candidate_start_when_runtime_stop_is
         )
 
     monkeypatch.setattr(update_install, "run", fake_stop_runner)
+    ollama_identity = {
+        "pid": 4321,
+        "creation_identity": "fixture-creation-time",
+        "creation_identity_type": "windows_creation_time_100ns",
+        "executable": "C:\\AI\\Ollama\\ollama.exe",
+    }
+    ollama_snapshot = {
+        "scope": "loopback",
+        "listener_state": "present",
+        "listener_pid": 4321,
+        "identity": ollama_identity,
+    }
+    monkeypatch.setattr(update_transaction, "_ollama_listener_snapshot", lambda _config: ollama_snapshot)
     monkeypatch.setattr(update_install, "stop_existing_runtime", update_transaction.stop_existing_runtime)
     monkeypatch.setattr(
         update_install, "run_state_migrations",

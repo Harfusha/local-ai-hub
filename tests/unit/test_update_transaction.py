@@ -294,23 +294,158 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertEqual(captured["env"]["F31_KEEP"], "keep-me")
         self.assertEqual(captured["timeout"], 45)
 
-    def test_leave_managed_ollama_running_requires_verified_receipt(self) -> None:
+    def test_old_controller_plain_stop_requires_independent_listener_identity(self) -> None:
         python = self.install / ".venv" / "python.exe"
         service = self.install / "tools" / "service.py"
         python.write_text("fake python", encoding="utf-8")
         service.write_text("fake service", encoding="utf-8")
         captured: dict[str, object] = {}
+        identity = {
+            "pid": 1400,
+            "creation_identity": "2027-01-02T10:00:00Z",
+            "creation_identity_type": "windows_creation_time_100ns",
+            "executable": "C:\\AI\\Ollama\\ollama.exe",
+        }
+        snapshot = {
+            "scope": "loopback", "listener_state": "present",
+            "listener_pid": 1400, "identity": identity,
+        }
 
         def runner(command: list[str], **kwargs: object) -> SimpleNamespace:
             captured["command"] = command
             return SimpleNamespace(returncode=0, stdout="stopped")
 
-        stopped, detail = update_transaction.stop_existing_runtime(
-            self.install, python, service, runner, leave_managed_ollama_running=True,
-        )
-        self.assertFalse(stopped)
-        self.assertIn("receipt missing or unverified", detail)
+        with patch.object(update_transaction, "_ollama_listener_snapshot", side_effect=[snapshot, snapshot]):
+            stopped, detail = update_transaction.stop_existing_runtime(
+                self.install, python, service, runner, leave_managed_ollama_running=True,
+            )
+
+        self.assertTrue(stopped, detail)
+        self.assertIn("independent Ollama preservation verified (same_process)", detail)
         self.assertIn("--leave-managed-ollama-running", captured["command"])
+
+    def test_ollama_replacement_and_unknown_preflight_fail_closed(self) -> None:
+        python = self.install / ".venv" / "python.exe"
+        service = self.install / "tools" / "service.py"
+        python.write_text("fake python", encoding="utf-8")
+        service.write_text("fake service", encoding="utf-8")
+        before_identity = {
+            "pid": 1400,
+            "creation_identity": "2027-01-02T10:00:00Z",
+            "creation_identity_type": "windows_creation_time_100ns",
+            "executable": "C:\\AI\\Ollama\\ollama.exe",
+        }
+        after_identity = {**before_identity, "pid": 1401, "creation_identity": "changed"}
+        before = {
+            "scope": "loopback", "listener_state": "present",
+            "listener_pid": 1400, "identity": before_identity,
+        }
+        after = {
+            "scope": "loopback", "listener_state": "present",
+            "listener_pid": 1401, "identity": after_identity,
+        }
+        calls: list[object] = []
+
+        with patch.object(update_transaction, "_ollama_listener_snapshot", side_effect=[before, after]):
+            replaced, detail = update_transaction.stop_existing_runtime(
+                self.install, python, service,
+                lambda *args, **kwargs: (calls.append(args), SimpleNamespace(returncode=0, stdout="stopped"))[1],
+                leave_managed_ollama_running=True,
+            )
+        self.assertFalse(replaced)
+        self.assertIn("replacement", detail)
+        self.assertEqual(len(calls), 1)
+
+        calls.clear()
+        unknown = {"scope": "loopback", "listener_state": "unknown", "listener_pid": None, "identity": None}
+        with patch.object(update_transaction, "_ollama_listener_snapshot", return_value=unknown):
+            refused, detail = update_transaction.stop_existing_runtime(
+                self.install, python, service,
+                lambda *args, **kwargs: (calls.append(args), SimpleNamespace(returncode=0))[1],
+                leave_managed_ollama_running=True,
+            )
+        self.assertFalse(refused)
+        self.assertIn("pre-stop listener identity is unknown", detail)
+        self.assertEqual(calls, [])
+
+    def test_absent_ollama_and_current_receipt_are_verified_by_parent(self) -> None:
+        python = self.install / ".venv" / "python.exe"
+        service = self.install / "tools" / "service.py"
+        python.write_text("fake python", encoding="utf-8")
+        service.write_text("fake service", encoding="utf-8")
+        absent = {
+            "scope": "loopback", "listener_state": "absent",
+            "listener_pid": None, "identity": None,
+        }
+        with patch.object(update_transaction, "_ollama_listener_snapshot", side_effect=[absent, absent]):
+            stopped, detail = update_transaction.stop_existing_runtime(
+                self.install, python, service,
+                lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="stopped"),
+                leave_managed_ollama_running=True,
+            )
+        self.assertTrue(stopped, detail)
+        self.assertIn("verified (absent)", detail)
+
+        identity = {
+            "pid": 1400,
+            "creation_identity": "2027-01-02T10:00:00Z",
+            "creation_identity_type": "windows_creation_time_100ns",
+            "executable": "C:\\AI\\Ollama\\ollama.exe",
+        }
+        same = {
+            "scope": "loopback", "listener_state": "present",
+            "listener_pid": 1400, "identity": identity,
+        }
+        receipt = update_transaction._ollama_preservation_receipt(same, same)
+        with patch.object(update_transaction, "_ollama_listener_snapshot", side_effect=[same, same]):
+            stopped, detail = update_transaction.stop_existing_runtime(
+                self.install, python, service,
+                lambda *args, **kwargs: SimpleNamespace(
+                    returncode=0, stdout=json.dumps({"ollama_preservation": receipt}),
+                ),
+                leave_managed_ollama_running=True,
+            )
+        self.assertTrue(stopped, detail)
+
+    def test_listener_snapshot_binds_loopback_socket_to_os_process_identity(self) -> None:
+        from local_ai_hub import config as config_module, process_utils
+
+        identity = {
+            "pid": 1400,
+            "creation_identity": "2027-01-02T10:00:00Z",
+            "creation_identity_type": "windows_creation_time_100ns",
+            "executable": "C:\\AI\\Ollama\\ollama.exe",
+        }
+        connection = SimpleNamespace(close=lambda: None)
+        with (
+            patch.object(config_module, "load_config", return_value={"server": {"ollama_url": "http://127.0.0.1:11434"}}),
+            patch.object(update_transaction.socket, "create_connection", return_value=connection),
+            patch.object(process_utils, "find_listening_pid", return_value=1400),
+            patch.object(process_utils, "process_identity", return_value=identity),
+        ):
+            snapshot = update_transaction._ollama_listener_snapshot(self.config)
+
+        self.assertEqual(snapshot["listener_state"], "present")
+        self.assertEqual(snapshot["listener_pid"], 1400)
+        self.assertEqual(snapshot["identity"], identity)
+
+    def test_listener_snapshot_distinguishes_proven_absence_from_probe_failure(self) -> None:
+        from local_ai_hub import config as config_module
+
+        with (
+            patch.object(config_module, "load_config", return_value={"server": {"ollama_url": "http://127.0.0.1:11434"}}),
+            patch.object(update_transaction.socket, "create_connection", side_effect=ConnectionRefusedError()),
+        ):
+            absent = update_transaction._ollama_listener_snapshot(self.config)
+        self.assertEqual(absent["listener_state"], "absent")
+
+        with (
+            patch.object(config_module, "load_config", return_value={"server": {"ollama_url": "http://127.0.0.1:11434"}}),
+            patch.object(update_transaction.socket, "create_connection", side_effect=TimeoutError()),
+        ):
+            unknown = update_transaction._ollama_listener_snapshot(self.config)
+        self.assertEqual(unknown["listener_state"], "unknown")
+        self.assertFalse(update_transaction._ollama_snapshot_proven(unknown))
 
     def test_verified_ollama_receipt_accepts_same_process_or_absence(self) -> None:
         identity = {

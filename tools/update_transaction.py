@@ -5,10 +5,12 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import importlib.util
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import stat
 import tempfile
 import tomllib
@@ -16,6 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 REQUIRED_PAYLOAD_DIRECTORIES = ("src", "skills", "tools", "plugins")
@@ -421,6 +424,97 @@ def has_unexpected_python_link(install_dir: Path, python: Path) -> bool:
     return True
 
 
+def _ollama_listener_snapshot(config_path: Path) -> dict[str, object]:
+    """Prove the configured loopback Ollama listener and its OS process identity."""
+    try:
+        from local_ai_hub.config import load_config
+        from local_ai_hub.process_utils import find_listening_pid, process_identity
+
+        config = load_config(config_path, probe_hardware=False)
+        server = config.get("server")
+        raw_url = server.get("ollama_url") if isinstance(server, dict) else None
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            return {"scope": "unknown", "listener_pid": None, "identity": None}
+        parsed = urlsplit(raw_url)
+        host = (parsed.hostname or "").casefold()
+        port = parsed.port if parsed.port is not None else 11434
+        try:
+            loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+        if parsed.scheme not in {"http", "https"} or not loopback or not 1 <= port <= 65535:
+            return {"scope": "external_or_unknown", "listener_pid": None, "identity": None}
+        try:
+            connection = socket.create_connection((host, port), timeout=0.5)
+        except OSError as exc:
+            if isinstance(exc, ConnectionRefusedError) or getattr(exc, "winerror", None) == 10061:
+                return {"scope": "loopback", "listener_state": "absent", "listener_pid": None, "identity": None}
+            return {"scope": "loopback", "listener_state": "unknown", "listener_pid": None, "identity": None}
+        connection.close()
+        pid = find_listening_pid(port)
+        identity = process_identity(pid) if isinstance(pid, int) and not isinstance(pid, bool) else None
+        if not isinstance(identity, dict):
+            return {"scope": "loopback", "listener_state": "present", "listener_pid": pid, "identity": None}
+        required = ("pid", "creation_identity", "creation_identity_type", "executable")
+        if (
+            identity.get("pid") != pid
+            or any(identity.get(key) in (None, "") for key in required[1:])
+            or not isinstance(identity.get("creation_identity_type"), str)
+            or not isinstance(identity.get("executable"), str)
+        ):
+            return {"scope": "loopback", "listener_state": "present", "listener_pid": pid, "identity": None}
+        return {
+            "scope": "loopback",
+            "listener_state": "present",
+            "listener_pid": pid,
+            "identity": {key: identity[key] for key in required},
+        }
+    except Exception:
+        return {"scope": "loopback", "listener_state": "unknown", "listener_pid": None, "identity": None}
+
+
+def _ollama_snapshot_proven(snapshot: Any) -> bool:
+    if not isinstance(snapshot, dict) or snapshot.get("scope") != "loopback":
+        return False
+    state = snapshot.get("listener_state")
+    pid = snapshot.get("listener_pid")
+    identity = snapshot.get("identity")
+    if state == "absent":
+        return pid is None and identity is None
+    if state != "present" or not isinstance(pid, int) or isinstance(pid, bool) or not isinstance(identity, dict):
+        return False
+    required = ("pid", "creation_identity", "creation_identity_type", "executable")
+    return (
+        all(identity.get(key) not in (None, "") for key in required)
+        and identity.get("pid") == pid
+        and isinstance(identity.get("creation_identity_type"), str)
+        and isinstance(identity.get("executable"), str)
+    )
+
+
+def _ollama_preservation_receipt(before: dict[str, object], after: dict[str, object]) -> dict[str, object]:
+    status = "unverified"
+    if _ollama_snapshot_proven(before) and _ollama_snapshot_proven(after):
+        if before.get("listener_state") == after.get("listener_state") == "absent":
+            status = "absent"
+        elif (
+            before.get("listener_state") == after.get("listener_state") == "present"
+            and before.get("listener_pid") == after.get("listener_pid")
+            and before.get("identity") == after.get("identity")
+        ):
+            status = "same_process"
+        elif before.get("listener_state") == after.get("listener_state") == "present":
+            status = "replacement"
+    return {
+        "domain": "local-ai-hub.ollama-preservation.v1",
+        "status": status,
+        "verified": status in {"absent", "same_process"},
+        "before": before,
+        "after": after,
+        "ownership": "not_inferred_from_parent_process",
+    }
+
+
 def _valid_ollama_preservation_receipt(receipt: Any) -> bool:
     if not isinstance(receipt, dict) or receipt.get("domain") != "local-ai-hub.ollama-preservation.v1":
         return False
@@ -436,8 +530,18 @@ def _valid_ollama_preservation_receipt(receipt: Any) -> bool:
     before_identity, after_identity = before.get("identity"), after.get("identity")
     status = receipt.get("status")
     if status == "absent":
-        return before_pid is None and after_pid is None and before_identity is None and after_identity is None
-    if status != "same_process" or not isinstance(before_identity, dict) or not isinstance(after_identity, dict):
+        return (
+            before.get("listener_state") == after.get("listener_state") == "absent"
+            and before_pid is None and after_pid is None
+            and before_identity is None and after_identity is None
+        )
+    if (
+        status != "same_process"
+        or before.get("listener_state") != "present"
+        or after.get("listener_state") != "present"
+        or not isinstance(before_identity, dict)
+        or not isinstance(after_identity, dict)
+    ):
         return False
     required = ("pid", "creation_identity", "creation_identity_type", "executable")
     if any(key not in before_identity or before_identity.get(key) in (None, "") for key in required):
@@ -476,13 +580,24 @@ def stop_existing_runtime(
         return False, "existing runtime cannot be stopped with its managed Python and service script"
     stop_env = os.environ.copy() if env is None else dict(env)
     stop_env["LOCAL_AI_CONFIG"] = str(installed_config)
+    parent_receipt: dict[str, object] | None = None
+    if leave_managed_ollama_running:
+        before = _ollama_listener_snapshot(installed_config)
+        if not _ollama_snapshot_proven(before):
+            return False, "managed runtime stop refused: Ollama pre-stop listener identity is unknown"
     try:
         command = [str(python), str(service_script), "stop"]
         if leave_managed_ollama_running:
             command.append("--leave-managed-ollama-running")
         result = runner(command, check=False, timeout=45, env=stop_env, capture=True)
+        if leave_managed_ollama_running:
+            after = _ollama_listener_snapshot(installed_config)
+            parent_receipt = _ollama_preservation_receipt(before, after)
     except Exception as exc:
         return False, f"managed runtime stop failed: {exc}"
+    if leave_managed_ollama_running and not _valid_ollama_preservation_receipt(parent_receipt):
+        status = parent_receipt.get("status") if isinstance(parent_receipt, dict) else "unverified"
+        return False, f"managed runtime stop rejected: independent Ollama listener proof failed ({status})"
     returncode = getattr(result, "returncode", None)
     if type(returncode) is int and returncode == 0:
         if leave_managed_ollama_running:
@@ -494,9 +609,12 @@ def stop_existing_runtime(
                 except (ValueError, UnicodeError, RecursionError):
                     report = None
             receipt = report.get("ollama_preservation") if isinstance(report, dict) else None
-            if _valid_ollama_preservation_receipt(receipt):
-                return True, f"managed runtime stop confirmed; Ollama preservation verified ({receipt['status']})"
-            return False, "managed runtime stop rejected: Ollama preservation receipt missing or unverified"
+            if receipt is not None and (
+                not _valid_ollama_preservation_receipt(receipt) or receipt != parent_receipt
+            ):
+                return False, "managed runtime stop rejected: service receipt conflicts with independent listener proof"
+            assert parent_receipt is not None
+            return True, f"managed runtime stop confirmed; independent Ollama preservation verified ({parent_receipt['status']})"
         return True, "managed runtime stop confirmed"
 
     # Headless installs have no systemd/launchd registration. The service CLI
@@ -531,8 +649,13 @@ def stop_existing_runtime(
             ))
             and "port_listener_pid" in report and report["port_listener_pid"] is None
             and report.get("errors") == [reason]
+            and (not leave_managed_ollama_running or parent_receipt is not None)
         ):
-            return True, f"managed runtime stop confirmed; {backend} registration was not installed"
+            suffix = (
+                f"; independent Ollama preservation verified ({parent_receipt['status']})"
+                if leave_managed_ollama_running and parent_receipt is not None else ""
+            )
+            return True, f"managed runtime stop confirmed; {backend} registration was not installed{suffix}"
     detail = f"managed runtime stop was not confirmed (exit={returncode!r})"
     errors = report.get("errors") if isinstance(report, dict) else None
     if isinstance(errors, list) and errors and all(isinstance(error, str) for error in errors):
