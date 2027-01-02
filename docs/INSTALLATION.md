@@ -164,6 +164,28 @@ extension and `docs/` guides. They are updated and restored in the same
 transaction as the runtime files, so the installed browser assets and local
 recovery instructions match the installed source revision.
 
+To move an existing installation to a fresh managed directory, use
+`-MigrateFrom` with the old installation root, `-InstallDir` with a new
+absolute target, and `-Config` with the old installed `config.toml`. Include
+`-PreserveCurrentState` to retain the same state directory and transfer its
+verified owner marker transactionally. Migration requires the old persistent
+service registration and refuses an occupied target, changed state path,
+unverified owner, or failed service replacement. It stops only the verified old
+Hub, leaves managed Ollama running, then replaces the single persistent startup
+entry with the new root. On activation failure, setup restores the old state
+owner, service registration and runtime before reporting rollback complete.
+The old installation directory remains in place for recovery; remove it only
+after separately reviewing its remaining files.
+
+```powershell
+.\install.ps1 -ExpectedRevision "<verified-commit-sha>" `
+  -Config "$env:USERPROFILE\.local-ai-hub\config.toml" `
+  -MigrateFrom "$env:USERPROFILE\.local-ai-hub" `
+  -InstallDir "$env:LOCALAPPDATA\LocalAIHub" `
+  -NonInteractive -PreserveCurrentState -LeaveManagedOllamaRunning `
+  -SkipModelPull -SkipOllamaInstall -SkipLocalNlpPreload -SkipLayaRuntime
+```
+
 Setup checks the installation and data paths before replacing files. Neither may
 overlap the source checkout or replace the user's home directory. The data
 directory can live under the installation as `state/` or on a separate drive;

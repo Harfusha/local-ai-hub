@@ -5,6 +5,10 @@ param(
     [ValidateNotNullOrEmpty()]
     [string]$Config,
     [ValidateNotNullOrEmpty()]
+    [string]$InstallDir,
+    [ValidateNotNullOrEmpty()]
+    [string]$MigrateFrom,
+    [ValidateNotNullOrEmpty()]
     [string]$StateBackupParent,
     [ValidateNotNullOrEmpty()]
     [string]$SetupChoices,
@@ -42,6 +46,8 @@ $ErrorActionPreference = 'Stop'
 if ($Interactive -and $NonInteractive) { throw '-Interactive and -NonInteractive are mutually exclusive.' }
 if ($SkipDesktop -and $WithDesktop) { throw '-SkipDesktop and -WithDesktop are mutually exclusive.' }
 if ($SetupChoices -and -not $NonInteractive) { throw '-SetupChoices requires -NonInteractive.' }
+if ([bool]$InstallDir -ne [bool]$MigrateFrom) { throw '-InstallDir and -MigrateFrom must be supplied together.' }
+if ($MigrateFrom -and -not $Config) { throw '-MigrateFrom requires -Config pointing to the existing installed config.toml.' }
 if ($ConfirmFullReinstall -and -not $FullReinstall) { throw '-ConfirmFullReinstall requires -FullReinstall.' }
 if ($FullReinstall -and $NonInteractive -and -not $ConfirmFullReinstall) { throw 'Non-interactive full reinstall requires -ConfirmFullReinstall.' }
 if ($PreserveCurrentState -and ($FullReinstall -or $NoBackupExistingState -or $StateBackupParent)) {
@@ -131,6 +137,8 @@ if ($LASTEXITCODE -ne 0) { throw "The selected Python build does not provide the
 
 $argsList = @($PythonPrefix) + @((Join-Path $Root 'tools\setup.py'), '--expected-revision', $ExpectedRevision)
 if ($Config) { $argsList += @('--config', $Config) }
+if ($InstallDir) { $argsList += @('--install-dir', $InstallDir) }
+if ($MigrateFrom) { $argsList += @('--migrate-from', $MigrateFrom) }
 if ($StateBackupParent) { $argsList += @('--state-backup-parent', $StateBackupParent) }
 if ($SetupChoices) { $argsList += @('--setup-choices', $SetupChoices) }
 foreach ($model in $OllamaModel) { $argsList += @('--ollama-model', $model) }

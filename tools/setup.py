@@ -21,7 +21,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from time import monotonic, sleep
 from typing import Any, Callable
 
@@ -546,12 +546,13 @@ def verify_install_config_revision(install_dir: Path, expected: str) -> None:
         raise ValueError("The installed configuration changed. Review the installation again.")
 
 
-def install_persistent_service(python: Path, install_dir: Path) -> bool:
+def install_persistent_service(python: Path, install_dir: Path, *, migration: bool = False) -> bool:
     """Install the user service and accept only a successful persistent mode."""
     try:
         result = run(
             [str(python), str(install_dir / "tools" / "service.py"), "install"],
             check=False, timeout=45, capture=True,
+            env={**os.environ, **({"LOCAL_AI_HUB_INSTALL_ROOT_MIGRATION": "1"} if migration else {})},
         )
     except Exception as exc:
         log(f"ERROR: service registration failed: {exc}")
@@ -6444,7 +6445,9 @@ def configure_agents(
 
 
 
-def select_config_source(explicit: Path | None) -> tuple[Path, dict[str, Any], Path]:
+def select_config_source(
+    explicit: Path | None, install_dir_override: Path | None = None,
+) -> tuple[Path, dict[str, Any], Path]:
     """Resolve config for idempotent installs.
 
     A normal rerun preserves the config already living in the install directory.
@@ -6495,7 +6498,77 @@ def select_config_source(explicit: Path | None) -> tuple[Path, dict[str, Any], P
             raise ValueError(f"installed config must be a regular file: {installed}")
         source = installed
         cfg = read_setup_config(source, installed.parent if existing_install(installed) else None)
+    if install_dir_override is not None:
+        if not install_dir_override.is_absolute():
+            raise ValueError("--install-dir must be absolute")
+        install_dir = expand(str(install_dir_override))
+        cfg.setdefault("setup", {})["install_dir"] = str(install_dir)
     return source, cfg, install_dir
+
+
+def validate_install_root_migration(
+    migration_from: Path, config_source: Path, cfg: dict[str, Any], install_dir: Path,
+    *, source_root: Path,
+) -> Path:
+    """Validate an explicit install-root transfer without touching the old install or state."""
+    if not migration_from.is_absolute():
+        raise ValueError("--migrate-from must be absolute")
+    old_root = expand(str(migration_from))
+    target_path = install_dir
+    old_config = old_root / "config.toml"
+    old_manifest = old_root / INSTALL_MANIFEST_NAME
+    state_dir = expand(str(cfg.get("server", {}).get("state_dir", install_dir / "state")))
+    source = source_root.resolve()
+    home = Path.home().resolve()
+
+    if not old_root.is_absolute() or old_root.resolve() == target_path.resolve():
+        raise ValueError("installation migration requires distinct absolute source and target roots")
+    if _update_transaction_module._has_link_component(old_root):
+        raise ValueError("migration source contains a symlink or junction")
+    if _update_transaction_module._has_link_component(target_path):
+        raise ValueError("migration target contains a symlink or junction")
+    target = target_path.resolve()
+    state_dir = state_dir.resolve()
+    if (not old_root.is_dir() or _update_transaction_module._has_link_component(old_config)
+            or not old_config.is_file()):
+        raise ValueError("migration source must contain a regular installed config.toml")
+    if old_manifest.is_symlink() or not old_manifest.is_file():
+        raise ValueError("migration source has no regular verified install ownership manifest")
+    if config_source.resolve() != old_config.resolve():
+        raise ValueError("--config must identify the migration source's installed config.toml")
+    if target.exists() or target.is_symlink():
+        raise ValueError("migration target must not exist; existing files are never adopted or overwritten")
+
+    def overlaps(left: Path, right: Path) -> bool:
+        return left == right or left.is_relative_to(right) or right.is_relative_to(left)
+
+    if target == home or overlaps(target, source) or overlaps(target, state_dir):
+        raise ValueError("migration target overlaps the source checkout, state directory, or user home")
+    if overlaps(target, old_root):
+        raise ValueError("migration target overlaps the existing installation")
+
+    old_cfg = load_hub_config(str(old_config), probe_hardware=False)
+    old_configured_root = expand(str(old_cfg.get("setup", {}).get("install_dir", "~/.local-ai-hub")))
+    old_state_dir = expand(str(old_cfg.get("server", {}).get("state_dir", old_root / "state"))).resolve()
+    if old_configured_root != old_root.resolve():
+        raise ValueError("migration source config does not identify its installed root")
+    if old_state_dir != state_dir:
+        raise ValueError("migration must retain the exact configured state directory")
+    if (cfg.get("setup", {}).get("install_service", True) is not True
+            or cfg.get("headless", {}).get("enabled", True) is not True):
+        raise ValueError("installation migration requires the persistent service to remain enabled")
+    identity = read_install_identity(old_root)
+    service_marker = state_dir / "service.managed"
+    if service_marker.is_symlink() or not service_marker.is_file():
+        raise ValueError("migration requires an existing managed service registration")
+    owner_status = inspect_setup_state_ownership(state_dir, identity)
+    if owner_status != "claimed":
+        raise ValueError("migration source does not prove ownership of the configured state")
+    for path in (old_root / "tools" / "service.py", old_root / ".venv"):
+        if (_update_transaction_module._has_link_component(path)
+                or not (path.is_dir() if path.name == ".venv" else path.is_file())):
+            raise ValueError("migration source lacks a safe managed service runtime")
+    return old_root.resolve()
 
 
 def read_setup_config(source: Path, installed_root: Path | None) -> dict[str, Any]:
@@ -6662,6 +6735,8 @@ def prepared_setup_config(
             (prepared.parent / "config.runtime.toml").write_bytes(runtime_bytes)
         run_config_migrations(prepared)
         lines = prepared.read_text(encoding="utf-8").splitlines(keepends=True)
+        if getattr(args, "install_dir", None) is not None:
+            _set_table_value(lines, "setup", "install_dir", str(install_dir))
         for table, values in changes.items():
             for key, value in values.items():
                 _set_table_value(lines, table, key, value)
@@ -6721,6 +6796,8 @@ def main() -> int:
         raise SystemExit("Python 3.11+ is required. Use install.ps1/install.sh to bootstrap a supported Python automatically.")
     parser = argparse.ArgumentParser(description="Install Local AI Hub")
     parser.add_argument("--config", type=Path, default=None, help="Import/replace config from this path. Without it, reruns preserve the installed config.")
+    parser.add_argument("--install-dir", type=Path, help="Explicit managed installation target; only with --migrate-from.")
+    parser.add_argument("--migrate-from", type=Path, help="Verified existing installation root to migrate to --install-dir.")
     parser.add_argument("--skip-model-pull", action="store_true", default=None)
     parser.add_argument("--provision-basalt", action="store_true", help="Explicitly provision the registered Basalt candidate without routing or inference activation")
     parser.add_argument("--basalt-uv", type=Path, help="Existing absolute uv executable")
@@ -6798,6 +6875,22 @@ def main() -> int:
     parser.add_argument("--superpowers-entrypoint", type=Path, help="Absolute Gemini CLI JavaScript entrypoint for a native Node launcher.")
     parser.add_argument("--superpowers-consent", action="store_true", help="Explicitly acknowledge third-party Gemini extension installation risks.")
     args = parser.parse_args()
+    if (args.install_dir is None) != (args.migrate_from is None):
+        parser.error("--install-dir and --migrate-from must be used together")
+    if args.migrate_from is not None and args.config is None:
+        parser.error("--migrate-from requires --config pointing to the existing installation's config.toml")
+    if args.migrate_from is not None and not args.preserve_current_state:
+        parser.error("install-root migration requires --preserve-current-state")
+    if args.migrate_from is not None and (
+        not args.leave_managed_ollama_running or not args.skip_model_pull
+        or not args.skip_ollama_install or not args.skip_local_nlp_preload
+        or not args.skip_laya_runtime or args.skip_service
+    ):
+        parser.error(
+            "install-root migration requires --leave-managed-ollama-running, "
+            "--skip-model-pull, --skip-ollama-install, --skip-local-nlp-preload, "
+            "--skip-laya-runtime, and service setup"
+        )
     if args.state_backup_parent is not None and args.no_backup_existing_state:
         parser.error("--state-backup-parent cannot be combined with --no-backup-existing-state")
     if args.preserve_current_state and (args.full_reinstall or args.no_backup_existing_state or args.state_backup_parent is not None):
@@ -6870,7 +6963,7 @@ def main() -> int:
     args._generation_source_verification = None
     if not args.generate_only and args.expected_revision:
         try:
-            _, _, install_root = select_config_source(args.config)
+            _, _, install_root = select_config_source(args.config, args.install_dir)
             if args.allow_dirty_source:
                 verified_revision = verify_source_revision(
                     args.expected_revision,
@@ -6895,7 +6988,10 @@ def main() -> int:
         args.expected_revision = verified_revision
 
     try:
-        config_source, cfg, install_dir = select_config_source(args.config)
+        config_source, cfg, install_dir = select_config_source(args.config, args.install_dir)
+        migration_from = validate_install_root_migration(
+            args.migrate_from, config_source, cfg, install_dir, source_root=SOURCE_ROOT,
+        ) if args.migrate_from is not None else None
         if args.provision_basalt and any((install_dir / item).exists() or (install_dir / item).is_symlink()
                                          for item in ("config.toml", "config.runtime.toml", "tools/service.py")):
             raise ValueError("Basalt setup provisioning is limited to a fresh native installation; existing configuration was not changed")
@@ -6913,7 +7009,12 @@ def main() -> int:
                 if maintenance_exit is not None:
                     return maintenance_exit
         agent_path_overrides(cfg)
-        with installation_update_lock(install_dir):
+        with ExitStack() as locks:
+            lock_paths = [install_dir]
+            if migration_from is not None:
+                lock_paths.append(migration_from)
+            for lock_path in sorted(lock_paths, key=lambda item: str(item).casefold()):
+                locks.enter_context(installation_update_lock(lock_path))
             if args.expected_install_config:
                 verify_install_config_revision(install_dir, args.expected_install_config)
             if args.candidate_runtime_overlay:
@@ -7259,11 +7360,38 @@ def verify_previous_service_owner(
             raise InstallIdentityError("restored service state ownership is unverified")
 
 
+def transfer_setup_state_owner(
+    lease: StateDirectoryLease, *, migration: bool, previous_identity: Any,
+    new_identity: Any, previous_owner: Any, state_was_empty: bool,
+    needs_legacy_adoption: bool,
+) -> Any:
+    """CAS-transfer state ownership only from the verified install being replaced."""
+    if migration and previous_owner is None and not state_was_empty:
+        raise InstallIdentityError("install-root migration refuses unclaimed existing state")
+    if previous_owner is None:
+        return transfer_state_owner(
+            lease,
+            expected_owner=None,
+            new_owner=new_identity,
+            legacy_adoption_owner=(previous_identity if needs_legacy_adoption else None),
+        )
+    if previous_owner == new_identity:
+        return None
+    if not migration or previous_owner != previous_identity:
+        raise InstallIdentityError("state owner differs from the verified setup identity")
+    return transfer_state_owner(lease, expected_owner=previous_owner, new_owner=new_identity)
+
+
 def install_managed_runtime(
     args: argparse.Namespace, config_source: Path, cfg: dict[str, Any], install_dir: Path,
     setup_choices: dict[str, Any],
 ) -> int:
     global _ADOPT_UNOWNED_HUB_BLOCKS
+    migration_from = (
+        expand(str(args.migrate_from)).resolve()
+        if getattr(args, "migrate_from", None) is not None else None
+    )
+    previous_install_dir = migration_from or install_dir
     include_companion = not args.skip_companion_skills and bool(cfg.get("setup", {}).get("install_companion_skills", True))
     install_phase(args, "Preparing files and existing data")
     log(f"Installing to {install_dir}")
@@ -7291,14 +7419,14 @@ def install_managed_runtime(
 
     # Stop a currently managed instance if this exact install already exists. This is
     # normal idempotent setup behavior for this installation target.
-    old_python = venv_python(install_dir / ".venv")
-    old_service = install_dir / "tools" / "service.py"
+    old_python = venv_python(previous_install_dir / ".venv")
+    old_service = previous_install_dir / "tools" / "service.py"
     runtime_stop_result: list[tuple[bool, str] | None] = [None]
 
     def stop_before_commit() -> tuple[bool, str]:
         if runtime_stop_result[0] is None:
             runtime_stop_result[0] = stop_existing_runtime(
-                install_dir,
+                previous_install_dir,
                 old_python,
                 old_service,
                 run,
@@ -7333,7 +7461,9 @@ def install_managed_runtime(
     if install_manifest_path.exists():
         previous_install_manifest = install_manifest_path.read_bytes()
         previous_install_identity = read_install_identity(install_dir)
-    old_config_path = install_dir / "config.toml"
+    if migration_from is not None:
+        previous_install_identity = read_install_identity(migration_from)
+    old_config_path = previous_install_dir / "config.toml"
     if old_config_path.exists() or old_config_path.is_symlink():
         if _update_transaction_module._has_link_component(old_config_path) or not old_config_path.is_file():
             raise InstallIdentityError("installed config is linked or unavailable; state ownership cannot be verified")
@@ -7562,19 +7692,18 @@ def install_managed_runtime(
                 install_manifest_touched = True
                 write_install_manifest(install_dir)
                 new_identity = read_install_identity(install_dir)
-                if previous_install_identity is not None and new_identity != previous_install_identity:
+                if (migration_from is None and previous_install_identity is not None
+                        and new_identity != previous_install_identity):
                     raise InstallIdentityError("setup changed the existing installation identity")
-                if previous_owner is None:
-                    state_owner_transfer = transfer_state_owner(
-                        lease,
-                        expected_owner=None,
-                        new_owner=new_identity,
-                        legacy_adoption_owner=(
-                            previous_install_identity if needs_legacy_adoption else None
-                        ),
-                    )
-                elif new_identity != previous_owner:
-                    raise InstallIdentityError("state owner differs from the verified setup identity")
+                state_owner_transfer = transfer_setup_state_owner(
+                    lease,
+                    migration=migration_from is not None,
+                    previous_identity=previous_install_identity,
+                    new_identity=new_identity,
+                    previous_owner=previous_owner,
+                    state_was_empty=state_was_empty,
+                    needs_legacy_adoption=needs_legacy_adoption,
+                )
             if not state_was_empty and not state_backup_enabled:
                 log("WARNING: state backups are disabled; rollback of existing state is not guaranteed.")
             return True, str(migration_result.get("status", "completed"))
@@ -7640,7 +7769,10 @@ def install_managed_runtime(
         install_phase(args, "Setting up the service")
         candidate_service_registration_attempted = True
         candidate_service_may_be_running = True
-        service_ok = install_persistent_service(hub_python, install_dir)
+        service_ok = install_persistent_service(
+            hub_python, install_dir,
+            **({"migration": True} if migration_from is not None else {}),
+        )
         if not service_ok:
             activation_error = RuntimeError("Persistent service registration failed.")
             return False, "persistent service registration failed"
@@ -7761,19 +7893,23 @@ def install_managed_runtime(
         nonlocal rollback_confirmed
         if resume_previous_service:
             verify_previous_service_owner(
-                install_dir, state_dir, previous_install_identity,
+                previous_install_dir, state_dir, previous_install_identity,
                 initial_state_owner_status=initial_state_owner_status,
             )
+            if migration_from is not None and not install_persistent_service(
+                old_python, previous_install_dir, migration=True,
+            ):
+                raise RuntimeError("previous service registration could not be restored")
             result = run(
                 [str(old_python), str(old_service), "start"],
                 check=False,
                 timeout=90,
                 capture=True,
-                env={**os.environ, "LOCAL_AI_CONFIG": str(install_dir / "config.toml")},
+                env={**os.environ, "LOCAL_AI_CONFIG": str(previous_install_dir / "config.toml")},
             )
             if getattr(result, "returncode", None) != 0:
                 raise RuntimeError("previous service start could not be confirmed")
-            verify_service_ready(install_dir)
+            verify_service_ready(previous_install_dir)
         if runtime_transaction.recovery.exists():
             cleaned, detail = runtime_transaction.cleanup()
             if not cleaned:

@@ -882,6 +882,10 @@ def install_windows() -> str:
             return "windows-logon-task"
     cp = run(["schtasks", "/Create", "/TN", task, "/TR", _windows_service_command_line(), "/SC", "ONLOGON", "/RL", "LIMITED", "/F"])
     if cp.returncode != 0:
+        if os.environ.get("LOCAL_AI_HUB_INSTALL_ROOT_MIGRATION") == "1":
+            # A second registry startup entry could coexist with an old task.
+            # Migration must either replace the single task or fail for rollback.
+            raise RuntimeError("managed task replacement failed; migration refused a second startup entry")
         # Task registration can be denied by a policy while an older managed task
         # is already running. Do not turn that recoverable control-plane failure
         # into a second detached supervisor competing for the same hub port.

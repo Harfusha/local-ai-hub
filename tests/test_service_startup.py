@@ -117,6 +117,29 @@ def test_denied_scheduler_keeps_user_logon_startup(tmp_path, monkeypatch):
     registry.DeleteValue.assert_called_once()
 
 
+def test_install_root_migration_refuses_second_startup_route_when_task_replace_fails(tmp_path, monkeypatch):
+    from local_ai_hub import config
+
+    monkeypatch.setattr(config, "load_config", lambda *args, **kwargs: {"server": {"state_dir": str(tmp_path)}})
+    spec = importlib.util.spec_from_file_location(
+        "service_install_root_migration", Path(__file__).parents[1] / "tools" / "service.py",
+    )
+    service = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(service)
+    monkeypatch.setattr(service, "os", SimpleNamespace(name="nt", environ={
+        "LOCAL_AI_HUB_INSTALL_ROOT_MIGRATION": "1",
+    }))
+    monkeypatch.setattr(service.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(service, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 1))
+    startup = MagicMock(side_effect=lambda _enabled: pytest.fail("migration must not add another startup route"))
+    monkeypatch.setattr(service, "set_windows_user_startup", startup)
+
+    with pytest.raises(RuntimeError, match="migration refused a second startup entry"):
+        service.install_windows()
+
+    startup.assert_not_called()
+
+
 def test_windows_registration_quotes_entrypoint_in_install_path_with_spaces(tmp_path, monkeypatch):
     from local_ai_hub import config
     monkeypatch.setattr(config, "load_config", lambda *args, **kwargs: {"server": {"state_dir": str(tmp_path)}})

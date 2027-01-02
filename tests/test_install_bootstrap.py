@@ -236,13 +236,18 @@ def test_powershell_forwards_config_choices_desktop_and_model_arguments(powershe
     choices.write_text("{}", encoding="utf-8")
     completed = invoke({
         "Config": str(config), "SetupChoices": str(choices), "NonInteractive": True,
+        "InstallDir": str(tmp_path / "managed install"), "MigrateFrom": str(tmp_path / "old install"),
         "SkipDesktop": True, "SkipService": True, "LeaveManagedOllamaRunning": True, "AdoptExistingHubBlocks": True,
         "OllamaModel": ["one:small", "two:large"], "ProgressEvents": True,
     }, setup_exit_code=setup_exit_code)
     assert completed.returncode == setup_exit_code, completed.stdout + completed.stderr
     argv = json.loads(invocation.read_text(encoding="utf-8-sig"))
     assert argv[:2] == ["-3.14", str(script.parent / "tools/setup.py")]
-    for flag, value in (("--config", str(config)), ("--setup-choices", str(choices)), ("--expected-revision", REVISION)):
+    for flag, value in (
+        ("--config", str(config)), ("--install-dir", str(tmp_path / "managed install")),
+        ("--migrate-from", str(tmp_path / "old install")),
+        ("--setup-choices", str(choices)), ("--expected-revision", REVISION),
+    ):
         assert argv[argv.index(flag) + 1] == value
     assert [argv[index + 1] for index, flag in enumerate(argv) if flag == "--ollama-model"] == ["one:small", "two:large"]
     assert {"--skip-desktop", "--skip-service", "--leave-managed-ollama-running", "--adopt-existing-hub-blocks", "--progress-events", "--non-interactive"} <= set(argv)
@@ -253,6 +258,8 @@ def test_powershell_forwards_config_choices_desktop_and_model_arguments(powershe
     {"SkipDesktop": True, "WithDesktop": True},
     {"FullReinstall": True, "NonInteractive": True},
     {"ConfirmFullReinstall": "DELETE C:\\state"},
+    {"InstallDir": "C:\\managed"},
+    {"MigrateFrom": "C:\\old", "Config": "C:\\old\\config.toml"},
     {"Config": "missing.toml"},
     {"Profile": "unknown"},
 ])
