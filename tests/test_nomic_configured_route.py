@@ -350,6 +350,35 @@ def test_configured_provider_rejects_mismatched_owned_result(tmp_path, monkeypat
     assert result["production_authorized"] is False
 
 
+@pytest.mark.parametrize("measured,error_code", [
+    (False, "nomic_candidate_runtime_failed"),
+    (True, "nomic_candidate_measurement_unconfirmed"),
+])
+def test_candidate_runtime_failure_preserves_bounded_pre_dispatch_diagnostics(measured, error_code):
+    from local_ai_hub.nomic_candidate_execution import _runtime_failure
+
+    result = _runtime_failure(RuntimeError("private path and payload must not escape"),
+                              "reservation_keepalive", measured=measured)
+
+    assert result["error_code"] == error_code
+    assert result["failure_stage"] == "reservation_keepalive"
+    assert result["failure_type"] == "RuntimeError"
+    assert result["operation_not_started"] is True
+    assert result["request_not_sent"] is True
+    assert result["terminal"] is True
+    assert "private path and payload" not in repr(result)
+
+
+def test_candidate_runtime_failure_rejects_unrecognized_stage():
+    from local_ai_hub.nomic_candidate_execution import _runtime_failure
+
+    result = _runtime_failure(OSError("private detail"), "C:\\private\\path", measured=False)
+
+    assert result["failure_stage"] == "candidate_execution"
+    assert result["failure_type"] == "OSError"
+    assert "private detail" not in repr(result)
+
+
 def test_rag_index_uses_configured_nomic_route_without_qualification_receipts(tmp_path, monkeypatch):
     from local_ai_hub import model_capability_matrix, nomic_managed_retrieval
     from local_ai_hub.rag_index import RAGIndexMixin

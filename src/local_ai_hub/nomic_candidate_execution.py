@@ -43,6 +43,24 @@ def _rejection(code: str, *, unknown: bool = False) -> dict[str, Any]:
     return result
 
 
+_NOMIC_FAILURE_STAGES = frozenset({
+    "reservation_claim", "reservation_keepalive", "owner_initialization",
+    "owned_session_entry", "receipt_validation", "route_validation",
+    "document_split", "embedding_dispatch", "vector_validation",
+})
+
+
+def _runtime_failure(error: BaseException, stage: str, *, measured: bool) -> dict[str, Any]:
+    """Return bounded failure diagnostics without exposing exception messages."""
+    result = _rejection("nomic_candidate_measurement_unconfirmed" if measured
+                        else "nomic_candidate_runtime_failed")
+    result["failure_stage"] = (stage if type(stage) is str and stage in _NOMIC_FAILURE_STAGES
+                                else "candidate_execution")
+    error_type = type(error).__name__
+    result["failure_type"] = error_type if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,47}", error_type) else "UnknownError"
+    return result
+
+
 class _CandidateShadowCallbackFinished(Exception):
     """Leave ordinary session code after a callback-owned candidate session."""
 
@@ -624,6 +642,7 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                 result = None
                 cleanup = False
                 inference_attempted = False
+                failure_stage = "reservation_claim"
                 try:
                     if shadow_binding is not None:
                         reservation = embedder._claim_nomic_shadow_gpu(config)
@@ -639,9 +658,11 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                     else:
                         token, generation = reservation
                         parent_owner = f"embedding:{os.getpid()}:{threading.get_ident()}"
+                        failure_stage = "reservation_keepalive"
                         with store.keepalive(token, generation, state="active") as lost:
                             lease = NomicExclusiveLease(store, token, generation, parent_owner, lost)
                             if not stop() and lease.current() and current_route():
+                                failure_stage = "owner_initialization"
                                 owner = NomicManagedOwner(config, lease)
                                 embedder._nomic_candidate_owner = owner
                                 if shadow_candidate:
@@ -656,7 +677,9 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                                 session = owner.measured_candidate_session if measured else owner.admitted_session
                                 wire_options = ({"wire_encoding": measurement_workload.wire_encoding}
                                                 if measured and measurement_workload.wire_encoding is not None else {})
+                                failure_stage = "owned_session_entry"
                                 with session(deadline, stop, **wire_options) as session_scope:
+                                    failure_stage = "receipt_validation"
                                     receipt = owner._receipt
                                     if (type(receipt) is not dict or receipt.get("model_digest") != NOMIC_Q5_SHA256
                                             or receipt.get("engine_sha256") != NOMIC_CUDA_ENGINE_SHA256
@@ -669,11 +692,13 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                                             or not isinstance(receipt.get("build_info"), str)
                                             or NOMIC_CUDA_BUILD not in receipt["build_info"]):
                                         raise NomicOwnerError("Nomic candidate actual receipt unavailable")
+                                    failure_stage = "route_validation"
                                     if not current_route():
                                         raise NomicOwnerError("Nomic retrieval qualification changed")
                                     if measured:
                                         measurement_workload.run(owner, session_scope, receipt, preset, deadline, stop)
                                     elif document_splitter is not None:
+                                        failure_stage = "document_split"
                                         groups = []
                                         seen = set()
                                         def fits(part):
@@ -739,8 +764,10 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                                             with auxiliary_call(model=embedder.model_name, kind="embedding", input_tokens=upper_bound):
                                                 if production and (stop() or not current_route()):
                                                     raise NomicOwnerError("Nomic retrieval qualification changed before dispatch")
+                                                failure_stage = "embedding_dispatch"
                                                 inference_attempted = True
                                                 part = owner.embed(batch, query=query, deadline=deadline, should_stop=stop)
+                                                failure_stage = "vector_validation"
                                                 if not _positive_vectors(part, receipt, len(batch)):
                                                     raise NomicOwnerError("Nomic candidate vector identity mismatch")
                                                 vectors.extend(part["embeddings"])
@@ -763,9 +790,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                     pass
                 except (AuxiliaryAdmissionError, BudgetExceededError) as error:
                     result = error.result()
-                except (NomicOwnerError, OSError, RuntimeError, TypeError, ValueError, OverflowError):
-                    result = _rejection("nomic_candidate_measurement_unconfirmed" if measured
-                                        else "nomic_candidate_runtime_failed")
+                except (NomicOwnerError, OSError, RuntimeError, TypeError, ValueError, OverflowError) as error:
+                    result = _runtime_failure(error, failure_stage, measured=measured)
                 except (KeyError, AttributeError):
                     if not measured:
                         raise
