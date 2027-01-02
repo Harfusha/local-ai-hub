@@ -21,7 +21,7 @@ def test_profile_routes_respect_observed_capacity(profile, gpu, ram, discrete, m
     router = ModelRouter(config)
     roles = [router.model_for_role(role) for role in ("fast_code", "heavy_code", "reasoning", "general", "opencode")]
     assert not any(is_retired_model_on_host(model) for model in roles if model)
-    if not discrete or profile in {"cpu", "integrated"}:
+    if not discrete:
         assert not any(roles)
     else:
         assert all(roles) and len(set(roles)) == 1

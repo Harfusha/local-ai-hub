@@ -159,11 +159,7 @@ def test_hardware_profiles_use_direct_preprocessing_by_default() -> None:
 
     for profile_name in PROFILE_OVERRIDES:
         prep = profile_overrides(profile_name)["preprocessing"]
-        expected_model = (
-            "gemma4:e2b-it-qat-q4_0"
-            if profile_name in {"cpu", "integrated", "low"}
-            else "qwen3.5:4b-q4_K_M"
-        )
+        expected_model = "gemma4:e2b-it-qat-q4_0"
         assert prep.get("model") == expected_model, profile_name
         assert prep.get("cascade_enabled") is False, profile_name
         assert prep.get("draft_model") == "", profile_name
