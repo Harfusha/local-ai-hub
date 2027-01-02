@@ -812,7 +812,14 @@ def probe_hub_readiness() -> tuple[bool, str]:
             return False, f"{label} (installation_mismatch)"
         expected = package_source_fingerprint(identity.install_root / "src" / "local_ai_hub")
         if data.get("runtime_source_sha256") != expected:
-            return False, f"{label} (runtime_source_mismatch)"
+            actual = data.get("runtime_source_sha256")
+            if actual is None:
+                observed = "missing"
+            elif isinstance(actual, str) and re.fullmatch(r"[0-9a-f]{64}", actual) is not None:
+                observed = actual
+            else:
+                observed = "invalid"
+            return False, f"{label} (runtime_source_mismatch, expected={expected}, observed={observed})"
         return True, f"{label} (ready=True, installation and runtime source verified)"
     finally:
         connection.close()

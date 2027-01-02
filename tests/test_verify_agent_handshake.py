@@ -96,12 +96,25 @@ def test_hub_readiness_probe_requires_explicit_flag(tmp_path, monkeypatch, capsy
                 ({"version": "other"}, "version_mismatch"),
                 ({"install_id": "private-value"}, "installation_mismatch"),
                 ({"runtime_source_sha256": None}, "runtime_source_mismatch"),
+                ({"runtime_source_sha256": "a" * 64}, "runtime_source_mismatch"),
                 ({"runtime_source_sha256": "private-value"}, "runtime_source_mismatch"),
             ]:
                 server.payload = json.dumps({**valid, **override}).encode()
                 ok, detail = verify_agent_handshake.probe_hub_readiness()
                 assert ok is (not override)
                 assert reason in detail and "private-value" not in detail
+                if not override:
+                    assert detail.endswith("(ready=True, installation and runtime source verified)")
+                elif reason == "runtime_source_mismatch":
+                    observed = override["runtime_source_sha256"]
+                    valid_observed = (
+                        isinstance(observed, str)
+                        and len(observed) == 64
+                        and all(character in "0123456789abcdef" for character in observed)
+                    )
+                    expected_observed = observed if valid_observed else ("missing" if observed is None else "invalid")
+                    assert f"expected={valid['runtime_source_sha256']}" in detail
+                    assert f"observed={expected_observed}" in detail
             server.payload = json.dumps(valid).encode()
             (package / "__init__.py").write_bytes(b"# changed after start")
             assert verify_agent_handshake.main() == 1
