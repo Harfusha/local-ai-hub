@@ -86,10 +86,19 @@ def local_ai_status(
         "active_model_source": "scheduler",
         "active_model_is_residency_proof": False,
         "gpu_admission_state": gpu_admission_state,
+        "gpu_admission_scope": "scheduler_advisory",
         "degraded": (status.get("degraded") is True or status.get("snapshot_stale") is True
                      or observation_unavailable or len(valid_capabilities) != len(raw_capabilities)),
         "capabilities": capabilities,
     }
+    capacity_sharing = scheduler.get("capacity_sharing_active")
+    if admission_current and type(capacity_sharing) is bool:
+        # True also covers unavailable capacity accounting, not just live sharing.
+        result["capacity_sharing_active"] = capacity_sharing
+        if capacity_sharing:
+            result["gpu_capacity_hint"] = (
+                "Capacity is per-job or unknown; inspect local_ai_coord(action='gpu_reservation_status')."
+            )
     if catalog_reconnect:
         result["mcp_catalog_reconnect_required"] = True
         if observation_unavailable:
@@ -165,6 +174,7 @@ def local_ai_status(
                 compact_scheduler["stale"] = True
             compact_scheduler["gpu_admission_state"] = "unknown"
             compact_scheduler.pop("background_allowed", None)
+            compact_scheduler.pop("capacity_sharing_active", None)
             compact_scheduler.pop("visible_background_blockers", None)
             compact_scheduler.pop("background_block_reason_incomplete", None)
         result["scheduler"] = compact_scheduler

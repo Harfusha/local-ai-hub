@@ -1155,7 +1155,8 @@ _STATUS_PROTECTED_KEYS = (
     "active_model", "active_model_source", "active_model_is_residency_proof",
     "queued", "inflight", "cache_hits", "coalesced_waiters",
     "net_cloud_token_delta_est", "vram_pressure", "context_budget_factor",
-    "gpu_admission_state", "vram_telemetry", "endpoint_stats", "mcp_accounting",
+    "gpu_admission_state", "gpu_admission_scope", "capacity_sharing_active", "gpu_capacity_hint",
+    "vram_telemetry", "endpoint_stats", "mcp_accounting",
     "summary", "window", "queue", "hotspots", "by_operation", "error_fingerprints",
     "job_id", "trace_id", "task_id", "state", "artifact_id", "cancel_requested",
     "expires_at", "wait_timeout_seconds", "outcome_unknown", "coalesced", "idempotent_replay",
@@ -1527,7 +1528,7 @@ def _compact_scheduler_status(value: Any) -> dict[str, Any]:
     ):
         return {"available": False, "error": "scheduler_status_unavailable"}
     result: dict[str, Any] = {"available": True}
-    for key in ("background_allowed", "switching"):
+    for key in ("background_allowed", "switching", "capacity_sharing_active"):
         if type(value.get(key)) is bool:
             result[key] = value[key]
     for key in (
@@ -1546,6 +1547,8 @@ def _compact_scheduler_status(value: Any) -> dict[str, Any]:
         } else "unknown"
     )
     blockers = []
+    if result.get("capacity_sharing_active") is True:
+        blockers.append("capacity_sharing_or_unknown")
     if result["gpu_admission_state"] == "external_reservation":
         blockers.append("external_reservation")
     if result["gpu_admission_state"] == "background_lease":
