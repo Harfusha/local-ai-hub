@@ -267,6 +267,16 @@ def test_advanced_controls_change_the_review_and_staged_config(paths):
     assert plan["settings"]["model_max"] == "magnitude:nemochonk-nano-95b-a7b-iq2-xxs"
     assert any(model["model"] == "custom-coder:7b" and model["selected"] for model in plan["models"])
     assert any(model["model"] == "custom-coder:7b" and model["runtime_admitted"] is None for model in plan["models"])
+    alternate_scratch = scratch / "alternate"
+    alternate_scratch.mkdir()
+    alternate_request = {
+        **requested,
+        "settings": {**requested["settings"], "model_fast_code": "custom-coder-alt:7b"},
+    }
+    alternate_plan = windows_setup.review_installation(alternate_request, alternate_scratch)
+    assert any(model["model"] == "custom-coder-alt:7b" and model["selected"] for model in alternate_plan["models"])
+    assert alternate_plan["model_plan"]["plan_id"] != plan["model_plan"]["plan_id"]
+    assert alternate_plan["model_plan"]["downloads_allowed"] is True
     cfg = tomllib.loads((scratch / "config.toml").read_text(encoding="utf-8"))
     assert cfg["models"]["fast_code"] == "custom-coder:7b"
     assert cfg["models"]["max"] == "magnitude:nemochonk-nano-95b-a7b-iq2-xxs"
