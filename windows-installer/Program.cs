@@ -18,7 +18,7 @@ internal static class Program
                 using var wizard = new Wizard(logs);
                 var screenshots = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(result))!, "screenshots"));
                 wizard.RenderSmoke(JsonNode.Parse(File.ReadAllText(fixture))!.AsObject(), detected, screenshots.FullName);
-                File.WriteAllText(result, "Probed Windows hardware, checked manual profile selection and preselected downloads, and rendered both setup paths.");
+                File.WriteAllText(result, "Probed Windows hardware, confirmed profile selector is absent and model downloads stay opt-in, and rendered both setup paths.");
                 return 0;
             }
             catch (Exception error)

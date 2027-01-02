@@ -8,8 +8,6 @@ namespace LocalAiHub.Setup;
 internal sealed class Wizard : Form
 {
     private static readonly string[] Steps = ["Hardware", "Installation", "Models", "Components", "Coding agents", "Review", "Finish"];
-    private static readonly string[] Profiles = ["auto", "cpu", "integrated", "low", "balanced", "medium", "high", "max"];
-    private static readonly string[] ProfileLabels = ["Automatic", "CPU only", "Integrated graphics", "Low", "Balanced", "Medium", "High", "Maximum"];
     private const string RecommendedForegroundChoice = "recommended_foreground_models";
     private const string RecommendedSearchChoice = "recommended_search_models";
     private const string RecommendedLayaChoice = "recommended_laya_model";
@@ -40,7 +38,6 @@ internal sealed class Wizard : Form
     private bool smoke;
     private JsonObject? nativeHardware;
     private string hardwareError = "";
-    private string hardwareProfile = "auto";
     private static string DraftPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Local AI Hub", "windows-setup-draft.json");
     private JsonObject Choices => request["choices"]!.AsObject();
@@ -305,6 +302,7 @@ internal sealed class Wizard : Form
         await installer.Prepare();
         request.Clear();
         foreach (var (key, value) in selection) request[key] = value?.DeepClone();
+        request.Remove("profile");
         loadedTarget = Value(request, "install_dir");
         loadedConfig = Value(request, "config");
         inspection = await installer.Request("inspect", request);
@@ -322,9 +320,8 @@ internal sealed class Wizard : Form
         var input = string.IsNullOrEmpty(import)
             ? new JsonObject { ["install_dir"] = Value(request, "install_dir") }
             : new JsonObject { ["config"] = import, ["install_dir"] = Value(request, "install_dir") };
-        if (hardwareProfile != "auto") input["profile"] = hardwareProfile;
         inspection = await installer.Request("inspect", input);
-        foreach (var key in new[] { "install_dir", "state_dir", "port", "profile", "backend", "desktop", "choices" })
+        foreach (var key in new[] { "install_dir", "state_dir", "port", "backend", "desktop", "choices" })
             request[key] = inspection[key]?.DeepClone();
         request["skip_ollama_install"] = false;
         request["skip_local_nlp_preload"] = false;
@@ -460,7 +457,7 @@ internal sealed class Wizard : Form
         }
         catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
         {
-            hardwareError = "Windows could not report all hardware. Select a profile manually or let the Hub check again during preparation.";
+            hardwareError = "Windows could not report all hardware. Hub will check inventory during preparation.";
             AppendLog(error.Message);
         }
         Render();
@@ -468,7 +465,7 @@ internal sealed class Wizard : Form
 
     private void Hardware()
     {
-        Heading("Check this PC", "The hardware profile sets the initial model and component choices.");
+        Heading("Check this PC", "Review hardware inventory before choosing model and component options.");
         if (nativeHardware is not null)
         {
             var cards = string.Join(", ", Items(nativeHardware["gpus"]).Select(card => card.GetValue<string>()));
@@ -480,13 +477,11 @@ internal sealed class Wizard : Form
                 Paragraph($"Additional display adapters reported by Windows: {other}.");
         }
         else Paragraph(hardwareError.Length > 0 ? hardwareError : "Reading the Windows hardware inventory…");
-        var profile = Select("Hardware profile", ProfileLabels, ProfileLabels[Array.IndexOf(Profiles, hardwareProfile)]);
-        readPage = () => hardwareProfile = Profiles[profile.SelectedIndex];
         var retry = Button("Check hardware again");
         retry.Click += async (_, _) => await Guard(async () => { readPage?.Invoke(); await DetectHardware(); });
         Add(retry);
-        Paragraph("Continue to check Git and Python, install either if missing through Windows App Installer, and fetch the pinned release.");
-        Paragraph("The Hub then checks graphics memory and calculates the recommendations. Leave the profile on Automatic if you are unsure.");
+        Paragraph("Continue to check Git and Python and prepare the pinned release.");
+        Paragraph("Model and component choices can be reviewed and changed before installation.");
         if (File.Exists(DraftPath))
         {
             var resume = Button("Resume previous setup");
@@ -649,13 +644,12 @@ internal sealed class Wizard : Form
         string[] ids = ["preserve", "off", "external", "managed", "ollama"];
         string[] names = ["Automatic native recommendation or preserve existing configuration", "Core Hub without foreground inference",
             "Existing loopback llama.cpp", "Install managed llama.cpp and its pinned model", "Ollama"];
-        Heading("Choose models and backend", "Local inference is optional. The profile uses the Hub’s hardware detector and model routes.");
+        Heading("Choose models and backend", "Local inference is optional. The Hub uses detected devices and configured routes to plan choices.");
         var hardware = inspection?["hardware"];
         var gpus = Items(hardware?["gpus"]).Select(item => $"{Value(item, "name", "GPU")} ({item["vram_mb"]?.ToJsonString() ?? "?"} MiB reported)");
         var vram = string.Join(", ", gpus);
-        Paragraph($"Effective profile: {Value(hardware, "profile", "unknown")}. RAM: {hardware?["ram"]?["total_gb"]?.ToJsonString() ?? "unknown"} GiB. " +
+        Paragraph($"RAM: {hardware?["ram"]?["total_gb"]?.ToJsonString() ?? "unknown"} GiB. " +
             (vram.Length == 0 ? "No GPU reported." : vram));
-        var profile = Select("Hardware profile", Profiles, Value(request, "profile"));
         var backend = Select("Inference backend", names, names[Math.Max(0, Array.IndexOf(ids, Value(request, "backend")))]);
         var recommended = Value(inspection, "recommended_backend") switch {
             "ollama" => "Ollama", "preserve" => "automatic native CUDA / preserve configuration", _ => "auxiliary tools only"
@@ -719,8 +713,7 @@ internal sealed class Wizard : Form
         Add(roles);
         readPage = () =>
         {
-            var changedRoute = Value(request, "profile") != (string)profile.SelectedItem! || Value(request, "backend") != ids[backend.SelectedIndex];
-            request["profile"] = (string)profile.SelectedItem!;
+            var changedRoute = Value(request, "backend") != ids[backend.SelectedIndex];
             request["backend"] = ids[backend.SelectedIndex];
             request["skip_ollama_install"] = !allowOllama.Checked;
             request["skip_local_nlp_preload"] = !preload.Checked;
@@ -946,7 +939,7 @@ internal sealed class Wizard : Form
         var lines = new List<string> {
             Flag(review, "existing") ? "Update or repair existing installation" : "New installation",
             $"Installation: {Value(review, "install_dir")}", $"Data: {Value(review, "state_dir")}",
-            $"Loopback port: {review?["port"]}", $"Profile: {Value(review?["hardware"], "profile", "unknown")}",
+            $"Loopback port: {review?["port"]}",
             $"Backend: {Value(review, "effective_backend")}",
             $"Service at sign-in: {(Flag(review, "service") ? "selected" : "skip")}",
             $"Native desktop: {(Flag(review, "desktop") ? "selected" : "skip")}",
@@ -1094,7 +1087,7 @@ internal sealed class Wizard : Form
         nativeHardware = detected;
         inspection = fixture;
         review = fixture;
-        foreach (var key in new[] { "install_dir", "state_dir", "port", "profile", "backend", "desktop", "choices" })
+        foreach (var key in new[] { "install_dir", "state_dir", "port", "backend", "desktop", "choices" })
             request[key] = inspection[key]?.DeepClone();
         step = 0;
         StartPosition = FormStartPosition.Manual;
@@ -1103,16 +1096,14 @@ internal sealed class Wizard : Form
         Show();
         Render();
         SaveSmokeFrame(Path.Combine(screenshotFolder, "hardware.png"));
-        var profile = page.Controls.OfType<ComboBox>().Single(box => box.AccessibleName == "Hardware profile");
-        profile.SelectedIndex = 1;
-        readPage?.Invoke();
-        if (hardwareProfile != "cpu") throw new InvalidOperationException("The first step did not retain the manual profile.");
-        profile.SelectedIndex = 0;
-        readPage?.Invoke();
+        if (page.Controls.OfType<ComboBox>().Any(box => box.AccessibleName == "Hardware profile"))
+            throw new InvalidOperationException("Hardware profile selector must not be shown.");
 
         step = 1;
         ApplyRecommendations(initializeLayaDownloads: true);
         Render();
+        if (page.Controls.OfType<ComboBox>().Any(box => box.AccessibleName == "Hardware profile"))
+            throw new InvalidOperationException("Hardware profile selector must not be shown on model setup.");
         var recommendedRequest = request.DeepClone().AsObject();
         var recommendedBackend = Value(inspection, "recommended_backend", "off");
         var recommendedLaya = Flag(inspection!["recommended_choices"], "laya_runtime");
