@@ -127,6 +127,26 @@ internal sealed class Wizard : Form
             ? $"{size / (1024d * 1024 * 1024):0.##} GiB" : "size unavailable";
     private static IEnumerable<JsonNode> Items(JsonNode? node) =>
         node is JsonArray array ? array.OfType<JsonNode>() : Enumerable.Empty<JsonNode>();
+    private static bool ValidatedEstimate(JsonNode? estimate)
+    {
+        var request = estimate?["request"];
+        if (Value(estimate, "status") != "advisory_estimate" || !Flag(estimate, "advisory_only") ||
+            Value(estimate, "cli_version") != "1.1.28" || Value(request, "model") != Value(estimate, "model"))
+            return false;
+        foreach (var key in new[] { "runtime", "format", "context", "quantization" })
+            if (estimate?[key] is JsonNode supplied &&
+                (request?[key] is not JsonNode returned || supplied.ToJsonString() != returned.ToJsonString()))
+                return false;
+        var identity = estimate?["identity"];
+        foreach (var key in new[] { "model", "runtime", "format", "context", "quantization" })
+            if (request?[key] is not JsonNode requested || identity?[key] is not JsonNode observed ||
+                requested.ToJsonString() != observed.ToJsonString())
+                return false;
+        return true;
+    }
+    private static string EstimateValue(JsonNode? estimates, string key, string unit) =>
+        estimates?[key] is JsonValue value && value.TryGetValue<double>(out var number) &&
+        double.IsFinite(number) && number >= 0 ? $"{number:0.##} {unit}" : "unknown";
 
     private void AppendLog(string line)
     {
@@ -691,6 +711,7 @@ internal sealed class Wizard : Form
             await RefreshModels();
             ApplyRecommendations();
             request.Remove("ollama_models");
+            request.Remove("managed_models");
             await RefreshModels();
             Render();
         });
@@ -714,7 +735,11 @@ internal sealed class Wizard : Form
             Choices["download_hf_models"] = download.Checked;
             if (changedRoute || !pull.Checked || !basalt.Enabled) request.Remove("provision_basalt");
             else request["provision_basalt"] = basalt.Checked;
-            if (changedRoute) request.Remove("ollama_models");
+            if (changedRoute)
+            {
+                request.Remove("ollama_models");
+                request.Remove("managed_models");
+            }
             else if (models.Count > 0)
                 request["ollama_models"] = new JsonArray(models.Where(item => item.Control.Checked).Select(item => (JsonNode?)JsonValue.Create(item.Model)).ToArray());
         };
@@ -957,6 +982,28 @@ internal sealed class Wizard : Form
             lines.Add($"• {Value(item, "model")} ({Value(item, "source")}, {SizeOf(item["bytes"])})");
         if (downloads.Any(item => item["bytes"] is null))
             lines.Add("Some downloads have no size in the model catalog. Cached models can reduce transfer size.");
+        lines.Add("");
+        lines.Add("Advisory model sizing estimates");
+        var estimates = Items(review?["model_plan"]?["advisory_estimates"]).ToArray();
+        if (estimates.Length == 0)
+            lines.Add("No sizing estimate is available for selected models.");
+        foreach (var item in estimates)
+        {
+            var model = Value(item, "model", "unknown model");
+            var context = item["context"]?.ToJsonString() ?? "not specified";
+            var quantization = Value(item, "quantization", "not specified");
+            if (!ValidatedEstimate(item))
+            {
+                lines.Add($"{model}: context {context} tokens; quantization {quantization}; estimate unknown ({Value(item, "reason", "advisory result did not validate")}).");
+                continue;
+            }
+            var values = item["estimates"];
+            lines.Add($"{model} — llmfit estimate only; not a fit decision or runtime readiness result.");
+            lines.Add($"Context: {context} tokens; quantization: {quantization}.");
+            lines.Add($"Memory required estimate: {EstimateValue(values, "memory_required_gb", "GiB")}; memory available estimate: {EstimateValue(values, "memory_available_gb", "GiB")}; speed estimate: {EstimateValue(values, "estimated_tps", "tokens/s")}; confidence: {Value(values, "estimate_confidence", "unknown")}.");
+            if (values?["disk_size_gb"] is not null)
+                lines.Add($"Model disk-size estimate: {EstimateValue(values, "disk_size_gb", "GiB")}.");
+        }
         foreach (var item in Items(review?["models"]).Where(item => Value(item, "source") == "Basalt candidate"))
             lines.Add($"Basalt candidate: {SizeOf(item["minimum_download_bytes"])} pack + archive, plus unknown private Python environment. " +
                 (Flag(item, "provisioning_requested") ? "Requested but not available through the graphical installer. Go back and deselect Basalt before installing." : "Not selected; native CUDA fallback retained."));
@@ -1099,6 +1146,15 @@ internal sealed class Wizard : Form
             throw new InvalidOperationException("Hardware profile wording must not be shown on model setup.");
         var recommendedRequest = request.DeepClone().AsObject();
         var recommendedBackend = Value(inspection, "recommended_backend", "off");
+        var backendSelector = page.Controls.OfType<ComboBox>().Single(box => box.AccessibleName == "Inference backend");
+        var originalBackendIndex = backendSelector.SelectedIndex;
+        request["managed_models"] = new JsonArray(JsonValue.Create("stale-model"));
+        backendSelector.SelectedIndex = (originalBackendIndex + 1) % backendSelector.Items.Count;
+        readPage?.Invoke();
+        if (request.ContainsKey("managed_models"))
+            throw new InvalidOperationException("Changing inference backend must discard stale managed-model selections.");
+        backendSelector.SelectedIndex = originalBackendIndex;
+        readPage?.Invoke();
         if (page.Controls.Cast<Control>().Any(control => control.Text.Contains("Laya", StringComparison.OrdinalIgnoreCase)) || Flag(Choices, "laya_runtime"))
             throw new InvalidOperationException("Obsolete Laya model downloads must not be offered.");
         var inference = page.Controls.OfType<CheckBox>().Single(box => box.Name == RecommendedForegroundChoice);
@@ -1135,6 +1191,48 @@ internal sealed class Wizard : Form
             request[key] = value?.DeepClone();
         Render();
         SaveSmokeFrame(Path.Combine(screenshotFolder, "recommended.png"));
+        var estimate = new JsonObject {
+            ["model"] = "fixture/model", ["runtime"] = "llamacpp", ["format"] = "gguf",
+            ["context"] = 8192, ["quantization"] = "Q4_K_M", ["status"] = "advisory_estimate",
+            ["cli_version"] = "1.1.28", ["advisory_only"] = true,
+            ["request"] = new JsonObject {
+                ["model"] = "fixture/model", ["runtime"] = "llamacpp", ["format"] = "gguf",
+                ["context"] = 8192, ["quantization"] = "Q4_K_M",
+            },
+            ["identity"] = new JsonObject {
+                ["model"] = "fixture/model", ["runtime"] = "llamacpp", ["format"] = "gguf",
+                ["context"] = 8192, ["quantization"] = "Q4_K_M",
+            },
+            ["estimates"] = new JsonObject {
+                ["memory_required_gb"] = 9.0, ["memory_available_gb"] = 12.0,
+                ["estimated_tps"] = 42.0, ["estimate_confidence"] = "estimated", ["disk_size_gb"] = 8.0,
+            },
+        };
+        review = new JsonObject {
+            ["backend"] = "off", ["effective_backend"] = "off", ["hardware"] = new JsonObject(),
+            ["models"] = new JsonArray(), ["model_plan"] = new JsonObject {
+                ["advisory_estimates"] = new JsonArray(estimate.DeepClone()),
+            },
+        };
+        step = 5;
+        Render();
+        var estimateText = string.Join(" ", page.Controls.Cast<Control>().Select(control => control.Text));
+        if (!estimateText.Contains("Memory required estimate: 9 GiB", StringComparison.Ordinal) ||
+            !estimateText.Contains("memory available estimate: 12 GiB", StringComparison.Ordinal) ||
+            !estimateText.Contains("42 tokens/s", StringComparison.Ordinal) ||
+            !estimateText.Contains("confidence: estimated", StringComparison.Ordinal) ||
+            !estimateText.Contains("Model disk-size estimate: 8 GiB", StringComparison.Ordinal))
+            throw new InvalidOperationException("Validated advisory model estimates were not rendered on Review.");
+        estimate["identity"]!["format"] = "awq";
+        review["model_plan"]!["advisory_estimates"] = new JsonArray(estimate.DeepClone());
+        Render();
+        estimateText = string.Join(" ", page.Controls.Cast<Control>().Select(control => control.Text));
+        if (!estimateText.Contains("estimate unknown", StringComparison.Ordinal) ||
+            estimateText.Contains("Memory required estimate: 9 GiB", StringComparison.Ordinal))
+            throw new InvalidOperationException("Mismatched advisory model identity was rendered as valid.");
+        review = fixture;
+        step = 1;
+        Render();
         var guidance = page.Controls.OfType<Button>().Single(button => button.Text == "Customize setup");
         if (!guidance.Enabled) throw new InvalidOperationException("The guided setup must offer customization.");
         guidance.PerformClick();
