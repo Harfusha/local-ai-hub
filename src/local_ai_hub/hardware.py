@@ -528,7 +528,6 @@ def _detect_hardware_snapshot(
     if not gpus:
         gpus = _apple(total)
     total_gb = round(total / (1024 ** 3), 1) if total else 0.0
-    profile_name = choose_profile(gpus, total_gb, requested_profile)
 
     ov_devices = _openvino_devices() if include_openvino else []
     runtime_npus = [dict(item) for item in ov_devices if item.get("kind") == "npu"]
@@ -538,16 +537,6 @@ def _detect_hardware_snapshot(
         for item in npus:
             item["hardware_detected"] = True
     openvino_gpu_devices = [dict(item) for item in ov_devices if item.get("kind") == "gpu"]
-
-    # Some Windows builds expose incomplete VideoController memory/type metadata
-    # while the Meteor/Arrow/Lunar Lake NPU is still discoverable.  An Intel NPU
-    # plus no dedicated GPU is a strong signal for the shared-memory notebook
-    # profile, but never overrides an explicit user-selected profile.
-    requested_norm = str(requested_profile or "auto").strip().lower()
-    dedicated_vram = max((int(g.get("vram_mb", 0) or 0) for g in gpus if not bool(g.get("integrated"))), default=0)
-    intel_npu = any(str(item.get("vendor", "")).lower() == "intel" for item in npus if isinstance(item, dict))
-    if requested_norm == "auto" and intel_npu and dedicated_vram <= 0 and total_gb >= 16:
-        profile_name = "integrated"
 
     has_fp4 = any(bool(g.get("has_fp4")) for g in gpus if isinstance(g, dict))
     inventory = {
@@ -562,18 +551,18 @@ def _detect_hardware_snapshot(
         "npus": npus,
         "openvino_devices": ov_devices,
         "openvino_gpu_devices": openvino_gpu_devices,
-        "profile": profile_name,
     }
     from .basalt_hardware import basalt_hardware_candidate
 
-    inventory["basalt"] = basalt_hardware_candidate(inventory, requested_profile=requested_profile)
+    inventory["basalt"] = basalt_hardware_candidate(inventory, requested_profile="auto")
     return inventory
 
 
 def detect_hardware(requested_profile: str = "auto", *, include_openvino: bool = True) -> dict[str, Any]:
-    """Return a short-lived snapshot; dynamic resource telemetry refreshes every two seconds."""
+    """Return a short-lived capability snapshot; saved tier labels are ignored."""
+    del requested_profile
     return _detect_hardware_snapshot(
-        requested_profile, include_openvino, _hardware_snapshot_cache_bucket(),
+        "auto", include_openvino, _hardware_snapshot_cache_bucket(),
     )
 
 
@@ -871,7 +860,6 @@ def measured_meteor_lake_igpu(detected: dict[str, Any]) -> bool:
 
 def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None) -> dict[str, Any]:
     """Build defaults from observed resources; ignore saved profile labels."""
-    import copy
     del profile_name  # retained only for source compatibility with older callers
     detected = detected if isinstance(detected, dict) else {}
     ram_dict = detected.get("ram")
@@ -886,12 +874,22 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
     gpus_list = detected.get("gpus")
     gpus = [g for g in gpus_list if isinstance(g, dict)] if isinstance(gpus_list, list) else []
     observed = ram_gb > 0 and isinstance(gpus_list, list)
-    profile_name = choose_profile(gpus, ram_gb) if observed else "cpu"
-    result = copy.deepcopy(PROFILE_OVERRIDES[profile_name])
-    result.setdefault("preprocessing", {})["warm_basalt_model"] = ""
-    result.setdefault("preprocessing", {})["exclusive"] = dict(
-        EXCLUSIVE_PREPROCESSING_LIMITS.get(profile_name, EXCLUSIVE_PREPROCESSING_LIMITS["cpu"])
-    )
+    result: dict[str, Any] = {
+        "models": _text_roles(""),
+        "features": {"vision": False},
+        "scheduler": {"max_parallel": 1, "max_loaded_models": 1},
+        "ollama": {
+            "num_parallel": 1, "kv_cache_type": "q4_0",
+            "allow_integrated_gpu": False, "enable_vulkan": False,
+        },
+        "background_gpu": {"enabled": False, "cpu_fallback_enabled": True, "parallel": 1},
+        "preprocessing": {
+            "model": _GEMMA_E2B_PREPROCESS, "draft_model": "", "refiner_model": "",
+            "cascade_enabled": False, "warm_basalt_model": "",
+            "exclusive": {"max_projects": 4, "cpu_workers": 4, "model_parallel": 2},
+        },
+        "ollama_subagents": _advisory_profiles(""),
+    }
     # Hardware inventory and provider selection are separate. The portable
     # fallback uses real Ollama model tags; exact pinned MiniCPM/Qwen GGUF routes
     # are planned only by native_cuda_text_routes on a compatible CUDA host.
@@ -918,49 +916,26 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
         isinstance(gpus_list, list) and bool(gpus_list) and unified_mb == 0
         and all(isinstance(gpu, dict) and gpu.get("integrated") is True for gpu in gpus_list)
     )
-    # Constrain the default exclusive CPU workload on a proven shared-memory-only
-    # notebook. Leave explicit later overrides and independent slot policy untouched.
-    if auxiliary_only_topology and gpus and ram_gb >= 16:
-        exclusive = result["preprocessing"]["exclusive"]
-        for key in ("max_projects", "cpu_workers"):
-            exclusive[key] = min(exclusive[key], EXCLUSIVE_PREPROCESSING_LIMITS["integrated"][key])
-    models = result["models"]
-    if observed:
-        affordable = _QWEN_2 if ram_gb >= 8 else ""
-        if profile_name in {"cpu", "integrated"} or auxiliary_only_topology:
-            # Explicit per-role settings are still merged after these defaults.
-            models = _text_roles("")
-        elif profile_name == "low":
-            model = ""
-            if dedicated_mb >= 4 * 1024 and ram_gb >= 8:
-                model = _QWEN_4 if dedicated_mb >= 5 * 1024 and ram_gb >= 12 else affordable
-            models = _text_roles(model)
-            # Select the measured GPU candidate only when this one adapter can
-            # fit the complete model/context even before current usage. Actual
-            # free VRAM and host memory are still checked at admission.
-            if cuda_preprocessing:
-                result["preprocessing"]["model"] = _QWEN_4
-                result["background_gpu"]["enabled"] = True
-        elif profile_name == "balanced":
-            model = (_QWEN_9 if dedicated_mb >= 9 * 1024 and ram_gb >= 16
-                     else _QWEN_4 if (dedicated_mb >= 6 * 1024 or unified_mb >= 16 * 1024) and ram_gb >= 12
-                     else affordable)
-            # If the operator forced a profile with no capable GPU, do not
-            # invent a complex role or pull the default workstation model.
-            models = _text_roles(model, model if model in {_QWEN_4, _QWEN_9} else "")
-        else:
-            if (dedicated_mb >= 10 * 1024 or unified_mb >= 24 * 1024) and ram_gb >= 12:
-                fast = (_GEMMA_12 if dedicated_mb >= 12 * 1024 or unified_mb >= 24 * 1024
-                        else _QWEN_9)
-                models = _text_roles(fast, fast, fast, draft=fast, vision=_QWEN_9, opencode=fast)
-            else:
-                models = _text_roles(affordable)
-    # A forced workstation tier does not create physical GPU capacity. Keep
-    # the independently available CPU preprocessing lane when the measured
-    # Qwen artifact cannot fit even its small context. User/runtime overrides
-    # are merged after this default (including an explicitly qualified iGPU).
-    if observed and profile_name in {"balanced", "medium", "high", "max"} and not cuda_preprocessing:
-        result["preprocessing"]["model"] = _GEMMA_E2B_PREPROCESS
+    # Constrain default exclusive CPU work on a proven shared-memory-only host.
+    if auxiliary_only_topology and ram_gb >= 16:
+        result["preprocessing"]["exclusive"].update(max_projects=4, cpu_workers=8)
+    affordable = _QWEN_2 if ram_gb >= 8 else ""
+    models = _text_roles("")
+    if observed and not auxiliary_only_topology:
+        if (dedicated_mb >= 12 * 1024 or unified_mb >= 24 * 1024) and ram_gb >= 12:
+            fast = _GEMMA_12
+            models = _text_roles(fast, fast, fast, draft=fast, opencode=fast)
+        elif dedicated_mb >= 9 * 1024 and ram_gb >= 16:
+            models = _text_roles(_QWEN_9, _QWEN_9, _QWEN_9, draft=_QWEN_9, opencode=_QWEN_9)
+        elif (dedicated_mb >= 6 * 1024 or unified_mb >= 16 * 1024) and ram_gb >= 12:
+            models = _text_roles(_QWEN_4, _QWEN_4, _QWEN_4, opencode=_QWEN_4)
+        elif dedicated_mb >= 4 * 1024 and ram_gb >= 8:
+            models = _text_roles(affordable)
+    # Runtime admission checks current free memory and host memory before use.
+    if cuda_preprocessing:
+        result["preprocessing"]["model"] = _QWEN_4
+        result["background_gpu"].update(enabled=True, parallel=1)
+    elif observed:
         result["background_gpu"].update(enabled=False, cpu_fallback_enabled=True)
     # Hardware selects a candidate identity, while the request selects its
     # strategy. Explicit user/runtime role overrides are merged afterward.
@@ -972,7 +947,8 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
     from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
     from .nomic_managed_preset import NOMIC_Q5_SHA256
     nvidia_embedding = (
-        profile_name in {"high", "max"}
+        ram_gb >= 16
+        and dedicated_mb >= 15 * 1024
         and detected.get("platform") == "win32"
         and str(detected.get("arch", "")).casefold() == "amd64"
         and len(nvidia) == 1
@@ -1001,7 +977,7 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
     # One resident model at a time; the profile capability ceiling is NOT a
     # promise that it is possible to hold all role artifacts concurrently.
     estimates = {
-        _QWEN_2: 2.5, _QWEN_4: 4.0, _QWEN_9: 6.5,
+        _QWEN_2: 2.5, _QWEN_4: 4.0,
         _GEMMA_12: 8.5, _QWEN_27: 20.0,
     }
     selected = set(models.values()) & estimates.keys()
@@ -1010,50 +986,32 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
         "model_vram_estimates_bytes": {model: int(estimates[model] * 1024**3) for model in selected},
     })
     result["ollama"]["num_parallel"] = 1
-    # Vulkan is not a supported Hub-managed model backend.
     result["ollama"]["enable_vulkan"] = False
-    if profile_name == "integrated":
-        result["ollama"]["allow_integrated_gpu"] = False
-    if profile_name in {"cpu", "integrated", "low", "balanced"}:
-        if profile_name == "integrated":
-            context = 32768 if ram_gb >= 24 else 16384 if ram_gb >= 16 else 8192
-            max_context = context if ram_gb >= 24 else 24576 if ram_gb >= 16 else 12288
-            max_prompt = 24000 if ram_gb >= 24 else 14000 if ram_gb >= 16 else 7000
-        else:
-            context = 16384 if models["fast_code"] == _QWEN_9 else 8192
-            max_context = context * 2
-            max_prompt = max_context - 4096
-        execution = {"parallel": 1, "context_tokens": context,
-                     "large_context_tokens": max_context, "max_context_tokens": max_context,
-                     "max_prompt_tokens": max_prompt}
-        result["model_execution"] = _deep_merge_dict(result.get("model_execution", {}),
-            {role: execution for role in ("background", "fast", "smart", "generic", "opencode")})
+    if models["fast_code"] in {"", _QWEN_2}:
+        context, max_context = 8192, 8192
+    elif models["fast_code"] == _QWEN_4:
+        context, max_context = 8192, 16384
     else:
-        # Portable providers also need realistic context limits; a profile
-        # minimum does not imply the workstation's 128k cache is affordable.
-        if models["fast_code"] in {_QWEN_2, ""}:
-            context, max_context = 8192, 8192
-        elif models["fast_code"] == _QWEN_9:
-            context, max_context = 16384, 32768
-        elif observed and dedicated_mb < 15 * 1024 and unified_mb < 64 * 1024:
-            context, max_context = 32768, 32768
-        else:
-            context, max_context = 65536, 65536
-        execution = {"parallel": 1, "context_tokens": context, "large_context_tokens": max_context,
-                     "max_context_tokens": max_context, "max_prompt_tokens": max_context - 4096}
-        result["model_execution"] = _deep_merge_dict(result.get("model_execution", {}),
-            {role: execution for role in ("background", "fast", "smart", "generic", "opencode")})
+        context, max_context = 16384, 32768
+    execution = {
+        "parallel": 1, "context_tokens": context, "large_context_tokens": max_context,
+        "max_context_tokens": max_context, "max_prompt_tokens": max(4096, context - 4096),
+        "context_reserve_tokens": 4096,
+    }
+    result["model_execution"] = _deep_merge_dict(
+        result.get("model_execution", {}),
+        {role: execution for role in ("background", "fast", "smart", "generic", "opencode")},
+    )
     # Exact measured Meteor Lake (Core Ultra 7 155H) / integrated Arc route:
     # the isolated b13584 SYCL E2B preset is faster when resident with child
     # VMM disabled. Keep CPU as fallback elsewhere; user overrides merge
     # later. Physical power, model and memory eligibility are runtime checks.
-    if (profile_name != "cpu" and (profile_name == "integrated" or auxiliary_only_topology)
-            and measured_meteor_lake_igpu(detected)):
-        # A forced foreground tier cannot make an auxiliary-only iGPU host
-        # faster by disabling its measured preprocessing lane. Keep the same
-        # qualified batch/parallel defaults and respect explicit later overrides.
-        result["background_gpu"].update(PROFILE_OVERRIDES["integrated"]["background_gpu"])
-        result["background_gpu"].update(enabled=True, idle_seconds=0.0, idle_release_seconds=600)
+    if observed and auxiliary_only_topology and measured_meteor_lake_igpu(detected):
+        # This exact measured iGPU is eligible for the small preprocessing route.
+        result["background_gpu"].update(
+            enabled=True, parallel=1, idle_seconds=0.0, idle_release_seconds=600,
+            cpu_fallback_enabled=True,
+        )
         # Production cards reserve 3072 output + 2048 context tokens before
         # their source and schema, unlike the small 4k standalone benchmark.
         # Give the resident iGPU a useful, memory-admitted context; larger
@@ -1080,7 +1038,7 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
                 return [apply_variant(item) for item in value]
             if isinstance(value, str):
                 # The low-memory picks have Q4-specific capacity estimates.
-                if profile_name in {"cpu", "integrated", "low", "balanced"} and value in result["models"].values():
+                if value in {_QWEN_2, _QWEN_4} and value in result["models"].values():
                     return value
                 variant = fp4_routes.get(value)
                 return variant if isinstance(variant, str) and variant else value

@@ -271,23 +271,20 @@ def test_stock_gemma_preprocessing_catalog_is_text_only():
     }
 
 
-def test_native_preprocessing_respects_selected_hardware_profile(monkeypatch):
+def test_native_preprocessing_ignores_legacy_hardware_profile_labels(monkeypatch):
     from local_ai_hub import background_gpu as module
     calls = []
     cuda, igpu = {"device": "CUDA0"}, {"device": "SYCL0"}
     monkeypatch.setattr(module, "_isolated_cuda_config", lambda *_: calls.append("cuda") or cuda)
     monkeypatch.setattr(module, "_isolated_igpu_config", lambda *_: calls.append("igpu") or igpu)
-    assert module._native_gpu_preprocessing_config({"_hardware": {"profile": "cpu"}}, MODEL) is None
-    assert calls == []
+    for label in ("cpu", "integrated", "low", "balanced", "medium", "high", "max"):
+        assert module._native_gpu_preprocessing_config({"_hardware": {"profile": label}}, MODEL) == cuda
+        assert calls[-1] == "cuda"
+    assert calls == ["cuda"] * 7
+    calls.clear()
+    monkeypatch.setattr(module, "_isolated_cuda_config", lambda *_: calls.append("cuda") or None)
     assert module._native_gpu_preprocessing_config({"_hardware": {"profile": "integrated"}}, MODEL) == igpu
-    assert calls == ["igpu"]
-    calls.clear()
-    assert module._native_gpu_preprocessing_config({"_hardware": {"profile": "high"}}, MODEL) == cuda
-    assert calls == ["cuda"]
-    calls.clear()
-    monkeypatch.setattr(module, "_isolated_igpu_config", lambda *_: calls.append("igpu") or None)
-    assert module._native_gpu_preprocessing_config({"_hardware": {"profile": "integrated"}}, MODEL) is None
-    assert calls == ["igpu"]  # CPU fallback, never an unintended CUDA dispatch.
+    assert calls == ["cuda", "igpu"]
 
 
 def test_native_preprocessing_alias_is_preset_safe_and_distinct():

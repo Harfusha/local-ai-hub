@@ -85,10 +85,9 @@ class NamedPreprocessingPublicActivationHoldTests(unittest.TestCase):
                     assets.assert_not_called()
                     runtime.assert_not_called()
 
-    def test_cuda_selection_registers_exact_qwen_pair_for_hardware_profile(self):
+    def test_cuda_selection_uses_bounded_qwen_pair_independent_of_hardware_labels(self):
         model = MODELS[0]
-        for hardware_profile, profile in (("high", "long-q4"), ("max", "long-q4"),
-                                          ("medium", "short-q4"), ("balanced", "short-q4")):
+        for hardware_profile in ("cpu", "integrated", "low", "balanced", "medium", "high", "max"):
             data = fixture(model, plain=True)
             data["_hardware"]["profile"] = hardware_profile
             with patch.object(LlamaCppManagedRuntime, "_host_platform", return_value=("win32", "amd64")), \
@@ -96,7 +95,7 @@ class NamedPreprocessingPublicActivationHoldTests(unittest.TestCase):
                               return_value=(PurePosixPath("/fixture-models"), {model: MANAGED_MODEL_ASSETS[model][2:]})):
                 actual = background_gpu._native_gpu_preprocessing_config(data, model)
             entry = actual["llama_cpp"]["models"][model]
-            expected = short_speculation_parameters(model, profile=profile)
+            expected = short_speculation_parameters(model, profile="short-q4")
             for key, value in expected.items():
                 self.assertEqual(entry[key], value, key)
             self.assertEqual(short_speculation_options(model, entry), short_speculation_options(model, expected))

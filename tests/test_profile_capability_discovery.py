@@ -63,7 +63,7 @@ def effective_config(profile: str, *, deferred: bool, actual: str | None = None,
             if deferred:
                 detect.assert_not_called()
             else:
-                detect.assert_called_once_with(profile)
+                detect.assert_called_once_with("auto")
         return result
 
 
@@ -152,8 +152,8 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
                 cfg = effective_config("high", deferred=False, actual=actual,
                     overrides='[ollama]\nenabled = true\n[models]\nprimary = "fixture-explicit"\n')
                 fs = self.assert_discovery(cfg, simple=True, complex=True)
-                self.assertEqual(fs.hardware_profile, "high")
-                self.assertEqual(fs.text_capability_profile, actual)
+                self.assertFalse(hasattr(fs, "hardware_profile"))
+                self.assertFalse(hasattr(fs, "text_capability_profile"))
                 self.assertEqual(fs.capability_status()["advisory_text"]["reason"], None)
 
     def test_no_role_or_retired_evaluation_receipt_cannot_promote_actions(self):

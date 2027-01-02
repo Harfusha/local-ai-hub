@@ -38,8 +38,9 @@ def basalt_hardware_candidate(hardware: Mapping[str, Any], *, requested_profile:
         "provider": "basalt", "version": "0.11.0", "compatible": False,
         "candidate": None, "physically_qualified": False, "auto_activate": False,
     }
-    if str(requested_profile).lower() in {"cpu", "integrated"}:
-        return {**result, "status": "profile_excluded", "reason": "explicit_cpu_or_integrated_profile"}
+    # Retain this keyword for callers built against older Hub versions. The
+    # former CPU/integrated tier labels do not restrict exact CUDA capability.
+    del requested_profile
     os_name, arch = str(hardware.get("os", "")).lower(), str(hardware.get("arch", "")).lower()
     if os_name not in {"windows", "linux"} or arch not in {"amd64", "x86_64", "arm64", "aarch64"}:
         return {**result, "status": "unsupported", "reason": "unsupported_platform"}

@@ -1260,6 +1260,17 @@ def load_config(
     # Hardware tuning is an overlay on defaults, then user/runtime overrides.
     # This makes the stock install portable while keeping every knob overridable.
     hardware_cfg = deep_merge(deep_merge(defaults.get("hardware", {}), user.get("hardware", {})), runtime.get("hardware", {}))
+    legacy_profile = str(hardware_cfg.get("profile", "auto") or "auto").strip().casefold()
+    configured_routes = deep_merge(user, runtime)
+    migration_overlay: dict[str, Any] = {}
+    if legacy_profile in {"cpu", "integrated"}:
+        configured_background = configured_routes.get("background_gpu", {})
+        if not isinstance(configured_background, dict) or "enabled" not in configured_background:
+            migration_overlay["background_gpu"] = {"enabled": False}
+        if legacy_profile == "integrated":
+            configured_ollama = configured_routes.get("ollama", {})
+            if not isinstance(configured_ollama, dict) or "allow_integrated_gpu" not in configured_ollama:
+                migration_overlay["ollama"] = {"allow_integrated_gpu": False}
     try:
         if not probe_hardware:
             # Transport clients read explicit policy/settings without per-client
@@ -1328,6 +1339,9 @@ def load_config(
     except Exception as exc:
         detected = {"detection_error": type(exc).__name__}
 
+    # Migrate legacy CPU/integrated choices to existing explicit device opt-outs.
+    # User/runtime device settings remain authoritative.
+    defaults = deep_merge(defaults, migration_overlay)
     data: dict[str, Any] = expand_active(deep_merge(deep_merge(defaults, user), runtime))
     # Checkpoint manifests describe one selected snapshot. Merging their keys
     # would retain hashes from a different source and prevents clearing them.

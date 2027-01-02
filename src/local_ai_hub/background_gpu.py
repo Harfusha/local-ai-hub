@@ -261,10 +261,9 @@ def _isolated_cuda_config(config: dict[str, Any], model: str,
     pair_params = None
     if qwen4_selected:
         from .preprocessing_speculative_presets import short_speculation_parameters
-        hardware = config.get("_hardware", {})
-        hardware_profile = hardware.get("profile") if isinstance(hardware, dict) else None
-        qwen_profile = "long-q4" if hardware_profile in {"high", "max"} else "short-q4"
-        pair_params = short_speculation_parameters(model, profile=qwen_profile)
+        # Use the bounded 4K Q4 pair until a model specific resource planner
+        # proves a larger context fits. Legacy hardware labels never select it.
+        pair_params = short_speculation_parameters(model, profile="short-q4")
         # Bind the target actually inventoried to the pinned pair before
         # constructing a runtime. Payload verification remains a load gate.
         filename, _, digest = entries[model]
@@ -298,17 +297,13 @@ def _native_gpu_preprocessing_config(config: dict[str, Any], model: str,
                                      missing_artifact: Callable[[], None] | None = None) -> dict[str, Any] | None:
     from .config import require_public_preprocessing_profile_available
     require_public_preprocessing_profile_available(config)
-    profile = config.get("_hardware", {}).get("profile", config.get("hardware", {}).get("profile"))
-    if profile == "cpu":
-        return None
-
     def candidate(resolver: _NativeResolver) -> dict[str, Any] | None:
         return (resolver(config, model, missing_artifact)
                 if missing_artifact is not None else resolver(config, model))
 
-    if profile == "integrated":
-        # Do not silently use a dedicated GPU when the integrated profile was selected.
-        return candidate(_isolated_igpu_config)
+    # Route from observed compatible device evidence. A saved hardware tier
+    # cannot suppress CUDA or force an iGPU path; explicit worker disablement
+    # and backend-specific admission remain enforced by the caller/resolvers.
     return candidate(_isolated_cuda_config) or candidate(_isolated_igpu_config)
 
 

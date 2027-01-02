@@ -623,32 +623,22 @@ class _PreparedRuntime:
             return []
 
 
-def _observed_hardware(config: Mapping[str, Any]) -> tuple[dict[str, Any], str | None]:
-    """Keep physical inventory separate from an explicitly forced profile name."""
-    from .hardware import choose_profile
-
+def _observed_hardware(config: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Return sanitized host facts and whether the inventory is complete."""
     hardware = config.get("_hardware", {})
     if not isinstance(hardware, Mapping):
-        return {}, None
+        return {}, False
     snapshot = {key: deepcopy(hardware[key]) for key in ("platform", "os", "arch", "cpu", "gpus", "npus") if key in hardware}
     ram = hardware.get("ram", {})
     ram = ram if isinstance(ram, Mapping) else {}
     snapshot["ram"] = {"total_gb": ram.get("total_gb")}
     gpus = snapshot.get("gpus")
-    if not isinstance(gpus, list) or not _positive(ram.get("total_gb")) or not isinstance(snapshot.get("cpu"), Mapping):
-        return snapshot, None
-    physical_profile = choose_profile(gpus, float(ram["total_gb"]), "auto")
-    # Match the existing detector's Intel shared-memory fallback; this consumes
-    # its inventory and does not probe or invent an NPU execution path.
-    npus = snapshot.get("npus", [])
-    if (isinstance(npus, list) and any(isinstance(npu, Mapping) and str(npu.get("vendor", "")).lower() == "intel" for npu in npus)
-            and not any(isinstance(gpu, Mapping) and not gpu.get("integrated") and _positive(gpu.get("vram_mb")) for gpu in gpus)
-            and float(ram["total_gb"]) >= 16):
-        physical_profile = "integrated"
-    for gpu in gpus:
-        if isinstance(gpu, dict):
-            gpu.pop("vram_free_mb", None)
-    return snapshot, physical_profile
+    complete = isinstance(gpus, list) and _positive(ram.get("total_gb")) and isinstance(snapshot.get("cpu"), Mapping)
+    if isinstance(gpus, list):
+        for gpu in gpus:
+            if isinstance(gpu, dict):
+                gpu.pop("vram_free_mb", None)
+    return snapshot, bool(complete)
 
 
 def run_task_cases(
@@ -899,8 +889,8 @@ def run_task_cases(
             identity_recheck = ("matched" if matches else "changed") if deadline.remaining_seconds > 0 else "unavailable"
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
             identity_recheck = "unavailable"
-    hardware, physical_profile = _observed_hardware(runner.config)
-    hardware_fingerprint = current_hardware_fingerprint(runner.config) if physical_profile else None
+    hardware, inventory_complete = _observed_hardware(runner.config)
+    hardware_fingerprint = current_hardware_fingerprint(runner.config) if inventory_complete else None
     run_id = uuid.uuid4().hex
     receipt_id = "task-eval-" + run_id
     hardware_gpus = runner.config.get("_hardware", {}).get("gpus", [])
@@ -929,7 +919,7 @@ def run_task_cases(
         "requested_case_count": len(cases), "complete": len(rows) == len(cases) and identity_recheck == "matched",
         "identity_recheck": identity_recheck,
         "host_id": host_id, "profile": runner.config.get("_hardware", {}).get("profile", "unknown"),
-        "measurement_mode": "live", "observed_hardware_profile": physical_profile,
+        "measurement_mode": "live",
         "hardware": hardware, "hardware_fingerprint": hardware_fingerprint,
         "configured_execution": deepcopy(runner.config.get("model_execution", {})),
         "budget": {"max_calls": max_calls, "timeout_seconds": timeout_seconds},

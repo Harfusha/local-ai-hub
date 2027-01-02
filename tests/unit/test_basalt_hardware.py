@@ -56,8 +56,14 @@ def test_small_host_can_discover_candidate_without_authorizing_load():
     assert result["auto_activate"] is False
 
 
-def test_explicit_cpu_and_multi_gpu_and_arm_do_not_auto_activate():
-    assert basalt_hardware_candidate(inventory(), requested_profile="cpu")["candidate"] is None
+def test_legacy_hardware_profile_label_does_not_exclude_basalt_but_does_not_activate():
+    host = inventory()
+    auto = basalt_hardware_candidate(host)
+    for label in ("cpu", "integrated", "low", "balanced", "medium", "high", "max"):
+        labeled = basalt_hardware_candidate(host, requested_profile=label)
+        assert labeled["candidate"] == auto["candidate"]
+        assert labeled["compatible"] == auto["compatible"]
+        assert labeled["auto_activate"] is False
     host=inventory(); host["gpus"] *= 2
     assert basalt_hardware_candidate(host)["reason"] == "multiple_nvidia_devices_require_explicit_plan"
     host=inventory(cap=12.1, arch="arm64", os="linux")

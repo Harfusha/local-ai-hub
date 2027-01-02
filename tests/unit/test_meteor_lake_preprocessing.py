@@ -21,7 +21,7 @@ def _inventory():
 
 
 @pytest.mark.parametrize("profile", ["cpu", "integrated", "low", "balanced", "medium", "high", "max"])
-def test_qualified_auxiliary_only_igpu_is_not_disabled_by_forced_foreground_tier(
+def test_qualified_auxiliary_only_igpu_is_independent_of_legacy_foreground_label(
     profile, tmp_path, monkeypatch,
 ):
     observed = _inventory()
@@ -31,17 +31,14 @@ def test_qualified_auxiliary_only_igpu_is_not_disabled_by_forced_foreground_tier
     assert cfg["preprocessing"]["model"] == MODEL
     assert cfg["background_gpu"]["cpu_fallback_enabled"] is True
     assert cfg["models"]["general"] == cfg["models"]["opencode"] == ""
-    assert cfg["models"]["embedding_device"] == cfg["models"]["reranker_device"] == "auto"
+    assert cfg["models"]["embedding_device"] == "cpu"
+    assert "reranker" not in cfg["models"]
     assert cfg["openvino"]["enabled"] is True
     assert cfg["ollama"]["enable_vulkan"] is False
-    if profile == "cpu":
-        assert cfg["background_gpu"]["enabled"] is False
-        return
     assert cfg["background_gpu"]["enabled"] is True
-    assert cfg["background_gpu"]["parallel"] == 2
-    assert cfg["background_gpu"]["file_batch_size"] == cfg["background_gpu"]["module_batch_size"] == 1
-    assert cfg["background_gpu"]["idle_release_seconds"] == 600
-    assert cfg["model_execution"]["background"]["context_tokens"] == 16384
+    assert cfg["background_gpu"]["parallel"] == 1
+    assert cfg["scheduler"]["max_parallel"] == 1
+    assert cfg["scheduler"]["max_loaded_models"] == 1
     monkeypatch.setattr(background_gpu.os, "name", "nt")
     monkeypatch.setattr(background_gpu, "_local_preprocessing_artifacts",
                         lambda *_: (tmp_path, {MODEL: ("model.gguf", 3349516256, "a" * 64)}))

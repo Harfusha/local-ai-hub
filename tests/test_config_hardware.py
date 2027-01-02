@@ -257,6 +257,31 @@ def test_auxiliary_inventory_preserves_routes_and_inspection_access(tmp_path, mo
         assert FeatureSet(full).operation_enabled("local_ai_task", "assist")
 
 
+@pytest.mark.parametrize("profile", ("cpu", "integrated"))
+def test_legacy_cpu_profiles_migrate_to_existing_device_optouts(tmp_path: Path, profile):
+    path = tmp_path / "legacy-profile.toml"
+    path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        '[hardware]\nprofile = "' + profile + '"\n',
+        encoding="utf-8",
+    )
+    migrated = load_mcp_config(path)
+    assert migrated["background_gpu"]["enabled"] is False
+    if profile == "integrated":
+        assert migrated["ollama"]["allow_integrated_gpu"] is False
+
+    path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        '[hardware]\nprofile = "' + profile + '"\n'
+        '[background_gpu]\nenabled = true\n'
+        '[ollama]\nallow_integrated_gpu = true\n',
+        encoding="utf-8",
+    )
+    explicit = load_mcp_config(path)
+    assert explicit["background_gpu"]["enabled"] is True
+    assert explicit["ollama"]["allow_integrated_gpu"] is True
+
+
 def test_transport_config_does_not_guess_profile_features_for_auto(tmp_path: Path, monkeypatch):
     from local_ai_hub import hardware
 
@@ -381,7 +406,7 @@ def test_legacy_cpu_profile_does_not_override_observed_model_roles(tmp_path: Pat
     ("cpu", 0, 4, ""),
     ("low", 2048, 16, ""),
     ("low", 4096, 16, "qwen3.5:2b-q4_K_M"),
-    ("low", 5120, 16, "qwen3.5:4b-q4_K_M"),
+    ("low", 5120, 16, "qwen3.5:2b-q4_K_M"),
     ("balanced", 6144, 16, "qwen3.5:4b-q4_K_M"),
     ("balanced", 8192, 32, "qwen3.5:4b-q4_K_M"),
     ("balanced", 9216, 32, "qwen3.5:9b-q4_K_M"),
@@ -494,11 +519,9 @@ def test_16gb_nvidia_legacy_profiles_preserve_nomic_route(profile: str):
     assert overrides["scheduler"]["max_loaded_models"] == 1
     assert overrides["ollama"]["num_parallel"] == 1
     assert overrides["ollama"]["kv_cache_type"] == "q4_0"
-    assert overrides["llama_cpp"]["cache_type_k"] == "q4_0"
-    assert overrides["llama_cpp"]["cache_type_v"] == "q4_0"
     assert overrides["models"]["embedding_device"] == "cpu"
     assert "reranker_device" not in overrides["models"]
-    assert overrides["model_execution"]["smart"]["context_tokens"] == 65_536
+    assert overrides["model_execution"]["smart"]["context_tokens"] == 16_384
     assert overrides["model_execution"]["smart"]["parallel"] == 1
     retired_models = {"qwen2.5-coder:3b", "qwen2.5-coder:7b", "mimo-v2.6:9b-q4_K_M"}
     assert retired_models.isdisjoint(overrides["models"].values())
@@ -663,7 +686,7 @@ def test_medium_portable_provider_reserves_context_capacity(vram, model, context
                                       "ram": {"total_gb": 16}})
     assert cfg["models"]["fast_code"] == model
     assert cfg["models"]["opencode"] == model
-    assert cfg["model_execution"]["fast"]["context_tokens"] == context
+    assert cfg["model_execution"]["fast"]["context_tokens"] == min(context, 16384)
     assert cfg["model_execution"]["smart"]["max_context_tokens"] <= 32768
     assert cfg["ollama"]["enable_vulkan"] is False
 

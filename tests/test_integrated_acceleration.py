@@ -124,12 +124,11 @@ def test_integrated_profile_is_conservative_and_accelerates_retrieval() -> None:
     assert cfg["background_gpu"]["enabled"] is False
     assert cfg["background_gpu"]["cpu_fallback_enabled"] is True
     assert cfg["preprocessing"]["model"] == "gemma4:e2b-it-qat-q4_0"
-    assert cfg["preprocessing"]["cpu_workers"] == 2
-    assert cfg["model_execution"]["fast"]["context_tokens"] == 32768
-    assert cfg["model_execution"]["smart"]["max_context_tokens"] == 32768
+    assert cfg["model_execution"]["fast"]["context_tokens"] == 8192
+    assert cfg["model_execution"]["smart"]["max_context_tokens"] == 8192
     base_cfg = profile_overrides("integrated")
     assert base_cfg["model_execution"]["fast"]["context_tokens"] == 8192
-    assert base_cfg["model_execution"]["smart"]["max_context_tokens"] == 12288
+    assert base_cfg["model_execution"]["smart"]["max_context_tokens"] == 8192
     assert cfg["models"]["embedding"] == NOMIC_V2_MOE_MODEL
     assert cfg["models"]["embedding_sha256"] == NOMIC_Q5_SHA256
     assert cfg["models"]["embedding_backend"] == "llama_cpp"
@@ -139,7 +138,6 @@ def test_integrated_profile_is_conservative_and_accelerates_retrieval() -> None:
     assert "reranker" not in cfg["models"]
     assert cfg["ollama"]["allow_integrated_gpu"] is False
     assert cfg["ollama"]["enable_vulkan"] is False
-    assert cfg["ollama"]["gpu_overhead_bytes"] == 1024 * 1024 * 1024
 
 
 def test_high_profile_pins_nomic_to_cuda_only_with_qualified_nvidia_topology() -> None:
@@ -148,6 +146,7 @@ def test_high_profile_pins_nomic_to_cuda_only_with_qualified_nvidia_topology() -
         "arch": "AMD64",
         "gpus": [{"vendor": "nvidia", "name": "RTX", "vram_mb": 16_384, "integrated": False}],
         "npus": [],
+        "ram": {"total_gb": 32},
     }
     cfg = profile_overrides("high", detected)
     models = cfg.get("models", {})
@@ -159,10 +158,11 @@ def test_high_profile_pins_nomic_to_cuda_only_with_qualified_nvidia_topology() -
     assert incomplete["models"]["embedding_device"] == "cpu"
 
 
-def test_balanced_profile_uses_one_bounded_4b_model() -> None:
+def test_legacy_profile_label_does_not_select_a_model_without_inventory() -> None:
     cfg = profile_overrides("balanced")
     for role in ("background_code", "fast_code", "general", "heavy_code", "reasoning", "draft_code", "opencode"):
-        assert cfg["models"][role] == "qwen3.5:4b-q4_K_M", role
+        assert cfg["models"][role] == "", role
+    assert profile_overrides("max")["models"] == cfg["models"]
     assert cfg["models"]["vision"] == ""
     assert cfg["features"]["vision"] is False
     assert cfg["scheduler"]["max_loaded_models"] == 1

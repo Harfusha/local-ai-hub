@@ -120,7 +120,8 @@ def test_hardware_capabilities_use_detected_effective_profile():
         "_execution_manifest": execution_manifest_for_operations((("local_ai_work", "submit"),)),
     })
 
-    assert fs.hardware_profile == "high"
+    assert not hasattr(fs, "hardware_profile")
+    assert not hasattr(fs, "text_capability_profile")
     assert "submit" in fs.supported_work_actions()
 
 
@@ -167,7 +168,7 @@ def test_advisory_local_task_actions_use_configured_route_without_quality_tier_g
     assert "automation" in high
     assert {"scaffold", "complete_code"}.issubset(balanced)
     assert {"scaffold", "complete_code"}.issubset(low)
-    assert unknown.hardware_profile == "low"
+    assert not hasattr(unknown, "hardware_profile")
 
 
 def test_automation_uses_one_operator_enable_and_concrete_broker_policy_on_cpu():

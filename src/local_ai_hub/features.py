@@ -15,7 +15,6 @@ from local_ai_hub.model_capability_matrix import (
 )
 from local_ai_hub.operation_contracts import (
     ASYNC_JOB_ACTIONS,
-    HARDWARE_PROFILE_ORDER,
     OPERATION_CONTRACTS,
     capability_definition,
     capability_minimum_profile,
@@ -163,24 +162,8 @@ class FeatureSet:
         self._configured_text_models = tuple(dict.fromkeys(configured_text.values()))
         self.tasks: bool = self.task_tools_enabled and self._text_route_configured
 
-        # Respect both the selected profile and the physical capacity class
-        # when actual inventory is present. Never use free VRAM, residency,
-        # transient load or operational mode for this static projection.
-        profile = detected_hardware.get("profile", hardware.get("profile", "low"))
-        self.hardware_profile: str = profile if type(profile) is str and profile in HARDWARE_PROFILE_ORDER else "low"
-        self.text_capability_profile = self.hardware_profile
-        gpus = detected_hardware.get("gpus")
-        if detected_hardware.get("inventory_deferred") is not True and isinstance(gpus, list):
-            from .hardware import choose_profile
-            ram = detected_hardware.get("ram", {})
-            ram_gb = ram.get("total_gb", 0) if isinstance(ram, dict) else 0
-            physical_profile = choose_profile(gpus, ram_gb)
-            self.text_capability_profile = min(
-                self.hardware_profile, physical_profile, key=HARDWARE_PROFILE_ORDER.index,
-            )
-        # Configured text routes stay discoverable on CPU and low profiles.
-        # The registry minimum and per-request resource admission decide whether
-        # a particular operation can run; a generic balanced tier is not proof.
+        # Static capability follows configured routes and explicit feature flags.
+        # Runtime resource admission checks the observed device and current memory.
         self.complex_text_enabled: bool = self.tasks
         self.deterministic_compression = _tbl("deterministic").get("compression", True) is True
         vision_model = mdl.get("vision", "")
@@ -891,7 +874,7 @@ class FeatureSet:
             )
         if self.rag:
             lines.append("- Recipe — Retrieve: use `local_ai_rag` only after deterministic/indexed paths are exhausted.")
-        lines.append("- Skip unnecessary calls. Native fallback after an advertised action requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure; never bypass a denial.")
+        lines.append("- Skip unnecessary calls. Follow the Hub-first direct-native and exact-request failure rules above; never bypass a denial.")
         return lines
 
     def selection_guide(self, *, include_task_actions: bool = True) -> str:
