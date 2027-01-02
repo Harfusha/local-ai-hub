@@ -103,6 +103,7 @@ def test_cli_reset_capture_requires_exact_preview_fingerprint(tmp_path, capsys):
 def test_synthetic_decision_fixture_runs_through_shared_training_job_receipt(tmp_path, capsys, monkeypatch):
     original_train = pipeline_cli._run_decision_training
     model_store = tmp_path / "models"
+    model_store.mkdir()
     monkeypatch.setattr(
         pipeline_cli, "_run_decision_training",
         lambda store, state_dir, **kwargs: original_train(

@@ -1,5 +1,15 @@
 # Local Model Fine-Tuning
 
+## Portable synthetic pipeline smoke
+
+Run the synthetic capture, review, export and CLI contract checks without loading a model or reading project data:
+
+```powershell
+python -m pytest -q tests/test_preprocessing_training_acceptance.py tests/test_model_pipeline_cli.py
+```
+
+The tests use temporary stores and synthetic fixtures. They check software behavior and reproducible export metadata; they do not produce approved real labels, qualify a model, or authorize training or activation. Keep their artifacts out of real training datasets.
+
 ## Offline Decision candidate staging
 
 After transferring a candidate package through an approved channel, stage it
