@@ -1,6 +1,8 @@
 """Shared contract for canonical local operator runtime override settings."""
 from __future__ import annotations
 
+from pathlib import PureWindowsPath
+import re
 from typing import Any
 
 
@@ -12,6 +14,10 @@ _BOOLEAN_SETTINGS = frozenset({"preprocessing.enabled",
     *(f"features.{name}" for name in _FEATURES)})
 _PROFILES = frozenset({"auto", "cpu", "integrated", "low", "balanced", "medium", "high", "max"})
 _TELEMETRY_MODES = frozenset({"off", "minimal", "full"})
+_NOMIC_CPU_QUALITY_POLICIES = frozenset({"require_held_out", "operator_selected_unqualified"})
+_NOMIC_CPU_BOOL_SETTINGS = frozenset({"nomic_cpu_retrieval.enabled"})
+_NOMIC_CPU_HASH_SETTINGS = frozenset({"nomic_cpu_retrieval.runtime_fingerprint",
+                                     "nomic_cpu_retrieval.cpu_capabilities_sha256"})
 
 
 def operator_settings_patch(requested: Any) -> dict[str, Any]:
@@ -25,6 +31,20 @@ def operator_settings_patch(requested: Any) -> dict[str, Any]:
             valid = type(value) is str and value in _PROFILES
         elif dotted == "telemetry.mode":
             valid = type(value) is str and value in _TELEMETRY_MODES
+        elif dotted == "nomic_cpu_retrieval.quality_policy":
+            valid = type(value) is str and value in _NOMIC_CPU_QUALITY_POLICIES
+        elif dotted in _NOMIC_CPU_BOOL_SETTINGS:
+            valid = type(value) is bool
+        elif dotted in _NOMIC_CPU_HASH_SETTINGS:
+            valid = type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+        elif dotted == "nomic_cpu_retrieval.model_dir":
+            path = PureWindowsPath(value) if type(value) is str else None
+            valid = (path is not None and path.is_absolute()
+                     and re.fullmatch(r"[A-Za-z]:", path.drive) is not None
+                     and str(path) == value and len(path.parts) >= 2
+                     and not any(part in (".", "..") for part in path.parts[1:]))
+        elif dotted == "nomic_cpu_retrieval.url":
+            valid = type(value) is str and re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}", value) is not None
         else:
             valid = dotted in _BOOLEAN_SETTINGS and type(value) is bool
         if not valid:

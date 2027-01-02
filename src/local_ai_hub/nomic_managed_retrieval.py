@@ -7,7 +7,8 @@ from typing import Any
 from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
 from .nomic_managed_preset import NOMIC_Q5_SHA256
 from .nomic_retrieval_config import (
-    declared_nomic_device, nomic_cpu_retrieval_declared, nomic_cpu_retrieval_space_id,
+    declared_nomic_device, nomic_cpu_operator_unqualified,
+    nomic_cpu_owner_config, nomic_cpu_retrieval_declared, nomic_cpu_retrieval_space_id,
     nomic_cuda_owner_config, nomic_cuda_retrieval_declared, nomic_cuda_retrieval_space_id,
     nomic_cuda_runtime_fingerprint,
     parse_nomic_cpu_runtime_receipt,
@@ -94,9 +95,41 @@ def active_nomic_retrieval_route(config: dict[str, Any], *, operation: str,
         return None
     if device == "cuda:0":
         return configured_nomic_retrieval_route(config, operation=operation, language=language)
-    # The CPU declaration still uses its own held-out/runtime receipt contract.
-    # The qualified resolver fails closed for absent or contradictory declarations.
+    if device == "cpu" and nomic_cpu_operator_unqualified(config):
+        return operator_selected_nomic_cpu_retrieval_route(
+            config, operation=operation, language=language)
+    # The default CPU declaration still uses its paired held-out/runtime receipt contract.
     return qualified_nomic_retrieval_route(config, operation=operation, language=language)
+
+
+def operator_selected_nomic_cpu_retrieval_route(config: dict[str, Any], *, operation: str,
+                                                  language: str | None = None) -> dict[str, Any] | None:
+    """Admit explicit local use without representing it as quality-qualified."""
+    if operation not in {"query", "document"} or not nomic_cpu_operator_unqualified(config):
+        return None
+    try:
+        owner_config = nomic_cpu_owner_config(config)
+        section = owner_config["nomic_cpu_retrieval"]
+        from .nomic_managed_owner import observe_nomic_cpu_runtime
+        runtime = observe_nomic_cpu_runtime(owner_config)
+        if (runtime is None or runtime["runtime_fingerprint"] != section["runtime_fingerprint"]
+                or runtime["cpu_capabilities_sha256"] != section["cpu_capabilities_sha256"]):
+            return None
+        language = language.strip().casefold() if isinstance(language, str) and language.strip() else "und"
+        return {"operation": operation, "language": language, "model": NOMIC_V2_MOE_MODEL,
+                "backend": "llama_cpp", "device": "cpu", "model_digest": NOMIC_Q5_SHA256,
+                "runtime_fingerprint": runtime["runtime_fingerprint"],
+                "embedding_space_id": nomic_cpu_retrieval_space_id(owner_config),
+                "cpu_capabilities_sha256": runtime["cpu_capabilities_sha256"],
+                "cpu_runtime_receipt_id": runtime["receipt_id"],
+                "cpu_owner_pid": runtime["owner_pid"],
+                "cpu_process_generation": runtime["process_generation"],
+                "cpu_launch_receipt_id": runtime["launch_receipt_id"],
+                "cpu_runtime_manifest_sha256": runtime["runtime_manifest_sha256"],
+                "quality_state": "unqualified", "operator_selected": True,
+                "automatic_promotion": False, "held_out_confirmed": False}
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+        return None
 
 
 def qualified_nomic_retrieval_route(config: dict[str, Any], *, operation: str,
@@ -254,6 +287,27 @@ def production_embedding_result(route: dict[str, Any], receipt: dict[str, Any],
     """
     if route.get("backend") == "llama_cpp" and route.get("device") == "cpu":
         runtime = parse_nomic_cpu_runtime_receipt(receipt.get("nomic_cpu_runtime_receipt"))
+        if route.get("quality_state") == "unqualified":
+            if (route.get("operator_selected") is not True
+                    or route.get("automatic_promotion") is not False
+                    or route.get("held_out_confirmed") is not False
+                    or runtime.runtime_fingerprint != route.get("runtime_fingerprint")
+                    or runtime.cpu_capabilities_sha256 != route.get("cpu_capabilities_sha256")
+                    or route.get("model_digest") != NOMIC_Q5_SHA256
+                    or not vectors or any(type(row) is not list or len(row) != 256
+                        or any(type(value) not in (int, float) or not math.isfinite(value) for value in row)
+                        or abs(math.fsum(value * value for value in row) - 1.0) > 1e-5 for row in vectors)):
+                raise ValueError("Nomic CPU operator-selected vector identity mismatch")
+            return {"success": True, "model": NOMIC_V2_MOE_MODEL, "backend": "llama_cpp",
+                    "device": "cpu", "model_digest": NOMIC_Q5_SHA256,
+                    "embedding_input_protocol": nomic_input_protocol_id(256),
+                    "embedding_dimension": 256, "normalized": True, "degraded": False,
+                    "cleanup_confirmed": True, "runtime_fingerprint": route["runtime_fingerprint"],
+                    "embedding_space_id": route["embedding_space_id"],
+                    "cpu_runtime_receipt_id": runtime.receipt_id,
+                    "quality_state": "unqualified", "operator_selected": True,
+                    "automatic_promotion": False, "held_out_confirmed": False,
+                    "embeddings": vectors, "computed": len(vectors), "cache_hits": 0}
         if (runtime.runtime_fingerprint != route.get("runtime_fingerprint")
                 or runtime.cpu_capabilities_sha256 != route.get("cpu_capabilities_sha256")
                 or route.get("model_digest") != NOMIC_Q5_SHA256

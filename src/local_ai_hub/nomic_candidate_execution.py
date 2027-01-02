@@ -992,7 +992,7 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
     from .nomic_managed_owner import (NOMIC_OWNED_EXECUTION_PROTOCOL, NomicCpuCapacityLease,
                                       NomicManagedOwner, NomicOwnerError, observe_nomic_cpu_runtime,
                                       nomic_cpu_runtime_files_current)
-    from .nomic_managed_retrieval import production_embedding_result, qualified_nomic_retrieval_route
+    from .nomic_managed_retrieval import active_nomic_retrieval_route, production_embedding_result
     from .nomic_retrieval_config import nomic_cpu_owner_config, parse_nomic_cpu_runtime_receipt
     from .request_budget import BudgetExceededError, current_execution_budget
     shadow_candidate = shadow_index_callback is not None
@@ -1025,7 +1025,7 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
             return _rejection("nomic_candidate_invalid_input")
         config = shadow_binding.config if shadow_binding is not None else nomic_cpu_owner_config(embedder.config)
         if not runtime_candidate_only:
-            if retrieval_route != qualified_nomic_retrieval_route(
+            if retrieval_route != active_nomic_retrieval_route(
                     embedder.config, operation="query" if query else "document", language=language):
                 return _rejection("nomic_retrieval_qualification_unavailable")
         runtime = observe_nomic_cpu_runtime(config)
@@ -1224,7 +1224,7 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                             and proof.runtime_manifest_sha256 == retrieval_route["cpu_runtime_manifest_sha256"]
                             and proof.cpu_capabilities_sha256 == retrieval_route["cpu_capabilities_sha256"]
                             and nomic_cpu_runtime_files_current(runtime)
-                            and retrieval_route == qualified_nomic_retrieval_route(
+                            and retrieval_route == active_nomic_retrieval_route(
                                 embedder.config, operation=purpose, language=language)
                             and not stop(released=True))
                     except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):

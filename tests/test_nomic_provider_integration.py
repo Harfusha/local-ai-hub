@@ -6,6 +6,10 @@ import pytest
 
 from local_ai_hub import nomic_candidate_execution as candidate
 from local_ai_hub import nomic_managed_retrieval
+from local_ai_hub.nomic_retrieval_config import (
+    NOMIC_CPU_OPERATOR_UNQUALIFIED, nomic_cpu_operator_unqualified,
+    nomic_cpu_retrieval_declared, nomic_cpu_retrieval_space_id,
+)
 from local_ai_hub.model_capability_matrix import current_embedding_retrieval_route
 from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
 from local_ai_hub.nomic_managed_owner import NOMIC_CUDA_BUILD, NOMIC_CUDA_ENGINE_SHA256
@@ -478,3 +482,98 @@ def test_unqualified_nomic_and_bge_never_select_a_generic_vector_route():
     assert RAGIndexMixin._embedding_route_matches(route, actual)
     actual["embedding_space_id"] = "f" * 64
     assert not RAGIndexMixin._embedding_route_matches(route, actual)
+
+
+def test_operator_selected_cpu_policy_is_explicit_separate_and_unqualified(monkeypatch):
+    from local_ai_hub import nomic_managed_owner, nomic_retrieval_config
+
+    config = {
+        "nomic_cpu_retrieval": {
+            "enabled": True,
+            "model_dir": "C:\\AI\\models\\local-ai-hub\\embedding",
+            "url": "http://127.0.0.1:12440",
+            "runtime_fingerprint": "a" * 64,
+            "cpu_capabilities_sha256": "b" * 64,
+            "quality_policy": NOMIC_CPU_OPERATOR_UNQUALIFIED,
+        },
+    }
+    assert nomic_cpu_retrieval_declared(config)
+    assert nomic_cpu_operator_unqualified(config)
+    monkeypatch.setattr(nomic_retrieval_config, "nomic_cpu_owner_config", lambda value: value)
+    unqualified_space = nomic_cpu_retrieval_space_id(config)
+    qualified_config = {"nomic_cpu_retrieval": dict(config["nomic_cpu_retrieval"])}
+    qualified_config["nomic_cpu_retrieval"].pop("quality_policy")
+    assert unqualified_space != nomic_cpu_retrieval_space_id(qualified_config)
+
+    runtime = {
+        "runtime_fingerprint": "a" * 64,
+        "cpu_capabilities_sha256": "b" * 64,
+        "receipt_id": "runtime-receipt",
+        "owner_pid": 1234,
+        "process_generation": "generation-1",
+        "launch_receipt_id": "launch-1",
+        "runtime_manifest_sha256": "c" * 64,
+    }
+    monkeypatch.setattr(nomic_managed_retrieval, "declared_nomic_device", lambda _config: "cpu")
+    monkeypatch.setattr(nomic_managed_retrieval, "nomic_cpu_owner_config", lambda value: value)
+    monkeypatch.setattr(nomic_retrieval_config, "nomic_cpu_owner_config", lambda value: value)
+    monkeypatch.setattr(nomic_managed_owner, "observe_nomic_cpu_runtime", lambda _config: runtime)
+
+    route = nomic_managed_retrieval.active_nomic_retrieval_route(
+        config, operation="query", language="en")
+
+    assert route is not None
+    assert route["device"] == "cpu"
+    assert route["embedding_space_id"] == unqualified_space
+    assert route["quality_state"] == "unqualified"
+    assert route["operator_selected"] is True
+    assert route["automatic_promotion"] is False
+    assert route["held_out_confirmed"] is False
+    assert "qualification_id" not in route
+    assert "paired_qualification_id" not in route
+
+    config["nomic_cpu_retrieval"]["quality_policy"] = "qualified_by_operator"
+    with pytest.raises(ValueError, match="quality policy"):
+        nomic_cpu_retrieval_declared(config)
+
+
+def test_operator_selected_cpu_embedding_projection_keeps_unqualified_and_validates_vectors(monkeypatch):
+    from types import SimpleNamespace
+
+    runtime = SimpleNamespace(
+        runtime_fingerprint="a" * 64,
+        cpu_capabilities_sha256="b" * 64,
+        receipt_id="runtime-receipt",
+    )
+    monkeypatch.setattr(nomic_managed_retrieval, "parse_nomic_cpu_runtime_receipt",
+                        lambda _raw: runtime)
+    route = {
+        "backend": "llama_cpp",
+        "device": "cpu",
+        "quality_state": "unqualified",
+        "operator_selected": True,
+        "automatic_promotion": False,
+        "held_out_confirmed": False,
+        "runtime_fingerprint": "a" * 64,
+        "cpu_capabilities_sha256": "b" * 64,
+        "model_digest": "a6546bdf4e46288c93d79e6292bbdd8efa7ca87c242a8e60afa9cbacdc641471",
+        "embedding_space_id": "unqualified-space",
+    }
+    vectors = [[1.0] + [0.0] * 255]
+
+    result = nomic_managed_retrieval.production_embedding_result(
+        route, {"nomic_cpu_runtime_receipt": {"synthetic": True}}, vectors)
+
+    assert result["success"] is True
+    assert result["device"] == "cpu"
+    assert result["embedding_dimension"] == 256
+    assert result["normalized"] is True
+    assert result["quality_state"] == "unqualified"
+    assert result["operator_selected"] is True
+    assert result["automatic_promotion"] is False
+    assert result["held_out_confirmed"] is False
+    assert result["embedding_space_id"] == "unqualified-space"
+    for invalid in ([[1.0] + [0.0] * 254], [[2.0] + [0.0] * 255]):
+        with pytest.raises(ValueError, match="operator-selected vector identity"):
+            nomic_managed_retrieval.production_embedding_result(
+                route, {"nomic_cpu_runtime_receipt": {"synthetic": True}}, invalid)

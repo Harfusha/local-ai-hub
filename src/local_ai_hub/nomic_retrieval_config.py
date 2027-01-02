@@ -32,8 +32,10 @@ _BUILD = "30b3543c"
 _PROTOCOL = "llama-cpp-managed-nomic-q5-direct-v1"
 _CONFIG_KEYS = frozenset({"enabled", "model_dir", "url"})
 _CPU_CONFIG_KEYS = frozenset({"enabled", "model_dir", "url", "runtime_fingerprint",
-                              "cpu_capabilities_sha256", "host_fingerprint"})
-_CPU_REQUIRED_CONFIG_KEYS = _CPU_CONFIG_KEYS - {"host_fingerprint"}
+                              "cpu_capabilities_sha256", "host_fingerprint", "quality_policy"})
+_CPU_REQUIRED_CONFIG_KEYS = _CPU_CONFIG_KEYS - {"host_fingerprint", "quality_policy"}
+NOMIC_CPU_QUALITY_REQUIRE_HELD_OUT = "require_held_out"
+NOMIC_CPU_OPERATOR_UNQUALIFIED = "operator_selected_unqualified"
 _ENDPOINT_KEYS = frozenset({"url", "ollama_url", "cpu_ollama_url", "base_url", "endpoint"})
 NOMIC_CPU_RECEIPT_SCHEMA = "hub-nomic-cpu-runtime-receipt/1"
 NOMIC_CPU_RUNTIME_ROSTER_SHA = "15c4a82d3a06d061d77de3d47bceaf0c038cfc7c090cfb83635122431be18cc6"
@@ -178,6 +180,10 @@ def nomic_cpu_retrieval_declared(config: dict[str, Any]) -> bool:
     section = config["nomic_cpu_retrieval"]
     if type(section) is not dict or set(section) - _CPU_CONFIG_KEYS or type(section.get("enabled")) is not bool:
         raise ValueError("Invalid [nomic_cpu_retrieval] declaration")
+    if ("quality_policy" in section
+            and section["quality_policy"] not in {
+                NOMIC_CPU_QUALITY_REQUIRE_HELD_OUT, NOMIC_CPU_OPERATOR_UNQUALIFIED}):
+        raise ValueError("Invalid Nomic CPU quality policy")
     if section["enabled"] and not _CPU_REQUIRED_CONFIG_KEYS.issubset(section):
         raise ValueError("Nomic CPU retrieval declaration is incomplete")
     if section["enabled"] and (type(section.get("runtime_fingerprint")) is not str
@@ -189,6 +195,12 @@ def nomic_cpu_retrieval_declared(config: dict[str, Any]) -> bool:
                                          or re.fullmatch(r"[0-9a-f]{64}", section["host_fingerprint"]) is None))):
         raise ValueError("Nomic CPU capability or runtime fingerprint is invalid")
     return section["enabled"]
+
+
+def nomic_cpu_operator_unqualified(config: dict[str, Any]) -> bool:
+    """Explicitly selected local route with quality still unvalidated."""
+    return (nomic_cpu_retrieval_declared(config)
+            and config["nomic_cpu_retrieval"].get("quality_policy") == NOMIC_CPU_OPERATOR_UNQUALIFIED)
 
 
 def _model_directory(value: Any) -> str:
@@ -476,12 +488,15 @@ def nomic_cpu_retrieval_space_id(config: dict[str, Any]) -> str:
     """Separate Nomic CPU vector space, bound to portable capabilities and runtime."""
     nomic_cpu_owner_config(config)
     section = config["nomic_cpu_retrieval"]
-    return _digest({"model": NOMIC_V2_MOE_MODEL, "model_sha256": NOMIC_Q5_SHA256,
-                    "backend": "llama_cpp", "device": "cpu", "dimension": 256,
-                    "normalized": True, "input_protocol": nomic_input_protocol_id(256),
-                    "runtime_fingerprint": section["runtime_fingerprint"],
-                    "cpu_capabilities_sha256": section["cpu_capabilities_sha256"],
-                    "profile": NOMIC_CPU_PROFILE})
+    identity = {"model": NOMIC_V2_MOE_MODEL, "model_sha256": NOMIC_Q5_SHA256,
+                "backend": "llama_cpp", "device": "cpu", "dimension": 256,
+                "normalized": True, "input_protocol": nomic_input_protocol_id(256),
+                "runtime_fingerprint": section["runtime_fingerprint"],
+                "cpu_capabilities_sha256": section["cpu_capabilities_sha256"],
+                "profile": NOMIC_CPU_PROFILE}
+    if section.get("quality_policy") == NOMIC_CPU_OPERATOR_UNQUALIFIED:
+        identity["quality_policy"] = NOMIC_CPU_OPERATOR_UNQUALIFIED
+    return _digest(identity)
 
 
 def nomic_cuda_index_filename(full_fingerprint: str) -> str:

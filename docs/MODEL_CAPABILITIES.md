@@ -184,6 +184,15 @@ Canonical sources are [defaults.toml](../src/local_ai_hub/defaults.toml),
 | `features.bounded_local_work` | `true` | The flag exposes bounded submission; runtime still checks the executor, task/path scope, applicable authorization and request/resource limits. Quality evaluations do not gate submission. |
 | `background_gpu.enabled` | `true` | Idle background preprocessing still requires compatible provider and scheduler admission; the CPU profile disables the GPU worker and retains the CPU lane. |
 
+The dedicated Nomic CPU route remains strict by default and requires its paired
+held-out evidence. An operator can explicitly set
+`nomic_cpu_retrieval.quality_policy = "operator_selected_unqualified"` to use
+the exact local Q5 runtime without claiming quality qualification. This route
+still verifies the installed model/runtime and CPU profile, keeps 256d normalized
+vectors in a separate retrieval space, reports `quality_state = "unqualified"`,
+and never creates held-out evidence or permits automatic promotion. Set the
+policy to `"require_held_out"` to restore the strict gate.
+
 Automatic hardware overlays and explicit user overrides produce the effective
 configuration. `medium`, `high` and `max` permit complex advisory analysis and
 code proposals when a selected local model has a configured provider; `balanced`
