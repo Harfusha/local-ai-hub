@@ -393,10 +393,12 @@ def verify_migration_archive_preflight(
             or scheduler.get("background_gpu_lease") is not False):
         raise RuntimeError("incomplete recovery archival refuses active CPU or background leases")
 
-    with state_directory_lease(state_dir):
-        if inspect_setup_state_ownership(state_dir, install_identity) != "claimed":
-            raise InstallIdentityError("incomplete recovery archival requires unchanged verified state ownership")
-        _verify_preservable_current_state(state_dir, config)
+    # The running supervisor owns the exclusive state lease. Keep this
+    # preflight read-only; install_managed_runtime rechecks ownership and
+    # preservability after the supported service stop under its own lease.
+    if inspect_setup_state_ownership(state_dir, install_identity) != "claimed":
+        raise InstallIdentityError("incomplete recovery archival requires unchanged verified state ownership")
+    _verify_preservable_current_state(state_dir, config)
 
 
 def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE_ROOT,

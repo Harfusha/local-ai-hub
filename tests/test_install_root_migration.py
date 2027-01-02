@@ -212,6 +212,10 @@ def test_recovery_archive_preflight_accepts_only_matching_idle_install(tmp_path,
 
     monkeypatch.setattr("local_ai_hub.client.HubClient", Client)
     monkeypatch.setattr(setup, "_verify_preservable_current_state", lambda *_args: None)
+    monkeypatch.setattr(
+        setup, "state_directory_lease",
+        lambda *_args, **_kwargs: pytest.fail("live preflight must not wait on the supervisor-owned state lease"),
+    )
 
     setup.verify_migration_archive_preflight(old_root, state_dir, cfg, identity)
 
