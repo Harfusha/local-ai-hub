@@ -73,6 +73,15 @@ def test_rejects_non_json_constants_and_keeps_unknown_fields_forward_compatible(
         parse_recommendations('{"system":NaN,"models":[]}', "llmfit 1.1.28")
 
 
+def test_large_finite_integer_estimate_does_not_overflow_numeric_validation():
+    document = _document()
+    document["models"][0]["estimated_tps"] = 10 ** 400
+
+    result = parse_recommendations(json.dumps(document), "llmfit 1.1.28")
+
+    assert result["models"][0]["estimated_tps"] == 10 ** 400
+
+
 def test_plan_machine_codes_are_advisory_estimates():
     from local_ai_hub.llmfit_adapter import parse_plan
 

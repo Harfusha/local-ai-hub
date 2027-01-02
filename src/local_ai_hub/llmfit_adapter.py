@@ -50,7 +50,8 @@ def _bool(value: Any, path: str) -> bool:
 def _number(value: Any, path: str, *, nullable: bool = False) -> int | float | None:
     if nullable and value is None:
         return None
-    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+    if (type(value) not in (int, float) or value < 0
+            or (type(value) is float and not math.isfinite(value))):
         raise LlmfitAdapterError(f"{path}: expected finite non-negative number")
     return value
 
