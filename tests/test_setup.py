@@ -4308,10 +4308,13 @@ def test_disabled_profile_roles_are_not_provisioned():
 
 def test_admitted_complex_ollama_roles_remain_provisioned():
     cfg = {"ollama": {"enabled": True}, "_hardware": {"profile": "high"},
-           "features": {"pull_models_during_setup": True},
+           "features": {"pull_models_during_setup": True, "tasks": True},
            "models": {"fast_code": "fast-fixture", "heavy_code": "heavy-fixture",
                       "reasoning": "reason-fixture", "opencode": "opencode-fixture"},
            "preprocessing": {"model": "prep-fixture"}}
+    cfg["_setup_ollama_models"] = {
+        "fast-fixture", "heavy-fixture", "reason-fixture", "opencode-fixture", "prep-fixture",
+    }
     assert setup.configured_ollama_models(cfg) == [
         "fast-fixture", "heavy-fixture", "reason-fixture", "opencode-fixture", "prep-fixture",
     ]
