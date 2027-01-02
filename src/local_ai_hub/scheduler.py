@@ -399,6 +399,7 @@ class Job:
     preparation_failure: dict[str, Any] | None = None
     preparation_cancelled_before_dispatch: bool = False
     gpu_capacity_lease: dict[str, Any] | None = None
+    basalt_preparation_cleanup: tuple[NativeCapacityGrant, tuple[str, str, str]] | None = field(default=None, repr=False, compare=False)
     magnitude_job_binding: tuple[Any, Any, tuple[str, str, str]] | None = field(default=None, repr=False, compare=False)
     magnitude_binding_unknown: bool = False
     magnitude_cleanup_pending: bool = False
@@ -2973,6 +2974,52 @@ class AffinityScheduler:
             job.magnitude_cleanup_pending = False
             self._cond.notify_all()
 
+    def _basalt_preparation_cleanup_identity_locked(
+        self, job: Job | None, grant: NativeCapacityGrant | None, exc: Exception, target: str,
+    ) -> tuple[str, str, str] | None:
+        """Bind native zero-Job proof to the exact current, undispatched capacity owner."""
+        if (job is None or grant is None or grant.kv == "magnitude-native"
+                or getattr(exc, "native_cleanup_grant", None) is not grant
+                or getattr(self, "_preparing_gpu_job", None) is not job
+                or job.model != target or grant.model != target or job.dispatched_at or job.started_at
+                or job.gpu_outcome_unknown or self._internal_gpu_uncertain):
+            return None
+        identity = self._job_capacity_identity(job)
+        if identity is None or identity[:2] != (grant.lease_id, f"scheduler-job:{job.id}"):
+            return None
+        try:
+            return identity if grant.valid() is True and self._job_capacity_identity(job) == identity else None
+        except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+            return None
+
+    def _finish_removed_gpu_preparation_locked(self, job: Job, *, switch_outcome_known: bool) -> None:
+        confirmed = None
+        cleanup = getattr(job, "basalt_preparation_cleanup", None)
+        if cleanup is not None:
+            grant, identity = cleanup
+            try:
+                confirmed = (switch_outcome_known and not self._internal_gpu_uncertain
+                             and not job.gpu_outcome_unknown and not job.dispatched_at and not job.started_at
+                             and grant.model == job.model and identity[:2] == (grant.lease_id, f"scheduler-job:{job.id}")
+                             and self._job_capacity_identity(job) == identity and grant.valid() is True
+                             and self._job_capacity_identity(job) == identity)
+            except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+                confirmed = False
+            if not confirmed:
+                job.gpu_outcome_unknown = True
+                self._mark_internal_gpu_uncertain_locked()
+                switch_outcome_known = False
+        if cleanup is None:
+            self._record_preparation_terminal_locked(job, switch_outcome_known=switch_outcome_known)
+        else:
+            self._record_preparation_terminal_locked(
+                job, switch_outcome_known=switch_outcome_known, native_cleanup_confirmed=confirmed)
+        if switch_outcome_known:
+            self._release_unstarted_gpu_capacity_locked(job)
+            if confirmed is True and job.gpu_capacity_lease is not None:
+                job.gpu_outcome_unknown = True
+                self._mark_internal_gpu_uncertain_locked()
+
     def _release_unstarted_gpu_capacity_locked(self, job: Job) -> None:
         # Preparation may still use the reservation after the caller leaves.
         lease = job.gpu_capacity_lease
@@ -5150,9 +5197,7 @@ class AffinityScheduler:
                     gpu_job = self._preparing_gpu_job
                     self._preparing_gpu_job = None
                     if gpu_job is not None and not any(job is gpu_job for job in self._pending):
-                        self._record_preparation_terminal_locked(gpu_job, switch_outcome_known=switch_outcome_known)
-                        if switch_outcome_known:
-                            self._release_unstarted_gpu_capacity_locked(gpu_job)
+                        self._finish_removed_gpu_preparation_locked(gpu_job, switch_outcome_known=switch_outcome_known)
                     self._gpu_prepare_in_progress = False
                     self._preparing_execution_resource = None
                     self._cond.notify_all()
@@ -5431,6 +5476,8 @@ class AffinityScheduler:
         post_unload_admission: dict[str, Any] | None = None
         resource_key = self._cpu_execution_key(execution_resource)
         new_cpu_lease = False
+        native_grant: NativeCapacityGrant | None = None
+        native_grant_job: Job | None = None
 
         def matches(job: Job) -> bool:
             return (job.model == target
@@ -5533,12 +5580,14 @@ class AffinityScheduler:
                 prepare_started = time.perf_counter()
                 try:
                     def prepare_model_with_route() -> Any:
+                        nonlocal native_grant, native_grant_job
                         from .basalt_capacity import scoped_native_capacity_grant
                         preparing = getattr(self, "_preparing_gpu_job", None)
                         if preparing is not None and getattr(preparing, "owned_preprocessing_drain_sample", None) is not None:
                             with self._cond:
                                 self._require_owned_preprocessing_prepare_ready_locked(preparing, target)
                         grant = self._native_capacity_grant(preparing)
+                        native_grant, native_grant_job = grant, preparing
                         if grant is not None and grant.model != target:
                             raise RuntimeError("native shared capacity route changed")
                         magnitude = None
@@ -5664,7 +5713,12 @@ class AffinityScheduler:
                         )
                     error = f"{stage}: {failure_reason}"
                     with self._cond:
-                        if bool(getattr(exc, "operation_not_started", False)):
+                        identity = (self._basalt_preparation_cleanup_identity_locked(native_grant_job, native_grant, exc, target)
+                                    if execution_resource is None and stage == "native_readiness"
+                                    and failure_reason == "owned_server_exited" else None)
+                        if identity is not None and native_grant_job is not None and native_grant is not None:
+                            native_grant_job.basalt_preparation_cleanup = (native_grant, identity)
+                        elif bool(getattr(exc, "operation_not_started", False)):
                             self._switch_not_started = True
                         else:
                             uncertain_preparation()

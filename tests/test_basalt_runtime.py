@@ -307,9 +307,9 @@ def test_resident_capacity_verifies_recent_owned_guard_and_hard_floors():
 def test_preparation_failure_reports_fixed_stage_without_raw_details(failure, stage, reason):
     from contextlib import ExitStack
     runtime = BasaltRuntime(config())
-    process = Mock(pid=321)
+    process = Mock(pid=321, _local_ai_job_handle=None)
     process.poll.return_value = None
-    planner = Mock(returncode=1)
+    planner = Mock(returncode=1, _local_ai_job_handle=None)
     planner.poll.return_value = 1
     health = {"service":"basalt","model":"native-model","loaded":True,"api_key":True,"max_context":32768}
     model = {"id":"wrong-model","owned_by":"basalt","status":{"value":"loaded"},

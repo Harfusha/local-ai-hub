@@ -102,7 +102,8 @@ def test_shared_elastic_dry_plan_requires_same_nvfp4_capability(tmp_path,valid):
     def spawn(args,output):
         calls.append(args);output.write(json.dumps(native).encode())
         return SimpleNamespace(poll=lambda:0,returncode=0)
-    with patch.object(runtime,"_spawn",side_effect=spawn),patch(
+    with patch.object(runtime,"_spawn",side_effect=spawn),patch.object(
+        runtime,"_retire_exited_windows_job",return_value=True),patch(
         "local_ai_hub.basalt_runtime.psutil.virtual_memory",return_value=SimpleNamespace(available=20*GIB)):
         if valid:
             receipt=runtime._plan(tmp_path,time.monotonic()+2,None,reserve_mib=3072,

@@ -83,3 +83,74 @@ def test_invalid_or_replaced_baseline_at_final_boundary_never_starts(monkeypatch
     with pytest.raises(RuntimeError,match="resource_telemetry_unavailable"):
         rt.start(timeout=10.)
     assert rt._process is None
+
+
+@pytest.mark.parametrize("state", ["zero", "child_alive", "missing_handle", "planner_child_alive"])
+def test_shared_native_exit_only_carries_grant_after_exact_empty_jobs(monkeypatch, state):
+    import json
+    from unittest.mock import Mock
+    cfg = br.BasaltConfig(Path("fake.exe"), Path("fake.py"), Path("fake.pack"), "fixture",
+                          context=32768, kv="int8")
+    rt = br.BasaltRuntime(cfg)
+    now = 100.0
+    actual = rg.ResourceSample(0, "GPU-fixture", 4*G, 12*G, 16*G, 0, 20*G, 20*G,
+                               now, oldest_observation_at=now)
+    monkeypatch.setattr(br, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(rg, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(br, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(br, "sample_resources", lambda _: actual)
+    monkeypatch.setattr(br, "socket", SimpleNamespace(socket=FakeSocket))
+    monkeypatch.setattr(br.psutil, "virtual_memory", lambda: SimpleNamespace(available=20*G))
+    monkeypatch.setattr(rt, "_validate_config", lambda: None)
+    monkeypatch.setattr(rt, "_entry", lambda *a, **k: {"model": "fixture"})
+    monkeypatch.setattr(rt, "_capture_process_identity", lambda: None)
+    monkeypatch.setattr(rt, "_start_resource_guard", lambda _: None)
+    native = {"model": "fixture", "arch": "qwen4exp", "cards": [{"visible": 0, "smi": 0}],
+              "memory": {"verdict": "ram", "context": cfg.context, "kv": cfg.kv,
+                         "cards": [{"device": 0, "used": 7*G, "free": 12*G,
+                                    "experts": {"count": 3000, "full": 10601, "bytes": 3*G},
+                                    "kv": {"bytes": 2*G, "full": 2*G}}],
+                         "host": {"expert_bytes": 3*G, "pinned": 0, "ple": 0,
+                                  "pageable": 0, "available": 20*G}}}
+    planner_handle, server_handle = object(), object()
+    planner = SimpleNamespace(pid=31, poll=lambda: 0, returncode=0, _local_ai_job_handle=planner_handle)
+    server = SimpleNamespace(pid=32, poll=lambda: 1, returncode=1, stdout=None,
+                             _local_ai_job_handle=None if state == "missing_handle" else server_handle)
+    spawned = []
+    def spawn(args, output):
+        if "--gpu-plan" in args:
+            output.write(json.dumps(native).encode())
+            spawned.append(planner)
+            return planner
+        spawned.append(server)
+        return server
+    monkeypatch.setattr(rt, "_spawn", spawn)
+    empty = Mock(side_effect=lambda handle, **_: not (
+        state == "child_alive" and handle is server_handle
+        or state == "planner_child_alive" and handle is planner_handle))
+    monkeypatch.setattr(br, "wait_job_object_empty", empty)
+    closed = []
+    def close_owned(pid, *, process_handle, grace_seconds):
+        assert pid == process_handle.pid and process_handle is rt._process
+        closed.append(process_handle)
+        process_handle._local_ai_job_handle = None
+        return True
+    monkeypatch.setattr(br, "terminate_tree", close_owned)
+    grant = NativeCapacityGrant("fixture", cfg.context, cfg.kv, 8*G, 2048*M, "lease",
+                                lambda *a, **k: True)
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            rt.start(timeout=10, capacity_grant=grant)
+        err = caught.value
+        assert not getattr(err, "operation_not_started", False)
+        assert getattr(err, "native_cleanup_grant", None) is (grant if state == "zero" else None)
+        assert closed == ([planner, server] if state == "zero" else [] if state == "planner_child_alive" else [planner])
+        assert spawned == ([planner] if state == "planner_child_alive" else [planner, server])
+        if state in {"child_alive", "planner_child_alive"}:
+            assert rt._process is (planner if state == "planner_child_alive" else server)
+            assert err.preparation_reason == "owned_cleanup_unconfirmed"
+        else:
+            assert rt._process is None and err.preparation_reason == "owned_server_exited"
+    finally:
+        if rt._temp is not None:
+            rt._temp.cleanup()  # synthetic temporary files only; no native process was started

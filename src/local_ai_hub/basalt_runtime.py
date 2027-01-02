@@ -24,7 +24,7 @@ from urllib.request import Request
 import psutil
 
 from .llama_cpp import _cancel_response_on_stop, _open_interruptible_response
-from .process_utils import popen_managed, terminate_tree
+from .process_utils import popen_managed, terminate_tree, wait_job_object_empty
 from .basalt_resource_guard import (FULL_RESOURCE_SAMPLE_MAX_AGE_SECONDS, ResourceGuard, ResourceIdentityError,
                                     ResourceSample, ResourceTelemetryError, full_resource_sample_age, sample_resources)
 from .basalt_transport import native_chat_request_id
@@ -610,6 +610,9 @@ class BasaltRuntime:
                 time.sleep(.1)
             if self._process.returncode:
                 raise RuntimeError('Basalt native plan failed')
+        if (os.name == "nt" and (elastic or getattr(self._process, "_local_ai_job_handle", None))
+                and not self._retire_exited_windows_job(self._process)):
+            raise RuntimeError('Basalt owned process could not be stopped')
         self._process = None
         plan = None
         for line in log.read_text(encoding='utf-8', errors='replace').splitlines():
@@ -1087,19 +1090,39 @@ class BasaltRuntime:
                 if startup_output is not None:
                     startup_output.finish_startup()
                 try:
-                    self.close()
+                    exited_job_confirmed = self.close()
                 except Exception as cleanup:
                     raise _safe_preparation_error("cleanup", cleanup) from None
                 if isinstance(exc, Exception):
                     error = _safe_preparation_error(stage, exc)
-                    # These stages finish before process creation. Later startup
-                    # failures retain outcome uncertainty even when no generation ran.
-                    if stage in {"configuration", "native_plan", "resource_admission"}:
+                    # These stages finish before serving. Later failures remain
+                    # uncertain unless this exact retained Job was drained.
+                    if getattr(error, "preparation_reason", None) == "owned_cleanup_unconfirmed":
+                        error = _safe_preparation_error("cleanup", exc)
+                    elif stage in {"configuration", "native_plan", "resource_admission"}:
                         setattr(error, "operation_not_started", True)
+                    elif (stage == "native_readiness" and exited_job_confirmed is True
+                            and getattr(error, "preparation_reason", None) == "owned_server_exited"
+                            and capacity_grant is not None):
+                        setattr(error, "native_cleanup_grant", capacity_grant)
                     raise error from None
                 raise
 
-    def close(self) -> None:
+    def _retire_exited_windows_job(self, process: subprocess.Popen[Any] | None) -> bool:
+        """Verify and close only the retained Job, not a recycled leader PID."""
+        if os.name != "nt" or process is None or self._process is not process:
+            return False
+        handle = getattr(process, "_local_ai_job_handle", None)
+        try:
+            return bool(handle and process.poll() is not None
+                        and wait_job_object_empty(handle, timeout_ms=0)
+                        and self._process is process
+                        and getattr(process, "_local_ai_job_handle", None) is handle
+                        and terminate_tree(process.pid, process_handle=process, grace_seconds=3))
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return False
+
+    def close(self) -> bool:
         with self._lock:
             with self._guard_state_lock:
                 if self._guard_stop is not None:
@@ -1111,11 +1134,18 @@ class BasaltRuntime:
             self._elastic_last_control_sample = None
             self._elastic_control_uncertain = False
             process = self._process
-            if process is not None and process.poll() is None:
-                if not terminate_tree(process.pid, process_handle=process, grace_seconds=3):
-                    raise RuntimeError('Basalt owned process could not be stopped')
+            exited_job_confirmed = False
+            if process is not None:
+                if process.poll() is None:
+                    if not terminate_tree(process.pid, process_handle=process, grace_seconds=3):
+                        raise RuntimeError('Basalt owned process could not be stopped')
+                elif os.name == "nt" and getattr(process, "_local_ai_job_handle", None):
+                    exited_job_confirmed = self._retire_exited_windows_job(process)
+                    if not exited_job_confirmed:
+                        raise RuntimeError('Basalt owned process could not be stopped')
             self._process = None
             self._process_created_at = None
             self._key = None; self._port = None
             if self._temp is not None:
                 self._temp.cleanup(); self._temp = None
+            return exited_job_confirmed

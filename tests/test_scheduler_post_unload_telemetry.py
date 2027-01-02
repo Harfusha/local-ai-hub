@@ -787,3 +787,80 @@ def test_partial_or_unobserved_placement_invalidates_previous_measurement():
     assert scheduler._record_profile_vram([measured, {**measured, "vram_bytes": 0}]) == {"target-model": 1000}
     assert scheduler._record_profile_vram([{**measured, "vram_bytes": 0}]) == {}
     assert scheduler._vram_context_gaps["target-model"] == "cpu_only"
+
+
+@pytest.mark.parametrize("state", [
+    "exact", "wrong_grant", "missing_proof", "generation_changed",
+    "grant_expired", "other_owner", "dispatched", "unrelated_unknown", "release_failed",
+])
+def test_basalt_cleanup_releases_only_exact_current_undispatched_lease(state):
+    import threading
+    from collections import Counter
+    from local_ai_hub.basalt_capacity import NativeCapacityGrant, current_native_capacity_grant
+    from local_ai_hub.scheduler import Job
+
+    scheduler = object.__new__(AffinityScheduler)
+    scheduler._cond = threading.Condition()
+    scheduler._stats = Counter()
+    scheduler._pending = []
+    scheduler._active_model = None
+    scheduler._active_since = 1.0
+    scheduler._active_dispatched = 0
+    scheduler._last_switch = 0.0
+    scheduler._switch_sequence = 0
+    scheduler._internal_gpu_uncertain = state == "unrelated_unknown"
+    scheduler._internal_gpu_uncertain_since = None
+    scheduler._model_blocked_until = {}
+    scheduler._model_last_error = {}
+    scheduler._switch_not_started = False
+    scheduler.switch_failure_cooldown = 1.0
+    scheduler.unload_others = True
+    scheduler._cpu_execution_key = lambda _: None
+    scheduler._same_strategy_route = lambda *a, **k: True
+    scheduler._observe_model_vram_bytes = lambda *a, **k: None
+    scheduler._capacity_sharing_active = lambda: False
+    scheduler._supports_post_unload_admission = lambda *a, **k: False
+    scheduler.config = {}
+    scheduler._external_gpu_store = None
+    job = Job(id=1, model="fixture", source="fixture", priority=3, execute=lambda: pytest.fail("no generation"))
+    job.gpu_capacity_lease = {"lease_id": "lease", "owner": "scheduler-job:1", "generation": "one"}
+    other = {"lease_id": "other", "owner": "scheduler-job:2", "generation": "two"}
+    if state == "other_owner":
+        job.gpu_capacity_lease = other
+    scheduler._pending.append(job)
+    scheduler._preparing_gpu_job = job
+    grant_current = [True]
+    grant = NativeCapacityGrant("fixture", 32768, "int8", 4096, 1024, "lease",
+                                lambda *a, **k: True, lambda: grant_current[0])
+    wrong = NativeCapacityGrant("fixture", 32768, "int8", 4096, 1024, "lease", lambda *a, **k: True)
+    scheduler._native_capacity_grant = lambda _: grant
+    def prepare(model, **kwargs):
+        assert current_native_capacity_grant(model) is grant
+        exc = RuntimeError("fixture")
+        exc.preparation_stage = "native_readiness"
+        exc.preparation_reason = "owned_server_exited"
+        if state != "missing_proof":
+            exc.native_cleanup_grant = wrong if state == "wrong_grant" else grant
+        raise exc
+    scheduler.runtime = SimpleNamespace(prepare_model=prepare)
+    recorded = []
+    released = []
+    scheduler._record_preparation_terminal_locked = lambda j, **kw: recorded.append((j, kw))
+    scheduler.release_gpu_capacity_lease = lambda *identity: released.append(identity) or state != "release_failed"
+    scheduler._unbound_magnitude_lease = lambda _: False
+    assert scheduler._perform_switch(job.model) is False
+    assert job.done.is_set() and not scheduler._pending and not scheduler._switch_not_started
+    if state == "generation_changed":
+        job.gpu_capacity_lease = {**job.gpu_capacity_lease, "generation": "changed"}
+    if state == "grant_expired":
+        grant_current[0] = False
+    if state == "dispatched":
+        job.dispatched_at = 1.0
+    scheduler._preparing_gpu_job = None
+    with scheduler._cond:
+        scheduler._finish_removed_gpu_preparation_locked(job, switch_outcome_known=not scheduler._internal_gpu_uncertain)
+    assert released == ([("lease", "scheduler-job:1", "one")] if state in {"exact", "release_failed"} else [])
+    assert (job.gpu_capacity_lease is None) is (state == "exact")
+    assert scheduler._internal_gpu_uncertain is (state != "exact")
+    assert recorded[0][0] is job
+    assert job.preparation_failure["generation_dispatched"] is False
