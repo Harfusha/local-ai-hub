@@ -421,6 +421,33 @@ def has_unexpected_python_link(install_dir: Path, python: Path) -> bool:
     return True
 
 
+def _valid_ollama_preservation_receipt(receipt: Any) -> bool:
+    if not isinstance(receipt, dict) or receipt.get("domain") != "local-ai-hub.ollama-preservation.v1":
+        return False
+    if receipt.get("verified") is not True or receipt.get("ownership") != "not_inferred_from_parent_process":
+        return False
+    before = receipt.get("before")
+    after = receipt.get("after")
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    if before.get("scope") != "loopback" or after.get("scope") != "loopback":
+        return False
+    before_pid, after_pid = before.get("listener_pid"), after.get("listener_pid")
+    before_identity, after_identity = before.get("identity"), after.get("identity")
+    status = receipt.get("status")
+    if status == "absent":
+        return before_pid is None and after_pid is None and before_identity is None and after_identity is None
+    if status != "same_process" or not isinstance(before_identity, dict) or not isinstance(after_identity, dict):
+        return False
+    required = ("pid", "creation_identity", "creation_identity_type", "executable")
+    if any(key not in before_identity or before_identity.get(key) in (None, "") for key in required):
+        return False
+    return (
+        before_pid == after_pid == before_identity.get("pid")
+        and before_identity == after_identity
+    )
+
+
 def stop_existing_runtime(
     install_dir: Path,
     python: Path,
@@ -459,7 +486,17 @@ def stop_existing_runtime(
     returncode = getattr(result, "returncode", None)
     if type(returncode) is int and returncode == 0:
         if leave_managed_ollama_running:
-            return True, "Hub and supervisor stop confirmed; Ollama stop skipped by request and process state unverified"
+            output = getattr(result, "stdout", None)
+            report: Any = None
+            if isinstance(output, (str, bytes)) and len(output) <= 64 * 1024:
+                try:
+                    report = json.loads(output)
+                except (ValueError, UnicodeError, RecursionError):
+                    report = None
+            receipt = report.get("ollama_preservation") if isinstance(report, dict) else None
+            if _valid_ollama_preservation_receipt(receipt):
+                return True, f"managed runtime stop confirmed; Ollama preservation verified ({receipt['status']})"
+            return False, "managed runtime stop rejected: Ollama preservation receipt missing or unverified"
         return True, "managed runtime stop confirmed"
 
     # Headless installs have no systemd/launchd registration. The service CLI

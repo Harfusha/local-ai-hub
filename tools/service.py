@@ -6,11 +6,14 @@ import os
 import plistlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
+import ipaddress
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_ROOT_ENV = "LOCAL_AI_INSTALL_ROOT"
@@ -25,6 +28,7 @@ from local_ai_hub.client import HubClient
 from local_ai_hub.process_utils import (
     find_listening_pid,
     hidden_run_kwargs,
+    process_identity,
     pid_alive,
     process_owner_record,
     process_owner_state,
@@ -550,6 +554,119 @@ def _windows_service_manager() -> tuple[str, int]:
     return "schtasks", returncode
 
 
+def _ollama_listener_snapshot() -> dict[str, object]:
+    """Capture local Ollama listener PID and OS creation identity without stopping it."""
+    server = CFG.get("server")
+    raw_url = server.get("ollama_url") if isinstance(server, dict) else None
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return {"scope": "unknown", "listener_pid": None, "identity": None}
+    try:
+        parsed = urlsplit(raw_url)
+        host = (parsed.hostname or "").casefold()
+        port = parsed.port or 11434
+    except ValueError:
+        return {"scope": "unknown", "listener_pid": None, "identity": None}
+    try:
+        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if parsed.scheme not in {"http", "https"} or not loopback or not 1 <= port <= 65535:
+        return {"scope": "external_or_unknown", "listener_pid": None, "identity": None}
+    try:
+        connection = socket.create_connection((host, port), timeout=0.5)
+    except OSError as exc:
+        refused = isinstance(exc, ConnectionRefusedError) or getattr(exc, "winerror", None) == 10061
+        if refused:
+            return {"scope": "loopback", "listener_state": "absent", "listener_pid": None, "identity": None}
+        return {"scope": "loopback", "listener_state": "unknown", "listener_pid": None, "identity": None}
+    else:
+        connection.close()
+    try:
+        pid = find_listening_pid(port)
+    except (OSError, RuntimeError, ValueError):
+        pid = None
+    if pid is None:
+        return {"scope": "loopback", "listener_state": "present", "listener_pid": None, "identity": None}
+    identity = process_identity(pid)
+    if not isinstance(identity, dict):
+        return {"scope": "loopback", "listener_state": "present", "listener_pid": pid, "identity": None}
+    creation = identity.get("creation_identity")
+    identity_type = identity.get("creation_identity_type")
+    executable = identity.get("executable")
+    if identity.get("pid") != pid or creation is None or not isinstance(identity_type, str) or not identity_type or not isinstance(executable, str) or not executable:
+        return {"scope": "loopback", "listener_pid": pid, "identity": None}
+    return {
+        "scope": "loopback",
+        "listener_state": "present",
+        "listener_pid": pid,
+        "identity": {
+            "pid": pid,
+            "creation_identity": creation,
+            "creation_identity_type": identity_type,
+            "executable": executable,
+        },
+    }
+
+
+def _ollama_snapshot_proven(snapshot: dict[str, object]) -> bool:
+    if snapshot.get("scope") != "loopback":
+        return False
+    pid = snapshot.get("listener_pid")
+    identity = snapshot.get("identity")
+    state = snapshot.get("listener_state")
+    if state == "absent":
+        return pid is None and identity is None
+    if state != "present" or not isinstance(pid, int) or isinstance(pid, bool) or not isinstance(identity, dict):
+        return False
+    return (
+        identity.get("pid") == pid
+        and identity.get("creation_identity") is not None
+        and isinstance(identity.get("creation_identity_type"), str)
+        and bool(identity.get("creation_identity_type"))
+        and isinstance(identity.get("executable"), str)
+        and bool(identity.get("executable"))
+    )
+
+
+def _ollama_preservation_receipt(before: dict[str, object], after: dict[str, object]) -> dict[str, object]:
+    before_pid = before.get("listener_pid")
+    after_pid = after.get("listener_pid")
+    before_identity = before.get("identity")
+    after_identity = after.get("identity")
+    if before.get("scope") != "loopback" or after.get("scope") != "loopback":
+        status = "unverified"
+        verified = False
+    elif before.get("listener_state") == after.get("listener_state") == "absent":
+        status = "absent"
+        verified = before_pid is None and after_pid is None and before_identity is None and after_identity is None
+    elif (
+        before.get("listener_state") == after.get("listener_state") == "present"
+        and isinstance(before_identity, dict)
+        and isinstance(after_identity, dict)
+        and before_identity == after_identity
+        and before_pid == after_pid == before_identity.get("pid")
+    ):
+        status = "same_process"
+        verified = True
+    elif before.get("listener_state") == after.get("listener_state") == "present":
+        if isinstance(before_identity, dict) and isinstance(after_identity, dict):
+            status = "replacement"
+        else:
+            status = "unverified"
+        verified = False
+    else:
+        status = "unverified"
+        verified = False
+    return {
+        "domain": "local-ai-hub.ollama-preservation.v1",
+        "status": status,
+        "verified": verified,
+        "before": before,
+        "after": after,
+        "ownership": "not_inferred_from_parent_process",
+    }
+
+
 def native_stop(
     *,
     force_managed_ollama: bool = False,
@@ -557,6 +674,22 @@ def native_stop(
 ) -> dict[str, object]:
     errors: list[str] = []
     manager: dict[str, object] = {"supported": True, "success": False, "timed_out": False}
+    ollama_before = _ollama_listener_snapshot() if leave_managed_ollama_running else None
+    if leave_managed_ollama_running and not _ollama_snapshot_proven(ollama_before or {}):
+        receipt = _ollama_preservation_receipt(ollama_before or {}, ollama_before or {})
+        return {
+            "success": False,
+            "stopped": False,
+            "service_manager": manager,
+            "supervisor_stopped": False,
+            "hub_stopped": False,
+            "managed_ollama_stopped": False,
+            "ollama_left_running": False,
+            "ollama_left_running_verified": False,
+            "ollama_preservation": receipt,
+            "port_listener_pid": find_listening_pid(int(CFG.get("server", {}).get("port", 11435))),
+            "errors": ["managed_ollama_preservation_preflight_unverified"],
+        }
     try:
         mark_disabled(True)
     except OSError:
@@ -611,17 +744,21 @@ def native_stop(
         hub_stopped = _role_stopped("hub")
     if not hub_stopped:
         errors.append("hub_stop_unverified")
-    ollama_left_running = leave_managed_ollama_running
-    if leave_managed_ollama_running and force_managed_ollama:
-        errors.append("conflicting_managed_ollama_stop_policy")
-        ollama_stopped = False
-    elif leave_managed_ollama_running:
-        ollama_stopped = False
+    ollama_receipt = None
+    ollama_stopped = False
+    ollama_left_running = False
+    if leave_managed_ollama_running:
+        ollama_after = _ollama_listener_snapshot()
+        ollama_receipt = _ollama_preservation_receipt(ollama_before or {}, ollama_after)
+        ollama_left_running = ollama_receipt.get("status") == "same_process"
+        if not ollama_receipt.get("verified"):
+            errors.append("managed_ollama_preservation_unverified")
     else:
         ollama_stopped = stop_managed_ollama(force=True) if force_managed_ollama else stop_managed_ollama()
         if not ollama_stopped:
             errors.append("managed_ollama_stop_unverified")
-    stopped = supervisor_stopped and hub_stopped and listener is None and (ollama_stopped or ollama_left_running)
+    ollama_policy_satisfied = ollama_stopped or bool(ollama_receipt and ollama_receipt.get("verified"))
+    stopped = supervisor_stopped and hub_stopped and listener is None and ollama_policy_satisfied
     return {
         "success": stopped and not errors,
         "stopped": stopped,
@@ -630,7 +767,8 @@ def native_stop(
         "hub_stopped": hub_stopped,
         "managed_ollama_stopped": ollama_stopped,
         "ollama_left_running": ollama_left_running,
-        "ollama_left_running_verified": False if ollama_left_running else None,
+        "ollama_left_running_verified": ollama_receipt.get("verified") if ollama_receipt else None,
+        "ollama_preservation": ollama_receipt,
         "port_listener_pid": listener,
         "errors": errors,
     }
@@ -914,7 +1052,10 @@ def main() -> int:
         if not result.get("success"):
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
             return 1
-        print("stopped")
+        if args.leave_managed_ollama_running:
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+        else:
+            print("stopped")
         return 0
     if action == "start":
         native_start()

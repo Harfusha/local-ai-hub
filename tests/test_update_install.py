@@ -228,9 +228,10 @@ def test_update_refuses_state_migration_and_candidate_start_when_runtime_stop_is
         update_install, "install_runtime",
         lambda *_args, **_kwargs: pytest.fail("candidate runtime install must wait for confirmed stop"),
     )
+    restore_calls = []
     monkeypatch.setattr(
         update_install, "start_service",
-        lambda *_args, **_kwargs: pytest.fail("candidate service must wait for confirmed stop"),
+        lambda *args, **kwargs: restore_calls.append((args, kwargs)),
     )
 
     def snapshot(root):
@@ -247,7 +248,11 @@ def test_update_refuses_state_migration_and_candidate_start_when_runtime_stop_is
 
     assert result["success"] is False
     assert "managed runtime stop was not confirmed" in result["message"]
+    assert "prior service restored after stop refusal" in result["message"]
     assert runner_calls and runner_calls[0][0][-2:] == ["stop", "--leave-managed-ollama-running"]
+    assert len(restore_calls) == 1
+    assert restore_calls[0][0][2] == "8.2.1"
+    assert restore_calls[0][1] == {"restoring": True}
     assert snapshot(state) == original_state
     assert snapshot(install) == original_install
 

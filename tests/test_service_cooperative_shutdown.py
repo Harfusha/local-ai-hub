@@ -100,6 +100,18 @@ def test_stop_can_leave_external_ollama_process_running(monkeypatch):
         monkeypatch.setattr(service, "kill_hub", lambda: True)
         monkeypatch.setattr(service, "_role_stopped", lambda role: True)
         monkeypatch.setattr(service, "find_listening_pid", lambda port: None)
+        identity = {
+            "scope": "loopback",
+            "listener_state": "present",
+            "listener_pid": child.pid,
+            "identity": {
+                "pid": child.pid,
+                "creation_identity": "test-process-start",
+                "creation_identity_type": "test",
+                "executable": sys.executable,
+            },
+        }
+        monkeypatch.setattr(service, "_ollama_listener_snapshot", lambda: identity)
 
         def unexpected_ollama_stop(**kwargs):
             raise AssertionError("Ollama stop must be skipped")
@@ -110,7 +122,8 @@ def test_stop_can_leave_external_ollama_process_running(monkeypatch):
         assert result["success"] is True
         assert result["managed_ollama_stopped"] is False
         assert result["ollama_left_running"] is True
-        assert result["ollama_left_running_verified"] is False
+        assert result["ollama_left_running_verified"] is True
+        assert result["ollama_preservation"]["status"] == "same_process"
         assert child.poll() is None
     finally:
         child.terminate()
@@ -125,6 +138,14 @@ def test_leave_ollama_running_still_refuses_unresolved_hub(monkeypatch):
     monkeypatch.setattr(service, "kill_hub", lambda: False)
     monkeypatch.setattr(service, "_role_stopped", lambda role: role == "supervisor")
     monkeypatch.setattr(service, "find_listening_pid", lambda port: None)
+    listener = {
+        "scope": "loopback", "listener_state": "present", "listener_pid": 987,
+        "identity": {
+            "pid": 987, "creation_identity": "stable", "creation_identity_type": "test",
+            "executable": sys.executable,
+        },
+    }
+    monkeypatch.setattr(service, "_ollama_listener_snapshot", lambda: listener)
     monkeypatch.setattr(service, "stop_managed_ollama", lambda **kwargs: (_ for _ in ()).throw(AssertionError("Ollama stop must be skipped")))
 
     result = service.native_stop(leave_managed_ollama_running=True)
@@ -132,3 +153,20 @@ def test_leave_ollama_running_still_refuses_unresolved_hub(monkeypatch):
     assert result["success"] is False
     assert result["hub_stopped"] is False
     assert "hub_stop_unverified" in result["errors"]
+
+
+def test_ollama_preservation_preflight_fails_before_service_stop_when_identity_unknown(monkeypatch):
+    monkeypatch.setattr(service, "_ollama_listener_snapshot", lambda: {
+        "scope": "loopback", "listener_state": "present", "listener_pid": 321, "identity": None,
+    })
+    monkeypatch.setattr(service, "find_listening_pid", lambda port: None)
+    monkeypatch.setattr(service, "mark_disabled", lambda disabled: (_ for _ in ()).throw(AssertionError("must not disable service")))
+    monkeypatch.setattr(service, "kill_supervisor", lambda: (_ for _ in ()).throw(AssertionError("must not stop supervisor")))
+    monkeypatch.setattr(service, "kill_hub", lambda: (_ for _ in ()).throw(AssertionError("must not stop Hub")))
+
+    result = service.native_stop(leave_managed_ollama_running=True)
+
+    assert result["success"] is False
+    assert result["stopped"] is False
+    assert result["ollama_preservation"]["status"] == "unverified"
+    assert "managed_ollama_preservation_preflight_unverified" in result["errors"]

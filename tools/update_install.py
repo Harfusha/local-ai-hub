@@ -325,6 +325,13 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
             return False, str(exc)
         stopped, detail = stop()
         payload_unchanged_or_restored = not stopped
+        if not stopped and resume_service:
+            try:
+                start_service(install, python, previous, restoring=True)
+            except (OSError, RuntimeError, ValueError, KeyError) as exc:
+                detail += f"; prior service restore failed: {str(exc) or type(exc).__name__}"
+            else:
+                detail += "; prior service restored after stop refusal"
         return stopped, detail
 
     def activate() -> tuple[bool, str]:

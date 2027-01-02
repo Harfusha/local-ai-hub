@@ -294,7 +294,7 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertEqual(captured["env"]["F31_KEEP"], "keep-me")
         self.assertEqual(captured["timeout"], 45)
 
-    def test_leave_managed_ollama_running_is_forwarded_to_service(self) -> None:
+    def test_leave_managed_ollama_running_requires_verified_receipt(self) -> None:
         python = self.install / ".venv" / "python.exe"
         service = self.install / "tools" / "service.py"
         python.write_text("fake python", encoding="utf-8")
@@ -303,15 +303,58 @@ class UpdateTransactionTests(unittest.TestCase):
 
         def runner(command: list[str], **kwargs: object) -> SimpleNamespace:
             captured["command"] = command
-            return SimpleNamespace(returncode=0)
+            return SimpleNamespace(returncode=0, stdout="stopped")
 
         stopped, detail = update_transaction.stop_existing_runtime(
             self.install, python, service, runner, leave_managed_ollama_running=True,
         )
-
-        self.assertTrue(stopped, detail)
+        self.assertFalse(stopped)
+        self.assertIn("receipt missing or unverified", detail)
         self.assertIn("--leave-managed-ollama-running", captured["command"])
-        self.assertIn("process state unverified", detail)
+
+    def test_verified_ollama_receipt_accepts_same_process_or_absence(self) -> None:
+        identity = {
+            "pid": 1400,
+            "creation_identity": "2027-01-02T10:00:00Z",
+            "creation_identity_type": "windows_creation_time_100ns",
+            "executable": "C:\\AI\\Ollama\\ollama.exe",
+        }
+        base = {
+            "domain": "local-ai-hub.ollama-preservation.v1",
+            "verified": True,
+            "ownership": "not_inferred_from_parent_process",
+        }
+        same = {"scope": "loopback", "listener_state": "present", "listener_pid": 1400, "identity": identity}
+        preserved = {**base, "status": "same_process", "before": same, "after": same}
+        absent_state = {"scope": "loopback", "listener_state": "absent", "listener_pid": None, "identity": None}
+        absent = {**base, "status": "absent", "before": absent_state, "after": absent_state}
+        self.assertTrue(update_transaction._valid_ollama_preservation_receipt(preserved))
+        self.assertTrue(update_transaction._valid_ollama_preservation_receipt(absent))
+
+    def test_ollama_receipt_rejects_replacement_and_mutated_identity(self) -> None:
+        before_identity = {
+            "pid": 1400,
+            "creation_identity": "2027-01-02T10:00:00Z",
+            "creation_identity_type": "windows_creation_time_100ns",
+            "executable": "C:\\AI\\Ollama\\ollama.exe",
+        }
+        after_identity = {**before_identity}
+        base = {
+            "domain": "local-ai-hub.ollama-preservation.v1",
+            "status": "same_process",
+            "verified": True,
+            "ownership": "not_inferred_from_parent_process",
+        }
+        before = {"scope": "loopback", "listener_state": "present", "listener_pid": 1400, "identity": before_identity}
+        replacement = {"scope": "loopback", "listener_state": "present", "listener_pid": 1401, "identity": {**after_identity, "pid": 1401}}
+        mutated = {"scope": "loopback", "listener_state": "present", "listener_pid": 1400, "identity": {**after_identity, "creation_identity": "different"}}
+        for receipt in (
+            {**base, "before": before, "after": replacement},
+            {**base, "before": before, "after": mutated},
+            {**base, "before": before, "after": before, "verified": False},
+            {**base, "before": before, "after": before, "ownership": "parent_chain_only"},
+        ):
+            self.assertFalse(update_transaction._valid_ollama_preservation_receipt(receipt))
 
     def test_stop_requires_regular_installed_config(self) -> None:
         python = self.install / ".venv" / "python.exe"
