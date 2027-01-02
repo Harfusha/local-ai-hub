@@ -42,6 +42,9 @@ mode = "metadata" # Aggregate counts only; no prompt, document, receipt or candi
 personal_roots = [] # Exact explicitly authorized repository roots; mode="personal" only.
 personal_code_roots = [] # Explicit code subdirectories, never whole repositories; retrieval only.
 
+[training_capture.teacher]
+enabled = false # Teacher inference requires a separate explicit opt-in.
+
 [laya]
 enabled = true # Enables optional Laya advisory use; typed Decision uses the classical CPU path.
 # Laya unloads 600 seconds after the latest completed request; 0 disables idle unload.
@@ -379,7 +382,7 @@ enabled = true
 allow_model_downloads = false
 # GPU CLI transcription is not admitted without a separate resource admission implementation.
 device = "cpu"
-# Optional cache_dir override; otherwise XDG_CACHE_HOME/whisper or ~/.cache/whisper is used.
+# Windows downloads use C:/AI/models/openai-whisper; verified existing XDG_CACHE_HOME/whisper or ~/.cache/whisper files remain reusable.
 
 
 [ollama]
