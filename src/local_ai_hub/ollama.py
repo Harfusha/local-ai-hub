@@ -2522,6 +2522,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         }
 
     def qualified_preprocessing_device(self) -> str | None:
+        if isinstance(self.config.get("_preprocessing_npu"), dict):
+            return ("OPENVINO2" if self.llama_cpp_managed.current_device() == "OPENVINO2"
+                    and self.llama_cpp_managed.npu_placement_receipt() is not None else None)
         if isinstance(self.config.get("_preprocessing_cuda"), dict):
             return "CUDA0" if self.llama_cpp_managed.current_device() == "CUDA0" else None
         if not isinstance(self.config.get("_preprocessing_igpu"), dict):

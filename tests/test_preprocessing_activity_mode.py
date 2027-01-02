@@ -383,6 +383,7 @@ def test_gpu_worker_skips_idle_grace_only_in_preprocessing_mode(tmp_path):
     worker.config = {"server": {"state_dir": str(tmp_path)}}
     worker.enabled = True
     worker.model = "model"
+    worker._bg_config = {"_preprocessing_igpu": {"device": "SYCL0"}}
     worker._startup_circuit_open = worker._stop_unconfirmed = False
     worker.scheduler = Scheduler()
     worker._lock = threading.Lock()
@@ -395,6 +396,8 @@ def test_gpu_worker_skips_idle_grace_only_in_preprocessing_mode(tmp_path):
     publish_preprocessing_ready(tmp_path, selected)
     assert worker.ready()
     worker.scheduler.busy = True
+    assert worker.ready()
+    set_operational_mode(tmp_path, "active")
     assert not worker.ready()
     worker.scheduler.busy = False
     for mode in ("gaming", "maintenance"):
@@ -483,6 +486,7 @@ def test_model_parallelism_changes_only_after_inflight_work_drains(tmp_path, mon
     monkeypatch.setattr(background_gpu, "ModelExecutionPolicy", lambda cfg: SimpleNamespace(config=cfg))
     worker = object.__new__(background_gpu.IdleGPUWorker)
     worker.config = {"server": {"state_dir": str(tmp_path)}}
+    worker.model = "fixture-model"
     worker._bg_config = {"server": {}, "scheduler": {}, "ollama": {}, "model_execution": {"background": {}}}
     worker.cfg = {}
     worker.parallel = worker._normal_parallel = 2
@@ -545,6 +549,7 @@ def test_model_profile_waits_for_real_inflight_batch(tmp_path, monkeypatch):
     worker._schedule_idle_release = lambda: None
     worker.config = {"server": {"state_dir": str(tmp_path)}}
     worker.cfg = {}
+    worker.model = "fixture-model"
     worker._bg_config = {"server": {}, "scheduler": {}, "ollama": {}, "model_execution": {"background": {}}}
     worker.parallel = worker._normal_parallel = 1
     worker._exclusive_parallel = 3
@@ -613,6 +618,153 @@ def test_model_profile_waits_for_real_inflight_batch(tmp_path, monkeypatch):
     finally:
         release.set()
         thread.join(3)
+        worker._executor.shutdown(wait=True)
+
+
+def test_gemma_mode_route_drains_before_npu_igpu_handoff_when_parallel_is_equal(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from local_ai_hub import background_gpu, preprocessing_low_end_route
+
+    monkeypatch.setattr(background_gpu, "_host_memory_admission", lambda: None)
+    monkeypatch.setattr(preprocessing_low_end_route, "route_profile_admission",
+                        lambda *args, **kwargs: (True, None, {}))
+    events = []
+
+    def route_name(config):
+        if config.get("_preprocessing_npu"):
+            return "npu"
+        if config.get("_preprocessing_igpu"):
+            return "igpu"
+        return "unknown"
+
+    def runtime_factory(config, **kwargs):
+        events.append(("start", route_name(config)))
+        return SimpleNamespace(config=config, is_online=lambda: False)
+
+    monkeypatch.setattr(background_gpu, "OllamaRuntime", runtime_factory)
+    monkeypatch.setattr(background_gpu, "ModelExecutionPolicy",
+                        lambda config: SimpleNamespace(config=config))
+
+    worker = object.__new__(background_gpu.IdleGPUWorker)
+    worker._idle_release_timer = None
+    worker._schedule_idle_release = lambda: None
+    worker.config = {"server": {"state_dir": str(tmp_path)}}
+    worker.cfg = {"max_queue": 8}
+    worker.model = "gemma4:e2b-it-qat-q4_0"
+    worker._gemma_route_configs = {
+        "background": {"_preprocessing_npu": {"device": "OPENVINO2"}},
+        "preprocessing": {"_preprocessing_igpu": {"device": "SYCL0"}},
+    }
+    worker._bg_config = {
+        "server": {}, "scheduler": {}, "ollama": {"enabled": False},
+        "model_execution": {"background": {}},
+        "_preprocessing_npu": {"device": "OPENVINO2"},
+    }
+    worker.parallel = worker._normal_parallel = worker._exclusive_parallel = 1
+    worker._setup_lock = threading.RLock()
+    worker._lock = threading.RLock()
+    worker._active = 0
+    worker._lease = False
+    worker._stop_unconfirmed = False
+    worker._stats = {"batches": 0, "submitted": 0, "completed": 0, "failed": 0}
+    worker._executor = ThreadPoolExecutor(max_workers=1)
+    worker._startup_route_states = {}
+    worker._startup_circuit_open = False
+    worker._startup_recovery_used = False
+    worker._consecutive_start_failures = 0
+    worker._retry_after = 0.0
+    worker._last_error = None
+    worker.runtime = runtime_factory(worker._bg_config)
+    worker.policy = object()
+    worker._acquire_session = lambda: setattr(worker, "_lease", True) or True
+    worker._foreground_requested = lambda: True
+    worker._igpu_task_fits = lambda task, model: True
+
+    def stop_old_route():
+        events.append(("stop", route_name(worker._bg_config)))
+        worker._lease = False
+        return True
+
+    worker._stop_and_release_gpu = stop_old_route
+    started, release = threading.Event(), threading.Event()
+
+    def blocked_generate(*args, **kwargs):
+        events.append(("dispatch", route_name(worker._bg_config)))
+        started.set()
+        release.wait(5)
+        return {"success": True}
+
+    worker._generate_one = blocked_generate
+    output = []
+    worker._operational_mode = None
+    try:
+        selected = set_operational_mode(tmp_path, "active")
+        assert selected.mode == "active"
+        thread = threading.Thread(
+            target=lambda: output.extend(worker.generate_many([{}], preprocessing=True))
+        )
+        thread.start()
+        assert started.wait(2)
+
+        selected = set_operational_mode(tmp_path, "preprocessing")
+        publish_preprocessing_ready(tmp_path, selected)
+        deferred = worker.generate_many([{}], preprocessing=True)
+        assert deferred[0]["idle_wait"] is True
+        assert not any(event == ("stop", "npu") for event in events)
+        assert not any(event == ("start", "igpu") for event in events)
+
+        release.set()
+        thread.join(3)
+        assert not thread.is_alive() and output == [{"success": True}]
+        # A stale startup circuit belongs to the old route generation. It is
+        # cleared only after the NPU owner drains and the iGPU runtime is built.
+        worker._startup_circuit_open = True
+        worker._startup_recovery_used = True
+        worker._consecutive_start_failures = 3
+        worker._retry_after = 123.0
+        worker._last_error = "previous route startup failed"
+        assert worker.generate_many([{}], preprocessing=True) == [{"success": True}]
+        assert worker._startup_circuit_open is False
+        assert worker._startup_recovery_used is False
+        assert worker._consecutive_start_failures == 0
+        assert worker._retry_after == 0.0
+        assert worker._last_error is None
+        assert worker.parallel == 1
+        assert events.index(("stop", "npu")) < events.index(("start", "igpu"))
+        assert events.index(("start", "igpu")) < events.index(("dispatch", "igpu"))
+
+        selected = set_operational_mode(tmp_path, "active")
+        assert selected.mode == "active"
+        assert worker.generate_many([{}], preprocessing=True) == [{"success": True}]
+        assert events.index(("stop", "igpu")) < events.index(("start", "npu"), events.index(("start", "igpu")))
+        assert events.index(("start", "npu"), events.index(("start", "igpu"))) < len(events) - 1
+        assert events[-1] == ("dispatch", "npu")
+
+        # An active -> preprocessing -> active ABA must use the latest mode
+        # after the request drains and must not start the stale iGPU profile.
+        started.clear()
+        release.clear()
+        thread = threading.Thread(
+            target=lambda: output.extend(worker.generate_many([{}], preprocessing=True))
+        )
+        thread.start()
+        assert started.wait(2)
+        selected = set_operational_mode(tmp_path, "preprocessing")
+        publish_preprocessing_ready(tmp_path, selected)
+        selected = set_operational_mode(tmp_path, "active")
+        assert selected.mode == "active"
+        before = list(events)
+        release.set()
+        thread.join(3)
+        assert not thread.is_alive()
+        assert worker.generate_many([{}], preprocessing=True) == [{"success": True}]
+        assert events.count(("start", "igpu")) == 1
+        assert events.count(("stop", "npu")) == 1
+    finally:
+        release.set()
         worker._executor.shutdown(wait=True)
 
 

@@ -8,6 +8,7 @@ from local_ai_hub import selected_stock_packs as stock
 
 
 NATIVE_DEVICES = "  OPENVINO0: Intel CPU\n  OPENVINO1: Intel(R) Arc(TM) Graphics (iGPU)\n"
+NPU_DEVICES = "  OPENVINO0: Intel CPU\n  OPENVINO1: Intel(R) Arc(TM) Graphics (iGPU)\n  OPENVINO2: Intel(R) AI Boost NPU\n"
 
 OPTIONS = frozenset({
     "--n-gpu-layers", "--ctx-size", "--parallel", "--threads", "--threads-batch",
@@ -77,6 +78,29 @@ def test_openvino_requires_advertised_device_option(tmp_path, monkeypatch):
         lambda _: OPTIONS - {"--device"}, lambda *_: NATIVE_DEVICES)
     with pytest.raises(smoke.ManagedStockSmokeError, match="option_unavailable"):
         factory(profile, paths, Path("llama-server.exe"), 1234, "model-id")
+
+
+def test_openvino_npu_smoke_builds_exact_owned_device_command(tmp_path, monkeypatch):
+    profile = stock._profile("gemma-notebook-npu-ov-4096")
+    executable = tmp_path / "llama-server.exe"
+    model = tmp_path / profile["route_settings"]["model_filename"]
+    paths = {"model:" + model.name: str(model)}
+    monkeypatch.setattr(smoke, "_sha256_file", lambda _p: (1, profile["runtime"]["executable_sha256"]))
+    factory = smoke.SelectedStockLlamaServerCommandFactory(lambda _: OPTIONS, lambda *_: NPU_DEVICES)
+    invocation = factory(profile, paths, executable, 1234, "model-id")
+    assert invocation.argv[invocation.argv.index("--device") + 1] == "OPENVINO2"
+    assert invocation.environment == (("GGML_OPENVINO_DEVICE", "NPU"),)
+    assert "--no-context-shift" in invocation.argv
+    assert "--no-cache-prompt" in invocation.argv
+
+
+@pytest.mark.parametrize("devices", [
+    "", "OPENVINO1: Intel AI Boost NPU", "OPENVINO2: Intel Arc Graphics",
+    "OPENVINO2: Intel AI Boost NPU\nOPENVINO2: Intel AI Boost NPU",
+    "OPENVINO2: Intel AI Boost NPU\nOPENVINO3: Intel NPU",
+])
+def test_openvino_npu_selector_rejects_ambiguous_or_wrong_device(devices):
+    assert not smoke._openvino_npu_selector_matches(devices, "OPENVINO2")
 
 
 @pytest.mark.parametrize("devices", [

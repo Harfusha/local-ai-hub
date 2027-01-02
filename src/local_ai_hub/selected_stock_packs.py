@@ -434,6 +434,28 @@ def _build_gemma_openvino_recipe(model: StockModelManifest, options: Mapping[str
     return _RecipeSettings(route, execution)
 
 
+def _build_gemma_openvino_npu_recipe(model: StockModelManifest, options: Mapping[str, Any]) -> _RecipeSettings:
+    del options
+    artifact = model.artifacts_factory()[0]
+    route = {"model_filename": artifact["filename"], "model_sha256": artifact["sha256"],
+             "context_length": 4096, "parallel": 1, "threads": 12, "threads_batch": 12,
+             "batch_size": 256, "ubatch_size": 256, "gpu_layers": 99, "fit": "off",
+             "cache_type_k": "f16", "cache_type_v": "f16", "flash_attention": "auto",
+             "spec_type": "none", "reasoning": "off", "reasoning_budget": 0,
+             "context_shift": False}
+    execution = {"native_device": "OPENVINO2", "openvino_version": "2026.5.1",
+                 "prompt_cache_mib": 0, "cache_compilation_policy": "host_local_identity_bound",
+                 "ship_compiled_cache": False, "cache_files": [],
+                 "runtime_roster_scope": "all_79_archive_dll_exe_members; load_closure_unproven",
+                 "native_args": ["--offline", "--no-cache-prompt", "--no-context-shift",
+                                 "--no-warmup", "--no-mmproj"],
+                 "process_local_env": {"GGML_OPENVINO_DEVICE": "NPU"},
+                 "max_output_tokens": None, "strict_schema": True, "truncate": False,
+                 "quality_policy": "low_end_accepted_with_limits",
+                 "quality_status": "accepted_unqualified"}
+    return _RecipeSettings(route, execution)
+
+
 def _build_gemma_cpu_recipe(model: StockModelManifest, options: Mapping[str, Any]) -> _RecipeSettings:
     del options
     artifact = model.artifacts_factory()[0]
@@ -460,6 +482,88 @@ MODEL_MANIFESTS: Mapping[str, StockModelManifest] = {
     QWEN_VISION: StockModelManifest(MODEL_MANIFEST_SCHEMA, QWEN_VISION, lambda: _artifacts(QWEN_VISION)),
     GEMMA: StockModelManifest(MODEL_MANIFEST_SCHEMA, GEMMA, lambda: _artifacts(GEMMA)),
 }
+_B13871_OPENVINO_FILES = (
+    ("ggml-base.dll", 892416, "b476136f89520a99faf257c8da51e3dd3ea3667d1396b6f3b1a31aa5783b08e0"),
+    ("ggml-openvino.dll", 2508288, "3607893a22df20a55e2970108ed78fa29880595db564aef44389f7a90284c6b2"),
+    ("OpenCL.dll", 56320, "b62f33572d109c47efce3cc2f28135da6234a808b5c7f81e2fa075ed4d5c938c"),
+    ("openvino.dll", 17079560, "d6e3dceec36ae7c9b99c27058b6397c890832f7208ca1a64de0774498d6e9e65"),
+    ("openvino_auto_batch_plugin.dll", 208656, "5c51a7dba0c2e9ea19f45fe5ed756659b34611b796a706750f91a911521e7fff"),
+    ("openvino_auto_plugin.dll", 840456, "87a2dc7879d9bb46605279b41d26b5f656a7b5e5bcec33f01490c17b44efda7b"),
+    ("openvino_c.dll", 234248, "f95eaeb91975599caab1f57dbb90754ac3a4b336d9002c0d227d07619f8532b5"),
+    ("openvino_gguf_frontend.dll", 2728712, "13854a9989027f4aacefde6d27b7f1c4a8e02ef7d142e799870e1cddb41765a1"),
+    ("openvino_hetero_plugin.dll", 576776, "fe9edd304493363ca1c81e0781cdf136a0ab9484a4d0fd64d7da6ee30237e484"),
+    ("openvino_intel_cpu_plugin.dll", 48327440, "de13142a03d350758129394f3b1c9081b802eeff8aa35866d26ece9e440e4114"),
+    ("openvino_intel_gpu_plugin.dll", 34412808, "1e872c731caf31dcc6dbe3865497a4024cd04d606797fb4fa56e77e23dbb0cf6"),
+    ("openvino_intel_npu_compiler.dll", 100927240, "e82ecdb324797e5467200082f549d803ae076b61092cb55540d30f0178e2fd36"),
+    ("openvino_intel_npu_compiler_loader.dll", 576776, "a0c0759a4d9d4bb634684070376256bde0c0503f1a97d334a59cd596d79ba39a"),
+    ("openvino_intel_npu_plugin.dll", 8856336, "b0c98247f25a31c0f893e0147606412ff533c99a2e6e84ade6a93484c1ece1a8"),
+    ("openvino_intel_npu_vm_runtime.dll", 561928, "0febac4a5a37411100f3591a0bbb4fb3fffbf0b5f13c36cb73d3022a6f02d1d0"),
+    ("openvino_ir_frontend.dll", 508688, "b42d943a27c4fa84ee6636e9685685f12d7e3771f613d61daaa84a730eb33b3b"),
+    ("openvino_onnx_frontend.dll", 5503752, "7585af3ea53ab2350285e344a93277b9d6d9ceb4f56d02faa7c317b0a5ab3431"),
+    ("openvino_paddle_frontend.dll", 1714448, "1efd3afc9c74ad0e2c2a4ef4ed87fa02cae6a2b002e188bc9f71231155a8835f"),
+    ("openvino_pytorch_frontend.dll", 2937096, "7dba3752e005863ff4a5d7f71e78835f49fad8df3c056722a85b1eb9b7c34fd4"),
+    ("openvino_tensorflow_frontend.dll", 4127504, "f2456090453a507987b8671b6d7bdb7423c98b200c2a26c5cf279f3e3454679d"),
+    ("openvino_tensorflow_lite_frontend.dll", 1266448, "9be410235eed65432706cf85598b60136bc87972091bffb7ca159cb62e3d0922"),
+    ("tbb12.dll", 337168, "a6a5587ce493df6174a61f16be52569548d0a054da2d0ab253e81eec14d596b9"),
+    ("tbb12_debug.dll", 1293584, "96400b394ef3ca8bb54cb408a5e4c62a3bd7e1d7f19d639945cb9f6166ca7b00"),
+    ("tbbbind_2_5.dll", 209160, "b583c485b67890c9a6f6440fb748599ebffb543e6821431feb6dbeeccf26af63"),
+    ("tbbbind_2_5_debug.dll", 456456, "07e3f0b926c9b2a2e9bc8b5b22d2488ea58335ceffae2d7663820dcdb899e077"),
+    ("tbbmalloc.dll", 119048, "3b4048491e1197ebe4f5f86ff56bd41e27592c8b5256a2de9a2b04e3c07f056c"),
+    ("tbbmalloc_debug.dll", 359688, "eaa746f65cc062690738a287144e599f205a3533fb2faeac7af97d2c41532a91"),
+    ("tbbmalloc_proxy.dll", 41744, "12d5ab4c5a4b93788850ae1194d8907fc572487e0f5ff0c4901bacea76fb6de6"),
+    ("tbbmalloc_proxy_debug.dll", 125712, "59ae66e8e1a36f6ab039b35c143a7f7869801e3ed02b357265a4d551f1d791c5"),
+    ("llama-common.dll", 9006080, "6416a1b506bfe74a2b583c0cd29eac156cf46fd2ae25b9cfdda8f6dc019c13c6"),
+    ("ggml-cpu-skylakex.dll", 1776128, "462c58caab1adf86eb144ec82341f300821b345abb93c0c08a17b00c2b77c177"),
+    ("ggml-rpc-server.exe", 121344, "8956dbe1202087032a56b90efeea4df8fa3a757287d6aa0b928cb14d95c1c1ee"),
+    ("ggml-cpu-alderlake.dll", 1546752, "fd1b6cc40da9a0df3c30518e55a603d776070f311744f55fe6e848481d52e612"),
+    ("llama-completion.exe", 10240, "3943f2e0a6b9fc00d35f2ab64bbeb526de82835e62418d6284b941d7c9a6998a"),
+    ("llama-tokenize.exe", 60928, "3f33f3c6fd8f3aeb6599771a392a8d737cd08138a0d7fd2142be28ec9a3b27ad"),
+    ("llama-qwen2vl-cli.exe", 27648, "a0c684d3680270200380c862d77c9ac61fcc75bc0699bd92f14ecf94d4615575"),
+    ("ggml-cpu-sapphirerapids.dll", 2041344, "a3107bf446adecba96470f19ba03f6b8f7e994b724dabf21c198811cf57b08e1"),
+    ("llama-fit-params.exe", 10240, "47ea089da3580f0d1a6a316ed4610cf62b537c461cce11ea84d8809d3e863e07"),
+    ("llama-batched-bench.exe", 10240, "40aaaa51c25c6ea47d20e1ca12c4720cba0484f57cea486265fe9bec17b1d82c"),
+    ("llama-perplexity-impl.dll", 199168, "17cae814bd4a49ba0a781c4f6334a83415c191c8209992842cac8b1fb9e51fb7"),
+    ("mtmd.dll", 3543552, "b38f89d322b5465dcc6767d4f360f71be053838920913051d0da4aa370e1389e"),
+    ("llama-connect.exe", 11804160, "b3d08d4e2fdc4e27722903bf7716c47b2caad6fa9790d211f172acaf0055a82b"),
+    ("ggml-cpu-icelake.dll", 1762816, "cf826757e46748bdc1095cab79d22b1d36c0540247081f961327d21966b1270e"),
+    ("ggml-rpc.dll", 253952, "08eaabcc3e89ce57c1072f4610d05ea71eb1af2e7942091f1d337cc4063fbc09"),
+    ("ggml-cpu-x64.dll", 1003008, "df57f8f2fb768bb4442755e172d9bbea528cce1a2dd02272bd300ead38716704"),
+    ("llama-llava-cli.exe", 27648, "a0c684d3680270200380c862d77c9ac61fcc75bc0699bd92f14ecf94d4615575"),
+    ("llama-mtmd-cli.exe", 99840, "3a5da29243743c263c3a2eb5e448751782bd873e9ea0a2c9f402d89a94f741c7"),
+    ("libomp.dll", 856064, "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"),
+    ("ggml-cpu-ivybridge.dll", 1421824, "00da5a9e4531c069f955478257ecd3f477fe36292aa68cb627ddb87365fc0f05"),
+    ("llama-fit-params-impl.dll", 49152, "38299499ab138ac2ff96defa12eb2b39fb7eebf1c66f053c548f684a8221aa64"),
+    ("llama-minicpmv-cli.exe", 27648, "a0c684d3680270200380c862d77c9ac61fcc75bc0699bd92f14ecf94d4615575"),
+    ("llama-tts.exe", 50176, "914339389e9fe111398a589236dec311b246b4873e8d360fdc84fb56c005218b"),
+    ("llama-batched-bench-impl.dll", 63488, "9698423f5a0fdb50b8e303b0556d9625a8344472c3898be0dcc4ccfb78f13a34"),
+    ("llama-gemma3-cli.exe", 27648, "a0c684d3680270200380c862d77c9ac61fcc75bc0699bd92f14ecf94d4615575"),
+    ("ggml-cpu-zen4.dll", 1772032, "4c6b8a078a604712e65179a84af4fa2acdf80c285b29551d4baee975984048cb"),
+    ("llama-results.exe", 48640, "b6670b1fbf6db461bf827d1731c5babada1c6e6b97561a5b2017f007bf8a5c77"),
+    ("ggml.dll", 78848, "041c260fd5e5c79edd0ad3593c2d83949ac39cf75bd99791498753a9da3bd66a"),
+    ("llama-gguf-split.exe", 61952, "6cab5f0fc9889777339c15e8a20225ffb1f78e1ec801aaaabebe2bcf4cfe27bb"),
+    ("ggml-cpu-sse42.dll", 1015808, "61c9cf68dee39a9a8c5138f626959fad585fadf28de4a443e110bc7a0383a788"),
+    ("llama-imatrix.exe", 339456, "25a78fc7404df16fcc76ba422739467150301b9985dd42df689b5b9d45d54215"),
+    ("ggml-cpu-sandybridge.dll", 1393152, "64ee7b0d5f00821013e81bbc5d87a5ab1aadc8c6f34090517f5025bd8c521070"),
+    ("ggml-cpu-piledriver.dll", 1416704, "3b8a4664d7e4b5253dc844a5f49c096460ecaa6763dfdeb4cfbd334e84b7be97"),
+    ("llama-quantize-impl.dll", 175104, "2cc788570ae940fdce81fc79c968ab7aaa45d73bf23e1c6ac5ad1149eb150df3"),
+    ("llama-cli.exe", 9728, "7815a5f9fbfb326dad15ff3a79e2382e567d5204d8edd83ee9176790b6fcdc25"),
+    ("llama-bench-impl.dll", 412160, "6bb0e17f16fc8c1d13801b0908e2fb6e8c445152d9769c4444b1d1764c33b1a8"),
+    ("ggml-cpu-cascadelake.dll", 1752064, "1ef47e5eb247322aa3af3c8ddf34599dec8a7099f467d41746734b02de40b07e"),
+    ("llama-perplexity.exe", 10240, "14d951c1c1afe99a403a29e29aecda88949ca629bfb76db3f165507ccf752a31"),
+    ("ggml-cpu-haswell.dll", 1555456, "a4449b5646e577bae43d027a617cc804f2bfd345b0165228a55b755a73f40d7c"),
+    ("llama.dll", 4796928, "716ac063e4fe9c12988fb389f711af3f2095ab11da88ca12245d5e1459aa6b54"),
+    ("llama-server.exe", 10240, "d284cfb6b771a6c07097bd85d58426ab4ebff22f102f69dc8b99d013a0cab873"),
+    ("ggml-cpu-cooperlake.dll", 1761280, "457fa12c8a5c7144cee051b5e63b5c1826df071fdb03226f6f8eba96bb4bdf76"),
+    ("llama-quantize.exe", 10240, "30ce468f3ffb46d582fb4c258709290849bd631203f583aba2d175231e35a94c"),
+    ("ggml-cpu-cannonlake.dll", 1784320, "62949d320b51a0aaadfff0d76248b8ffbb19d968525b5ae5e9cf4ff97ac9474e"),
+    ("llama-bench.exe", 9728, "e92a22c6312bb6b5e88e4b88579746c72a62ee704d8e5a5a5a8ab4816afe3a59"),
+    ("llama.exe", 3544064, "8255b841a8fb09508e17925db15eb7e71f12c54fa57dd9f83d7546b3c6723771"),
+    ("llama-cli-impl.dll", 3449856, "6d27e8ccc24058dd7de8e25016ea5e05e285afb4d6b11b95e372a634874eec16"),
+    ("llama-server-impl.dll", 10617856, "56d8eee1c796c0160585b41659be5d0395bf1376c241c060b92eea7b4b33c85a"),
+    ("llama-completion-impl.dll", 143360, "30e5e659dc798a2eff6cfa47abb2fa63a59eef74b620888407ca55d4aab53089"),
+    ("llama-mtmd-debug.exe", 57856, "6a1167cc53302489eb1f3fee1e2ce07708c6f7752ba1da14c1f51351339855c0"),
+)
+
 RUNTIME_MANIFESTS: Mapping[str, StockRuntimeManifest] = {
     "cuda": StockRuntimeManifest(
         RUNTIME_MANIFEST_SCHEMA, "llama_cpp-cuda-b13584", "cuda", "gpu", "cuda:0", _CUDA_FILES,
@@ -493,6 +597,21 @@ RUNTIME_MANIFESTS: Mapping[str, StockRuntimeManifest] = {
         portable_target={"platform": "windows", "architecture": "x86_64", "backend": "cpu",
                          "vendor": "cpu", "family": "x86_64", "driver_min_major": None},
     ),
+    "openvino-npu-b13871": StockRuntimeManifest(
+        RUNTIME_MANIFEST_SCHEMA, "llama_cpp-openvino-npu-b13871", "openvino-npu", "npu", "OPENVINO2",
+        _B13871_OPENVINO_FILES,
+        (StockRuntimeSource(
+            "llama-b13871-bin-win-openvino-2026.5.1-x64.zip", 110904320,
+            "d1e5e07be3b53592f74d4bd3c5602c9608e573ae92aa95cd23b0cb933ca3cae6",
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13871/llama-b13871-bin-win-openvino-2026.5.1-x64.zip",
+            "https://github.com/ggml-org/llama.cpp/attestations/89487441",
+            source_revision="10bca5f4060f04e1841e6d40a8161a193834b123",
+        ),),
+        revision="10bca5f4060f04e1841e6d40a8161a193834b123",
+        executable_sha256="d284cfb6b771a6c07097bd85d58426ab4ebff22f102f69dc8b99d013a0cab873",
+        portable_target={"platform": "windows", "architecture": "x86_64", "backend": "openvino",
+                         "vendor": "intel", "family": "npu", "device_architecture": "3720"},
+    ),
     "openvino": StockRuntimeManifest(
         RUNTIME_MANIFEST_SCHEMA, "llama_cpp-openvino-2026.5.1", "openvino", "unified", "openvino:1", _ARC_FILES,
         (
@@ -512,6 +631,7 @@ RECIPE_BUILDERS: Mapping[str, RecipeBuilder] = {
     "nomic": _build_nomic_recipe,
     "qwen": _build_qwen_recipe,
     "gemma_openvino": _build_gemma_openvino_recipe,
+    "gemma_openvino_npu": _build_gemma_openvino_npu_recipe,
     "gemma_cpu": _build_gemma_cpu_recipe,
 }
 RECIPE_MANIFESTS: Mapping[str, StockRecipeManifest] = {
@@ -546,6 +666,12 @@ RECIPE_MANIFESTS: Mapping[str, StockRecipeManifest] = {
         RECIPE_MANIFEST_SCHEMA, "gemma-notebook-arc-ov-16384", GEMMA, "openvino", "preprocessing", "file_card",
         "preferred_candidate_managed_owner_hold", "gemma_openvino", {"long": True},
         "16384_not_native_qualified", "586e9ff23d993e4317247a6711b9bdace94b730073b3d2452d72b155fceeec18", _ARC_ARCHIVE),
+    "gemma-notebook-npu-ov-4096": StockRecipeManifest(
+        RECIPE_MANIFEST_SCHEMA, "gemma-notebook-npu-ov-4096", GEMMA, "openvino-npu-b13871",
+        "preprocessing", "file_card", "low_end_accepted_unqualified",
+        "gemma_openvino_npu", {}, "native_three_case_low_end_acceptance_not_formal_quality", None,
+        "d1e5e07be3b53592f74d4bd3c5602c9608e573ae92aa95cd23b0cb933ca3cae6",
+    ),
     "gemma-cpu-short-4k": StockRecipeManifest(
         RECIPE_MANIFEST_SCHEMA, "gemma-cpu-short-4k", GEMMA, "cpu", "preprocessing", "file_card",
         "candidate_cpu_qualification_required", "gemma_cpu", {}, "cpu_runtime_candidate_no_native_receipt", None, None),

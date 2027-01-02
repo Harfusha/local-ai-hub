@@ -237,6 +237,16 @@ SYCL_PREPROCESSING_WINDOWS_X64 = (
     "8a5e9ba6ad4a54e07de13dfc000f5be6450e3fa6acf1bde15cc5c68eac809915",
     "zip",
 )
+# Exact b13871 stock OpenVINO 2026.5.1 archive. This is a package pin,
+# not evidence that a running process or model was placed on physical NPU.
+OPENVINO_NPU_PREPROCESSING_VERSION = "b13871"
+OPENVINO_NPU_PREPROCESSING_DEVICE = "OPENVINO2"
+OPENVINO_NPU_PREPROCESSING_ENV = ("GGML_OPENVINO_DEVICE", "NPU")
+OPENVINO_NPU_PREPROCESSING_WINDOWS_X64 = (
+    "llama-b13871-bin-win-openvino-2026.5.1-x64.zip",
+    "d1e5e07be3b53592f74d4bd3c5602c9608e573ae92aa95cd23b0cb933ca3cae6",
+    "zip",
+)
 CUDA_VERSION = "b13584"
 CUDA_WINDOWS_X64 = (
     ("llama-b13584-bin-win-cuda-13.5-x64.zip", "3517d60026fdd97df5e972770d32ac14096fe00934a475dadf09d3ad52d573cd", "zip"),
@@ -333,11 +343,23 @@ class LlamaCppManagedRuntime:
         self._preprocessing_cuda = self._preprocessing_cuda if isinstance(self._preprocessing_cuda, dict) else None
         self._preprocessing_cpu = config.get("_preprocessing_cpu")
         self._preprocessing_cpu = self._preprocessing_cpu if isinstance(self._preprocessing_cpu, dict) else None
+        raw_preprocessing_npu = config.get("_preprocessing_npu")
+        if "_preprocessing_npu" in config and not isinstance(raw_preprocessing_npu, dict):
+            raise ValueError("Pinned NPU preprocessing marker must be an object")
+        self._preprocessing_npu = raw_preprocessing_npu if isinstance(raw_preprocessing_npu, dict) else None
+        if self._preprocessing_npu is not None:
+            if (self._preprocessing_npu.get("device") != OPENVINO_NPU_PREPROCESSING_DEVICE
+                    or any(route is not None for route in (
+                        self._preprocessing_igpu, self._preprocessing_cuda, self._preprocessing_cpu
+                    ))):
+                raise ValueError("Pinned NPU preprocessing requires the exclusive OPENVINO2 route marker")
         backend = llama.get("backend", "auto")
         if not isinstance(backend, str) or (
                 backend not in {"auto", "cuda"} and not (self._supports_dedicated_cpu and backend == "cpu")):
             raise ValueError("llama_cpp.backend must be auto or cuda")
         self.cuda_selected = backend == "cuda"
+        if self._preprocessing_npu is not None and self.cuda_selected:
+            raise ValueError("Pinned NPU preprocessing refuses a competing CUDA backend")
         runtime_name = f"llama.cpp-{CUDA_VERSION}-cuda" if self.cuda_selected else f"llama.cpp-{LLAMA_VERSION}"
         self.runtime_dir = self.state_dir / "runtime" / runtime_name
         configured_model_dir = llama.get("model_dir")
@@ -346,6 +368,11 @@ class LlamaCppManagedRuntime:
             if isinstance(configured_model_dir, str) and configured_model_dir.strip()
             else self.state_dir / "models" / "llama.cpp"
         )
+        if self._preprocessing_npu is not None:
+            self.runtime_dir = self.runtime_dir.with_name(
+                f"llama.cpp-{OPENVINO_NPU_PREPROCESSING_VERSION}-openvino-npu-preprocessing"
+            )
+            self.model_dir = Path(self._preprocessing_npu["model_dir"]).resolve()
         if self._preprocessing_igpu is not None:
             self.runtime_dir = self.runtime_dir.with_name(f"llama.cpp-{SYCL_PREPROCESSING_VERSION}-preprocessing")
             self.model_dir = Path(self._preprocessing_igpu["model_dir"]).resolve()
@@ -370,6 +397,10 @@ class LlamaCppManagedRuntime:
         self.pid_path = self.state_dir / "llama.cpp.managed.pid"
         self.mode_path = self.state_dir / "llama.cpp.managed-mode"
         self.log_path = self.state_dir / "logs" / "llama.cpp-server.log"
+        if self._preprocessing_npu is not None:
+            self.pid_path = self.state_dir / "llama.cpp.preprocessing-npu.pid"
+            self.mode_path = self.state_dir / "llama.cpp.preprocessing-npu-mode"
+            self.log_path = self.state_dir / "logs" / "llama.cpp-preprocessing-npu.log"
         if self._preprocessing_igpu is not None:
             self.pid_path = self.state_dir / "llama.cpp.preprocessing.pid"
             self.mode_path = self.state_dir / "llama.cpp.preprocessing-mode"
@@ -386,6 +417,7 @@ class LlamaCppManagedRuntime:
         self._managed_process: subprocess.Popen[Any] | None = None
         self._managed_process_identity: dict[str, Any] | None = None
         self._managed_device: str | None = None
+        self._managed_child_environment: dict[str, str] = {}
         self._vision_preset_proof: dict[str, Any] | None = None
         self._verified_preset_drafts: dict[str, dict[str, Any]] = {}
         self._retry_after = 0.0
@@ -615,7 +647,16 @@ class LlamaCppManagedRuntime:
         self.model_dir.mkdir(parents=True, exist_ok=True)
         gpus = (self.config.get("_hardware", {}) or {}).get("gpus", [])
         assets: tuple[tuple[str, str, str], ...]
-        if self._preprocessing_igpu is not None:
+        if self._preprocessing_npu is not None:
+            if (self._host_platform() != ("win32", "amd64")
+                    or self._preprocessing_npu.get("device") != OPENVINO_NPU_PREPROCESSING_DEVICE
+                    or any(route is not None for route in (
+                        self._preprocessing_igpu, self._preprocessing_cuda, self._preprocessing_cpu
+                    ))):
+                raise RuntimeError("Pinned OpenVINO NPU preprocessing requires Windows x64 and exclusive OPENVINO2")
+            assets = (OPENVINO_NPU_PREPROCESSING_WINDOWS_X64,)
+            version = OPENVINO_NPU_PREPROCESSING_VERSION
+        elif self._preprocessing_igpu is not None:
             intel_gpu = any("intel" in str(row.get("vendor", "")).lower()
                             or "intel" in str(row.get("name", "")).lower()
                             for row in gpus if isinstance(row, dict))
@@ -1212,7 +1253,7 @@ class LlamaCppManagedRuntime:
                 raise ValueError(f"Invalid llama.cpp context_length for {logical}")
             alias_contexts[alias] = context_length
             # Isolated workers load only after their own fresh device capacity admission.
-            isolated = any(value is not None for value in (self._preprocessing_cuda, self._preprocessing_igpu, self._preprocessing_cpu))
+            isolated = any(value is not None for value in (self._preprocessing_cuda, self._preprocessing_igpu, self._preprocessing_cpu, self._preprocessing_npu))
             load_on_startup = alias == default_alias and not managed_cuda_admission(self.llama_config) and not isolated
             sections.extend([f"[{alias}]", f"model = {path_value}", f'alias = "{alias}"', f"load-on-startup = {'true' if load_on_startup else 'false'}"])
             if mmproj_path is not None:
@@ -1801,6 +1842,42 @@ class LlamaCppManagedRuntime:
 
     def device_attempts(self) -> list[tuple[str, float]]:
         """Return the exact ordered device choices used by managed startup."""
+        if self._preprocessing_npu is not None:
+            binary = self._find_server(self.runtime_dir)
+            if binary is None:
+                return []
+            timeout = float(self.llama_config.get("startup_timeout_seconds", 180))
+            try:
+                fingerprint = (str(binary.resolve(strict=True)),
+                               OPENVINO_NPU_PREPROCESSING_WINDOWS_X64[1])
+                with self._lock:
+                    identity = self.process_identity()
+                    generation = self.owned_startup_generation()
+                    probe_key = (identity, generation, fingerprint)
+                    if (identity is not None and isinstance(generation, tuple)
+                            and len(generation) == 3
+                            and getattr(self, "_npu_device_probe_cache", None) == probe_key):
+                        return [(OPENVINO_NPU_PREPROCESSING_DEVICE, timeout)]
+                result = run_hidden([str(binary), "--list-devices"], capture_output=True,
+                                    text=True, timeout=15, max_output_bytes=128_000,
+                                    **hidden_run_kwargs())
+                from .managed_stock_smoke import _openvino_npu_selector_matches
+                output = str(result.stdout or "") + "\n" + str(result.stderr or "")
+                if (result.returncode != 0 or getattr(result, "stdout_truncated", False)
+                        or getattr(result, "stderr_truncated", False)
+                        or not _openvino_npu_selector_matches(output, OPENVINO_NPU_PREPROCESSING_DEVICE)):
+                    return []
+                expected_name = str(self._preprocessing_npu.get("name", "")).strip()
+                if expected_name and expected_name.casefold() not in output.casefold():
+                    return []
+                with self._lock:
+                    if (identity is not None and isinstance(generation, tuple) and len(generation) == 3
+                            and self.process_identity() == identity
+                            and self.owned_startup_generation() == generation):
+                        self._npu_device_probe_cache = probe_key
+                return [(OPENVINO_NPU_PREPROCESSING_DEVICE, timeout)]
+            except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+                return []
         if self._preprocessing_cuda is not None:
             return [("CUDA0", float(self.llama_config.get("startup_timeout_seconds", 180)))] if self.cuda_selected else []
         if self._preprocessing_cpu is not None:
@@ -1897,7 +1974,9 @@ class LlamaCppManagedRuntime:
         return commit_available < model_bytes + 4 * 1024**3
 
     def _runner_memory_reporting_needed(self) -> bool:
-        """Enable runner allocation telemetry for MoE, CUDA file cards and pinned managed vision."""
+        """Enable allocation telemetry wherever placement admission consumes it."""
+        if getattr(self, "_preprocessing_igpu", None) is not None:
+            return True
         if getattr(self, "_preprocessing_cuda", None) is not None and self.cuda_selected:
             return True
         models = self.llama_config.get("models", {})
@@ -1973,6 +2052,16 @@ class LlamaCppManagedRuntime:
         """Apply narrowly scoped backend environment requirements to the child."""
         self._moe_ram_cache_plan = None
         child_env: dict[str, str] | None = None
+        if self._preprocessing_npu is not None:
+            if (self._preprocessing_npu.get("device") != OPENVINO_NPU_PREPROCESSING_DEVICE
+                    or device != OPENVINO_NPU_PREPROCESSING_DEVICE
+                    or any(route is not None for route in (
+                        self._preprocessing_igpu, self._preprocessing_cuda, self._preprocessing_cpu
+                    ))):
+                raise ValueError("Pinned NPU preprocessing refuses device fallback or competing route")
+            child_env = os.environ.copy()
+            env_name, env_value = OPENVINO_NPU_PREPROCESSING_ENV
+            child_env[env_name] = env_value
         if device.startswith("SYCL"):
             child_env = os.environ.copy()
             # Intel Arc's Level Zero VMM pool can fail during startup on Windows.
@@ -2116,6 +2205,10 @@ class LlamaCppManagedRuntime:
     def _router_start_args(
         self, binary: Path, port: int, device: str, supported_options: frozenset[str],
     ) -> list[str]:
+        if getattr(self, "_preprocessing_npu", None) is not None and (
+                device != OPENVINO_NPU_PREPROCESSING_DEVICE
+                or self._preprocessing_npu.get("device") != OPENVINO_NPU_PREPROCESSING_DEVICE):
+            raise ValueError("Pinned NPU preprocessing refuses device fallback; expected OPENVINO2")
         args = [
             str(binary), "--models-preset", str(self.runtime_dir / "hub.models.ini"),
             "--models-max", "1", "--host", "127.0.0.1", "--port", str(port),
@@ -2133,7 +2226,9 @@ class LlamaCppManagedRuntime:
         if (device == "CUDA0" and (getattr(self, "_preprocessing_cuda", None) is not None or self._explicit_vision_loads_selected())
                 and "--no-models-autoload" in supported_options):
             args.append("--no-models-autoload")
-        if (device.startswith("CUDA") and self._runner_memory_reporting_needed()
+        if ((device.startswith("CUDA") or
+             (getattr(self, "_preprocessing_igpu", None) is not None and device.startswith("SYCL")))
+                and self._runner_memory_reporting_needed()
                 and "--models-memory-margin" in supported_options):
             # b13584 exposes memory.effective only when router memory reporting
             # is enabled. One MiB is the smallest positive device margin; MoE
@@ -2208,10 +2303,57 @@ class LlamaCppManagedRuntime:
         except OSError:
             return None
         known = value in {"none", "CUDA0", "SYCL0", "Vulkan0"} or (
+            self._preprocessing_npu is not None and value == OPENVINO_NPU_PREPROCESSING_DEVICE) or (
             self._preprocessing_igpu is not None and re.fullmatch(r"SYCL\d+", value) is not None)
         if not known or value != self._managed_device:
             return None
         return value if self.process_identity() == identity else None
+
+    def npu_placement_receipt(self) -> dict[str, Any] | None:
+        """Bind NPU placement to this live owned listener, exact selector and child env.
+
+        This proves the running model server was started on the unique listed
+        OpenVINO NPU route. It does not claim an independently queried plugin
+        architecture ID; that remains a separate hardware fact.
+        """
+        if self._preprocessing_npu is None:
+            return None
+        try:
+            with self._lock:
+                identity = self.process_identity()
+                generation = self.owned_startup_generation()
+                process = self._managed_process
+                argv = getattr(process, "args", None)
+                if (identity is None or not isinstance(generation, tuple) or len(generation) != 3
+                        or generation[1:] != identity or process is None or process.poll() is not None
+                        or self.current_device() != OPENVINO_NPU_PREPROCESSING_DEVICE
+                        or self._managed_device != OPENVINO_NPU_PREPROCESSING_DEVICE
+                        or not isinstance(argv, (list, tuple)) or not argv
+                        or argv.count("--device") != 1):
+                    return None
+                index = argv.index("--device")
+                if index + 1 >= len(argv) or argv[index + 1] != OPENVINO_NPU_PREPROCESSING_DEVICE:
+                    return None
+                if self._managed_child_environment.get("GGML_OPENVINO_DEVICE") != "NPU":
+                    return None
+                attempts = self.device_attempts()
+                if len(attempts) != 1 or attempts[0][0] != OPENVINO_NPU_PREPROCESSING_DEVICE:
+                    return None
+                if self.process_identity() != identity or self.owned_startup_generation() != generation:
+                    return None
+                return {
+                    "schema": "llama-cpp-owned-openvino-npu-route/1",
+                    "process_identity": identity,
+                    "process_generation": generation,
+                    "device": OPENVINO_NPU_PREPROCESSING_DEVICE,
+                    "device_probe_unique": True,
+                    "child_environment": {"GGML_OPENVINO_DEVICE": "NPU"},
+                    "runtime_version": OPENVINO_NPU_PREPROCESSING_VERSION,
+                    "runtime_archive_sha256": OPENVINO_NPU_PREPROCESSING_WINDOWS_X64[1],
+                    "physical_device_architecture": None,
+                }
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError):
+            return None
 
     def process_identity(self) -> tuple[int, int] | None:
         """Bind the live Popen handle, OS creation identity, PID marker and listener."""
@@ -2744,7 +2886,7 @@ class LlamaCppManagedRuntime:
                 for row in rows if isinstance(rows, list) else []:
                     if isinstance(row, dict) and row.get("id") == default_alias:
                         status = row.get("status", {})
-                        isolated = any(value is not None for value in (self._preprocessing_cuda, self._preprocessing_igpu, self._preprocessing_cpu))
+                        isolated = any(value is not None for value in (self._preprocessing_cuda, self._preprocessing_igpu, self._preprocessing_cpu, self._preprocessing_npu))
                         if ((managed_cuda_admission(self.llama_config) or isolated) and isinstance(status, dict)
                                 and not status.get("failed") and str(status.get("value", "")).lower() == "unloaded"):
                             return True
@@ -2840,7 +2982,9 @@ class LlamaCppManagedRuntime:
             return False
 
         def existing_route_ready() -> bool:
-            if self._preprocessing_cuda is not None:
+            if self._preprocessing_npu is not None:
+                ready = self.current_device() == OPENVINO_NPU_PREPROCESSING_DEVICE
+            elif self._preprocessing_cuda is not None:
                 ready = self.current_device() == "CUDA0"
             elif self._preprocessing_cpu is not None:
                 ready = self.current_device() == "none"
@@ -2864,7 +3008,9 @@ class LlamaCppManagedRuntime:
                 return False
             if self.is_online():
                 return existing_route_ready()
-            if managed_cuda_admission(self.llama_config) or self._preprocessing_igpu is not None or self._preprocessing_cpu is not None or self._preprocessing_cuda is not None:
+            if (managed_cuda_admission(self.llama_config) or self._preprocessing_igpu is not None
+                    or self._preprocessing_cpu is not None or self._preprocessing_cuda is not None
+                    or self._preprocessing_npu is not None):
                 port: int | None = None
                 try:
                     port, _ = self._port_and_url()
@@ -2991,7 +3137,8 @@ class LlamaCppManagedRuntime:
                 # the same Popen handle and OS creation identity. A transient
                 # missing observation permits one recheck of this process only.
                 require_owned = (required_device is not None or any(value is not None for value in (
-                    self._preprocessing_igpu, self._preprocessing_cpu, self._preprocessing_cuda)))
+                    self._preprocessing_igpu, self._preprocessing_cpu, self._preprocessing_cuda,
+                    self._preprocessing_npu)))
                 process_identity = None
                 identity_failure = None
                 listener_owned = False
@@ -3011,6 +3158,9 @@ class LlamaCppManagedRuntime:
                     self._managed_process = proc
                     self._managed_process_identity = process_identity
                     self._managed_device = device
+                    self._managed_child_environment = ({
+                        "GGML_OPENVINO_DEVICE": child_env.get("GGML_OPENVINO_DEVICE", "")
+                    } if self._preprocessing_npu is not None and isinstance(child_env, dict) else {})
                     if listener_owned and process_identity is not None:
                         self._launched_model_digests = (
                             (proc.pid, process_identity["creation_identity"]), launch_digests
@@ -3033,6 +3183,9 @@ class LlamaCppManagedRuntime:
                         self._managed_process = proc
                         self._managed_process_identity = process_identity
                         self._managed_device = device
+                        self._managed_child_environment = ({
+                            "GGML_OPENVINO_DEVICE": child_env.get("GGML_OPENVINO_DEVICE", "")
+                        } if self._preprocessing_npu is not None and isinstance(child_env, dict) else {})
                         self._last_error = (
                             f"llama-server {device} could not be stopped after a failed health check. "
                             "See state/logs/llama.cpp-server.log."
@@ -3069,6 +3222,9 @@ class LlamaCppManagedRuntime:
             try:
                 pid = int(self.pid_path.read_text(encoding="utf-8").strip() or 0)
             except FileNotFoundError:
+                if (self._startup_attempted and self._startup_cleanup_confirmed
+                        and self._managed_process is None and not self.pid_path.is_symlink()):
+                    return True
                 # A genuinely dormant, selected lazy route has no owned child
                 # to stop. Require the same exclusive endpoint witness and
                 # positive terminal proof of any old receipts as inventory.
@@ -3094,6 +3250,7 @@ class LlamaCppManagedRuntime:
                     self._managed_process = None
                     self._managed_process_identity = None
                     self._managed_device = None
+                    self._managed_child_environment = {}
             else:
                 # Without the original process handle this instance has no
                 # proof that a live PID belongs to it. Only remove a stale

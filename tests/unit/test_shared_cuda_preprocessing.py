@@ -145,6 +145,76 @@ def test_preprocess_dispatcher_keeps_shared_ready_route_during_foreground():
     assert instance._gpu_yield() is True
 
 
+def test_preprocess_dispatcher_keeps_verified_npu_route_during_foreground():
+    instance = PreprocessSchedulerMixin.__new__(PreprocessSchedulerMixin)
+    instance._stop = threading.Event()
+    instance._paused = threading.Event()
+    instance._background_work_allowed = lambda: True
+    instance.scheduler = SimpleNamespace(foreground_busy=lambda: True)
+    instance.cpu_runs_during_foreground = False
+    instance.background_gpu = SimpleNamespace(
+        shared_gpu_ready=lambda: False, npu_background_ready=lambda: True, ready=lambda: False,
+    )
+    assert instance._gpu_yield() is False
+    instance.background_gpu.npu_background_ready = lambda: False
+    assert instance._gpu_yield() is True
+
+
+def test_gemma_npu_readiness_ignores_foreground_only_with_admission(tmp_path, monkeypatch):
+    from local_ai_hub.operational_mode import OperationalMode
+    monkeypatch.setattr(
+        "local_ai_hub.operational_mode.load_operational_mode",
+        lambda _state: SimpleNamespace(mode="active", degraded=False),
+    )
+    monkeypatch.setattr("local_ai_hub.operational_mode.preprocessing_mode_ready", lambda *_: False)
+
+    instance = IdleGPUWorker.__new__(IdleGPUWorker)
+    instance.config = {"server": {"state_dir": str(tmp_path)}}
+    instance._bg_config = {"_preprocessing_npu": {"device": "OPENVINO2"}}
+    instance.model = "gemma4:e2b-it-qat-q4_0"
+    instance.enabled = True
+    instance._primary_structured_model_unsupported = False
+    instance._cpu_route_unavailable = False
+    instance.cpu_fallback_enabled = False
+    instance._stop_unconfirmed = False
+    instance._cancel = threading.Event()
+    instance._lock = threading.RLock()
+    instance._lease = False
+    instance._refresh_registered_cpu_route = lambda: None
+    instance._gpu_startup_candidate_ready = lambda: True
+    instance.shared_gpu_ready = lambda: False
+    instance._idle_grace = lambda: 60.0
+    state = {"gpu_admission_state": "available"}
+    instance.scheduler = SimpleNamespace(
+        foreground_busy=lambda: True,
+        foreground_idle_seconds=lambda: 0.0,
+        status=lambda: dict(state),
+    )
+    instance.runtime = SimpleNamespace(is_online=lambda: True)
+
+    assert instance.npu_background_ready() is True
+    state["gpu_admission_state"] = "foreground_priority"
+    assert instance.npu_background_ready() is False
+    state["gpu_admission_state"] = "background_lease"
+    instance._lease = True
+    assert instance.npu_background_ready() is True
+    instance._cancel.set()
+    assert instance.npu_background_ready() is False
+
+
+def test_gemma_npu_generation_is_not_cancelled_by_foreground_activity(tmp_path):
+    instance = worker(tmp_path)
+    instance._bg_config = {"_preprocessing_npu": {"device": "OPENVINO2"}}
+    instance.model = "gemma4:e2b-it-qat-q4_0"
+    instance.scheduler.foreground_busy = lambda: True
+    assert instance._foreground_requested() is False
+    instance._cancel.set()
+    assert instance._foreground_requested() is True
+    instance._cancel.clear()
+    instance.model = "other-model"
+    assert instance._foreground_requested() is True
+
+
 def scheduler(tmp_path, monkeypatch):
     import local_ai_hub.scheduler as scheduler_module
     instance = AffinityScheduler.__new__(AffinityScheduler)

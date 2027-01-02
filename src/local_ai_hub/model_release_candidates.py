@@ -137,12 +137,14 @@ def _runtime(raw: Any) -> CandidateRuntime:
     accelerator, kind, device = value["accelerator"], value["device_kind"], value["device"]
     patterns = {"cpu": r"cpu:[A-Za-z0-9_-]{1,32}", "cuda": r"cuda:[0-9]{1,2}",
                 "sycl": r"sycl:[0-9]{1,2}", "vulkan": r"vulkan:[0-9]{1,2}",
-                "openvino": r"openvino:1"}
+                "openvino": r"openvino:1", "openvino-npu": r"OPENVINO2"}
     _check(accelerator in patterns and re.fullmatch(patterns[accelerator], device) is not None
            and ((accelerator == "cpu" and kind == "cpu")
                 or (accelerator == "cuda" and kind == "gpu")
                 or (accelerator in {"sycl", "vulkan"} and kind in {"gpu", "unified"})
                 or (accelerator == "openvino" and kind == "unified"
+                    and value["runtime_artifact_sha256"] is not None)
+                or (accelerator == "openvino-npu" and kind == "npu"
                     and value["runtime_artifact_sha256"] is not None)),
            "candidate_runtime_invalid")
     return CandidateRuntime(**value)

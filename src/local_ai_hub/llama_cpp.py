@@ -1510,7 +1510,8 @@ class LlamaCppRouter:
         models = self.settings.get("models", {})
         mode = str(self.settings.get("mode", "auto")).strip().lower()
         if mode == "off" or not models:
-            return {"complete": True, "models": [], "errors": {}, "endpoint_status": {}, "endpoints": {}}
+            return {"complete": True, "backend_available": False, "backends": {}, "models": [],
+                    "errors": {}, "endpoint_status": {}, "endpoints": {}}
         if not isinstance(models, dict):
             return {"complete": False, "models": [], "errors": {"configuration": "invalid model map"}, "endpoint_status": {}, "endpoints": {}}
         if managed_model_scope(self.settings):
@@ -1541,7 +1542,10 @@ class LlamaCppRouter:
                 device = str(self.managed_runtime.status().get("mode", ""))
             except Exception:
                 device = ""
-            backend = "llama.cpp-cuda" if device.startswith("CUDA") else "llama.cpp-vulkan" if device.startswith("Vulkan") or self.settings.get("backend") == "vulkan" else "llama.cpp-cpu" if device == "none" else "llama.cpp-sycl"
+            backend = ("llama.cpp-openvino-npu" if device == "OPENVINO2" else
+                       "llama.cpp-cuda" if device.startswith("CUDA") else
+                       "llama.cpp-vulkan" if device.startswith("Vulkan") or self.settings.get("backend") == "vulkan" else
+                       "llama.cpp-cpu" if device == "none" else "llama.cpp-sycl")
         runner_resize_capabilities = None if lazy_managed else self._managed_runner_resize_capabilities()
         managed_cuda = managed_cuda_admission(self.settings)
         ollama = self.config.get("ollama", {})

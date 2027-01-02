@@ -1208,6 +1208,9 @@ class PreprocessSchedulerMixin(PreprocessState):
             return True
         if callable(getattr(worker, "shared_gpu_ready", None)) and worker.shared_gpu_ready():
             return False
+        npu_ready = getattr(worker, "npu_background_ready", None)
+        if callable(npu_ready) and npu_ready():
+            return False
         return not (getattr(self, "cpu_runs_during_foreground", False) is True
                     and bool(getattr(worker, "cpu_fallback_enabled", False))
                     and worker.ready())

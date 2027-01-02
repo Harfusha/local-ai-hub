@@ -8,14 +8,15 @@ from unittest.mock import patch
 
 from local_ai_hub import selected_stock_packs as pack
 from local_ai_hub.model_release_bundle import BundleError
-from local_ai_hub.model_release_candidates import load_release_candidate, select_release_candidate
+from local_ai_hub.model_release_candidates import _runtime, load_release_candidate, select_release_candidate
 
 HW = "a" * 64
 OTHER = "b" * 64
 PROFILES = (
     "nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4",
     "qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7",
-    "gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384", "gemma-cpu-short-4k",
+    "gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384",
+    "gemma-notebook-npu-ov-4096", "gemma-cpu-short-4k",
 )
 
 
@@ -60,7 +61,7 @@ class StockPackTests(unittest.TestCase):
             self.assertFalse(value["activation_allowed"])
             self.assertFalse(value["production_qualified"])
             self.assertIs(json.loads(raw)["external_distribution_allowed"], False)
-        cuda, cpu, short, long, arc, arc16, gemma_cpu = (profiles[k] for k in PROFILES)
+        cuda, cpu, short, long, arc, arc16, gemma_npu, gemma_cpu = (profiles[k] for k in PROFILES)
         self.assertEqual(cuda["artifacts"], cpu["artifacts"])
         self.assertEqual(cuda["artifacts"][0]["repository"], "nomic-ai/nomic-embed-text-v2-moe-GGUF")
         self.assertEqual(cuda["artifacts"][0]["revision"], "ffbcf4c99e5d617dda10ec8c0e9f75754b0cbb80")
@@ -92,6 +93,19 @@ class StockPackTests(unittest.TestCase):
                           long["execution"]["historical_request_output_cap"]), (512, 128))
         self.assertEqual((short["execution"]["seed"], long["execution"]["seed"]), (310, 310))
         self.assertEqual(arc["runtime"]["accelerator"], "openvino")
+        self.assertEqual(gemma_npu["runtime"]["accelerator"], "openvino-npu")
+        self.assertEqual(gemma_npu["runtime"]["device"], "OPENVINO2")
+        self.assertEqual(gemma_npu["runtime"]["revision"], "10bca5f4060f04e1841e6d40a8161a193834b123")
+        self.assertEqual(gemma_npu["runtime"]["executable_sha256"],
+                         "d284cfb6b771a6c07097bd85d58426ab4ebff22f102f69dc8b99d013a0cab873")
+        self.assertEqual(gemma_npu["runtime_archive_sha256"],
+                         "d1e5e07be3b53592f74d4bd3c5602c9608e573ae92aa95cd23b0cb933ca3cae6")
+        self.assertEqual(len(gemma_npu["runtime_files"]), 79)
+        self.assertEqual(gemma_npu["execution"]["process_local_env"],
+                         {"GGML_OPENVINO_DEVICE": "NPU"})
+        self.assertEqual(gemma_npu["execution"]["quality_status"], "accepted_unqualified")
+        self.assertFalse(gemma_npu["production_qualified"])
+        self.assertFalse(gemma_npu["activation_allowed"])
         self.assertFalse(arc["execution"]["ship_compiled_cache"])
         self.assertEqual(arc["execution"]["cache_files"], [])
         self.assertEqual(arc16["historical_evidence_scope"], "16384_not_native_qualified")
@@ -100,6 +114,17 @@ class StockPackTests(unittest.TestCase):
         self.assertEqual(gemma_cpu["route_settings"]["gpu_layers"], 0)
         self.assertIsNone(gemma_cpu["historical_receipt_sha256"])
         self.assertEqual(gemma_cpu["selection_state"], "candidate_cpu_qualification_required")
+
+    def test_openvino_npu_candidate_rejects_non_npu_or_other_selector(self):
+        runtime = {
+            "backend": "llama_cpp", "revision": "10bca5f4060f04e1841e6d40a8161a193834b123",
+            "executable_sha256": "d" * 64, "runtime_artifact_sha256": "e" * 64,
+            "accelerator": "openvino-npu", "device_kind": "npu", "device": "OPENVINO2",
+        }
+        self.assertEqual(_runtime(runtime).device, "OPENVINO2")
+        for wrong in ("OPENVINO1", "NPU", "openvino:1", "openvino2:0"):
+            with self.subTest(device=wrong), self.assertRaises(BundleError):
+                _runtime({**runtime, "device": wrong})
 
     def test_local_digest_and_profile_hardware_are_not_substitutable(self):
         raw, sha, _ = local(PROFILES[0])

@@ -212,7 +212,11 @@ def _isolated_igpu_config(config: dict[str, Any], model: str,
     # Preserve the measured b13584 E2B cache and attention settings. Quantized
     # KV / flash-attention were not the qualified A/B configuration.
     measured_route = {"cache_type_k": "f16", "cache_type_v": "f16", "flash_attention": "off"} if measured_e2b else {}
-    return {"_preprocessing_igpu": {"name": candidates[0]["name"], "model_dir": str(root)},
+    from .preprocessing_low_end_route import IGPU_ROUTE
+    return {"_preprocessing_igpu": {"name": candidates[0]["name"], "model_dir": str(root),
+                                    "device": IGPU_ROUTE.device,
+                                    "runtime_version": IGPU_ROUTE.runtime_tag,
+                                    "runtime_archive_sha256": IGPU_ROUTE.runtime_archive_sha256},
             "llama_cpp": {"mode": "on", "backend": "auto", "fallback_to_ollama": False,
                           "managed_model_logicals": list(entries), "parallel": 1,
                           "startup_timeout_seconds": 180, "model_load_timeout_seconds": 180,
@@ -223,6 +227,61 @@ def _isolated_igpu_config(config: dict[str, Any], model: str,
                                              "model_sha256": entry[2],
                                              "context_length": context, **measured_route}
                                      for name, entry in entries.items()}}}
+
+
+def _isolated_gemma_npu_config(config: dict[str, Any], model: str) -> dict[str, Any] | None:
+    """Prepare the pinned Gemma NPU candidate without claiming placement."""
+    from .config import require_public_preprocessing_profile_available
+    require_public_preprocessing_profile_available(config)
+    if os.name != "nt" or model != "gemma4:e2b-it-qat-q4_0":
+        return None
+    npus = config.get("_hardware", {}).get("npus", [])
+    candidates = [row for row in npus if isinstance(row, dict)
+                  and str(row.get("vendor", "")).casefold() == "intel"
+                  and (str(row.get("kind", "")).casefold() == "npu"
+                       or str(row.get("device", "")).casefold() == "npu"
+                       or any(token in str(row.get("name", "")).casefold()
+                              for token in ("npu", "ai boost", "neural")))]
+    if len(candidates) != 1 or not candidates[0].get("name"):
+        return None
+    artifacts = _local_preprocessing_artifacts(config, model)
+    if artifacts is None:
+        return None
+    root, entries = artifacts
+    if set(entries) != {model}:
+        return None
+    port = 12442
+    urls = [row.get("url", "") for row in config.get("llama_cpp", {}).get("models", {}).values()
+            if isinstance(row, dict)]
+    urls.extend([config.get("server", {}).get("ollama_url", ""),
+                 config.get("background_gpu", {}).get("cpu_ollama_url", "")])
+    try:
+        if any(urlsplit(url).port == port for url in urls):
+            return None
+    except (TypeError, ValueError):
+        return None
+    filename, _size, digest = entries[model]
+    endpoint = f"http://127.0.0.1:{port}"
+    return {
+        "_preprocessing_npu": {"device": "OPENVINO2", "name": candidates[0]["name"],
+                               "model_dir": str(root), "runtime_version": "b13871",
+                               "runtime_archive_sha256": "d1e5e07be3b53592f74d4bd3c5602c9608e573ae92aa95cd23b0cb933ca3cae6"},
+        "llama_cpp": {
+            "mode": "on", "backend": "auto", "fallback_to_ollama": False,
+            "allow_cpu_fallback": False, "managed_model_logicals": [model], "parallel": 1,
+            "startup_timeout_seconds": 300, "model_load_timeout_seconds": 300,
+            "models": {model: {
+                "url": endpoint, "served_model": _native_preprocessing_alias(model),
+                "model_filename": filename, "model_sha256": digest,
+                "context_length": _native_preprocessing_context(config), "threads": 12, "threads_batch": 12,
+                "batch_size": 256, "ubatch_size": 256, "gpu_layers": 99,
+                "cache_type_k": "f16", "cache_type_v": "f16",
+                "flash_attention": "auto", "spec_type": "none",
+                "context_shift": False,
+            }},
+        },
+        "features": {**config.get("features", {}), "pull_models_during_setup": False, "vision": False},
+    }
 
 
 def _isolated_cuda_config(config: dict[str, Any], model: str,
@@ -530,9 +589,26 @@ class IdleGPUWorker:
             nonlocal gpu_artifacts_missing
             gpu_artifacts_missing = True
 
-        native_gpu = (_native_gpu_preprocessing_config(config, self.model, note_missing_gpu_artifact)
-                      if self.enabled and native_only else
-                      _native_gpu_preprocessing_config(config, self.model) if self.enabled else None)
+        self._gemma_route_configs: dict[str, dict[str, Any]] = {}
+        if self.enabled and self.model == "gemma4:e2b-it-qat-q4_0":
+            npu_config = _isolated_gemma_npu_config(config, self.model)
+            igpu_config = _isolated_igpu_config(config, self.model, note_missing_gpu_artifact)
+            if npu_config is not None:
+                self._gemma_route_configs["background"] = npu_config
+            if igpu_config is not None:
+                self._gemma_route_configs["preprocessing"] = igpu_config
+            try:
+                from .operational_mode import load_operational_mode
+                current_mode = load_operational_mode(config.get("server", {}).get("state_dir"))
+                selected_mode = ("background" if current_mode.mode == "active" else
+                                 "preprocessing" if current_mode.mode == "preprocessing" else None)
+            except (AttributeError, OSError, TypeError, ValueError):
+                selected_mode = None
+            native_gpu = self._gemma_route_configs.get(selected_mode) if selected_mode else None
+        else:
+            native_gpu = (_native_gpu_preprocessing_config(config, self.model, note_missing_gpu_artifact)
+                          if self.enabled and native_only else
+                          _native_gpu_preprocessing_config(config, self.model) if self.enabled else None)
         # Retry only an otherwise eligible registered native route whose known
         # local artifact graph did not have a complete root at construction.
         self._native_gpu_artifacts_missing = bool(
@@ -540,6 +616,9 @@ class IdleGPUWorker:
         )
         if native_gpu is not None:
             bg_config.update(native_gpu)
+            if isinstance(native_gpu.get("_preprocessing_npu"), dict):
+                npu_load_timeout = float(native_gpu["llama_cpp"].get("model_load_timeout_seconds", 300))
+                self.request_timeout = max(self.request_timeout, npu_load_timeout)
             bg_ollama["enabled"] = False
             bg_config["features"] = {**bg_config.get("features", {}), "pull_models_during_setup": False, "vision": False}
             # Native router currently owns one context slot; do not claim a
@@ -748,9 +827,17 @@ class IdleGPUWorker:
         marker = self.config.get("preprocessing", {}).get("qualified_cuda_recipe")
         return isinstance(marker, dict) and marker.get("enabled") is True
 
+    def _dedicated_npu_route_selected(self) -> bool:
+        config = getattr(self, "_bg_config", None)
+        marker = config.get("_preprocessing_npu") if isinstance(config, dict) else None
+        return (self.model == "gemma4:e2b-it-qat-q4_0" and isinstance(marker, dict)
+                and marker.get("device") == "OPENVINO2")
+
     def _foreground_requested(self) -> bool:
         if self._stop_unconfirmed:
             return True
+        if self._dedicated_npu_route_selected() and self.scheduler.foreground_busy():
+            return self._cancel.is_set()
         if self._qualified_cuda_selected() and self._cpu_lease:
             return self._cancel.is_set() or bool(getattr(self.scheduler, "_shared_preprocessing_yield_requested", False))
         if getattr(self, "_shared_capacity_lease", None):
@@ -783,6 +870,75 @@ class IdleGPUWorker:
             self._last_error = None
             getattr(self, "_startup_route_states", {}).clear()
 
+    def _select_gemma_profile_for_mode(self, mode: str) -> bool:
+        """Switch only this worker's Gemma profile after the current owner drains."""
+        if self.model != "gemma4:e2b-it-qat-q4_0":
+            return True
+        target_config = getattr(self, "_gemma_route_configs", {}).get(
+            "background" if mode == "active" else "preprocessing")
+        if not isinstance(target_config, dict):
+            with self._lock:
+                active, leased = self._active, self._lease
+            if active or (leased and not self._stop_and_release_gpu()):
+                return False
+            with self._lock:
+                self._last_error = "gemma_mode_route_profile_unavailable"
+            return False
+        current_config = getattr(self, "_bg_config", None) or {}
+        current_npu = current_config.get("_preprocessing_npu") is not None
+        target_npu = target_config.get("_preprocessing_npu") is not None
+        current_igpu = current_config.get("_preprocessing_igpu") is not None
+        target_igpu = target_config.get("_preprocessing_igpu") is not None
+        if (current_npu, current_igpu) == (target_npu, target_igpu):
+            return True
+        with self._lock:
+            if self._active or self._stop_unconfirmed:
+                return False
+            leased = self._lease
+        if leased and not self._stop_and_release_gpu():
+            return False
+        try:
+            if self.runtime.is_online():
+                status = self.runtime.managed_profile_status()
+                if not isinstance(status, dict) or status.get("managed") is not True:
+                    with self._lock:
+                        self._last_error = "gemma_route_switch_foreign_owner"
+                    return False
+                # An online process without this worker's lease is ambiguous;
+                # never stop or adopt it during a mode transition.
+                with self._lock:
+                    self._last_error = "gemma_route_switch_owner_unleased"
+                return False
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            with self._lock:
+                self._last_error = "gemma_route_switch_owner_unverified"
+            return False
+        config = copy.deepcopy(self._bg_config)
+        for marker in ("_preprocessing_npu", "_preprocessing_igpu", "_preprocessing_cuda", "_preprocessing_cpu"):
+            config.pop(marker, None)
+        config.update(copy.deepcopy(target_config))
+        config.setdefault("ollama", {})["enabled"] = False
+        config.setdefault("scheduler", {})["max_parallel"] = 1
+        config["scheduler"]["max_loaded_models"] = 1
+        config["scheduler"]["max_queue"] = max(4, int(self.cfg.get("max_queue", 32)))
+        config.setdefault("ollama", {})["num_parallel"] = 1
+        config.setdefault("model_execution", {}).setdefault("background", {})["parallel"] = 1
+        try:
+            runtime = OllamaRuntime(config, managed_name="ollama-background")
+            policy = ModelExecutionPolicy(config)
+        except Exception as exc:
+            with self._lock:
+                self._last_error = f"gemma route profile setup failed: {type(exc).__name__}"
+            return False
+        self._bg_config, self.runtime, self.policy = config, runtime, policy
+        self.parallel = self._normal_parallel = self._exclusive_parallel = 1
+        self._startup_route_key = None
+        # A profile transition is a new owned route generation. Clear stale
+        # startup failures only after the previous owner was drained and the
+        # replacement runtime/policy were constructed successfully.
+        self.reset_circuit()
+        return True
+
     def _configure_parallel_for_mode(self) -> bool:
         """Switch a managed server profile only after all submitted work drains.
 
@@ -795,6 +951,27 @@ class IdleGPUWorker:
                 return False
             if snapshot.mode == "preprocessing" and not preprocessing_mode_ready(self.config.get("server", {}).get("state_dir"), snapshot):
                 return False
+            if self.model == "gemma4:e2b-it-qat-q4_0":
+                if not self._select_gemma_profile_for_mode(snapshot.mode):
+                    return False
+                from .preprocessing_low_end_route import MODEL_SHA256, route_profile_admission
+                accepted, reason, _route = route_profile_admission(
+                    "background" if snapshot.mode == "active" else "preprocessing",
+                    model=self.model,
+                    model_sha256=MODEL_SHA256,
+                    runtime_config=self._bg_config,
+                    runtime=self.runtime,
+                )
+                if not accepted:
+                    with self._lock:
+                        if self._active:
+                            return False
+                        leased = self._lease
+                    if leased and not self._stop_and_release_gpu():
+                        return False
+                    with self._lock:
+                        self._last_error = reason
+                    return False
             desired = self._exclusive_parallel if snapshot.mode == "preprocessing" else self._normal_parallel
         except (AttributeError, ImportError, OSError, TypeError, ValueError):
             return False
@@ -1080,6 +1257,44 @@ class IdleGPUWorker:
         return (len(rows) == 1 and rows[0].get("name") == model
                 and self._measured_sycl_placement(rows[0], device))
 
+    def _npu_placement_verified(self, rows: list[dict[str, Any]], model: str) -> bool:
+        config = getattr(self, "_bg_config", {}) or {}
+        marker = config.get("_preprocessing_npu")
+        if not isinstance(marker, dict):
+            return True
+        try:
+            managed = self.runtime.llama_cpp_managed
+            receipt = managed.npu_placement_receipt()
+            details = self._verified_background_model_details(model)
+            entry = config.get("llama_cpp", {}).get("models", {}).get(model)
+            has_receipt = isinstance(receipt, dict)
+            checks = {
+                "owned_route_receipt": has_receipt,
+                "receipt_schema": has_receipt and receipt.get("schema") == "llama-cpp-owned-openvino-npu-route/1",
+                "receipt_device": has_receipt and receipt.get("device") == "OPENVINO2",
+                "unique_device_probe": has_receipt and receipt.get("device_probe_unique") is True,
+                "runtime_version": has_receipt and receipt.get("runtime_version") == "b13871",
+                "runtime_archive": has_receipt and receipt.get("runtime_archive_sha256") == "d1e5e07be3b53592f74d4bd3c5602c9608e573ae92aa95cd23b0cb933ca3cae6",
+                "route_entry": isinstance(entry, dict),
+                "single_loaded_model": len(details) == 1 and len(rows) == 1,
+                "model_identity": (len(details) == 1 and len(rows) == 1
+                                   and details[0].get("name") == model and rows[0].get("name") == model),
+                "route_endpoint": (len(details) == 1 and isinstance(entry, dict)
+                                   and details[0].get("endpoint_url") == entry.get("url")),
+                "served_alias": (len(details) == 1 and isinstance(entry, dict)
+                                 and details[0].get("served_model") == entry.get("served_model")),
+                "owner_identity": (has_receipt and managed.process_identity() == receipt.get("process_identity")),
+            }
+            failure = next((name for name, passed in checks.items() if not passed), "verified")
+            if failure == "single_loaded_model":
+                failure = (f"single_loaded_model:{getattr(self, '_npu_inventory_diagnostic', 'unknown')}:"
+                           f"details_{len(details)}:rows_{len(rows)}")
+            self._npu_placement_diagnostic = failure
+            return failure == "verified"
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            self._npu_placement_diagnostic = f"observer_{type(exc).__name__}"
+            return False
+
     def _reject_igpu_placement(self) -> None:
         self._defer_gpu_start("native preprocessing SYCL allocation is unverified", self.profile_retry_cooldown)
         with self._lock:
@@ -1089,8 +1304,22 @@ class IdleGPUWorker:
         if not active:
             self._stop_and_release_gpu()
 
+    def _reject_npu_placement(self) -> None:
+        reason = getattr(self, "_npu_placement_diagnostic", None)
+        detail = f" ({reason})" if isinstance(reason, str) and reason != "verified" else ""
+        self._defer_gpu_start("owned OpenVINO NPU placement is unverified" + detail, self.profile_retry_cooldown)
+        with self._lock:
+            active = self._active
+        if not active:
+            self._stop_and_release_gpu()
+
     def _igpu_preprocessing_fit(self, model: str, *, resident: bool) -> bool:
         config = getattr(self, "_bg_config", {})
+        if config.get("_preprocessing_npu"):
+            # The NPU is a separate accelerator, but still shares host memory.
+            # Leave a fixed reserve for the rest of the laptop and never infer
+            # capacity from GPU/VRAM telemetry.
+            return _host_memory_admission(5 * 1024**3) is None
         marker = config.get("_preprocessing_igpu")
         if not marker:
             return True
@@ -1156,7 +1385,10 @@ class IdleGPUWorker:
         config = getattr(self, "_bg_config", {})
         cuda = bool(config.get("_preprocessing_cuda"))
         igpu = bool(config.get("_preprocessing_igpu"))
-        if not cuda and not igpu:
+        npu = bool(config.get("_preprocessing_npu"))
+        if sum((cuda, igpu, npu)) > 1:
+            return []
+        if not cuda and not igpu and not npu:
             details: list[dict[str, Any]] = self.runtime.loaded_model_details()
             return details
         if cuda and igpu:
@@ -1171,14 +1403,51 @@ class IdleGPUWorker:
         # unlike mixed mode it does not project the configured logical tag.
         inventory = self.runtime.llama_cpp.loaded_model_inventory(force_refresh=True)
         if (not isinstance(inventory, dict) or inventory.get("complete") is not True
-                or not isinstance(inventory.get("models"), list) or len(inventory["models"]) != 1):
+                or not isinstance(inventory.get("models"), list)):
+            if npu:
+                self._npu_inventory_diagnostic = "inventory_incomplete"
             return []
-        row = inventory["models"][0]
-        if (not isinstance(row, dict) or row.get("status") != "loaded"
-                or row.get("served_model") != alias or row.get("endpoint_url") != endpoint
-                or row.get("backend") != ("llama.cpp-cuda" if cuda else "llama.cpp-sycl")
-                or row.get("name") not in (alias, model) or row.get("model") != row.get("name")):
+        inventory_rows = inventory["models"]
+        if any(not isinstance(item, dict) for item in inventory_rows):
+            if npu:
+                self._npu_inventory_diagnostic = "inventory_row_shape_invalid"
             return []
+        loaded_rows = [item for item in inventory_rows if item.get("status") == "loaded"]
+        if npu:
+            states = [item.get("status") for item in inventory_rows]
+            self._npu_inventory_diagnostic = (
+                f"loaded_{sum(state == 'loaded' for state in states)}_"
+                f"unloaded_{sum(state == 'unloaded' for state in states)}_"
+                f"loading_{sum(state == 'loading' for state in states)}_"
+                f"other_{sum(state not in {'loaded', 'unloaded', 'loading'} for state in states)}"
+            )
+        # The managed router may expose dormant OOM recovery presets alongside
+        # the resident NPU preset. Ignore only explicitly unloaded rows; a
+        # second loaded, loading, failed, or unknown row remains fail-closed.
+        if (len(loaded_rows) != 1
+                or any(item.get("status") not in {"loaded", "unloaded"} for item in inventory_rows)):
+            return []
+        row = loaded_rows[0]
+        expected_backend = ("llama.cpp-openvino-npu" if npu else
+                            "llama.cpp-cuda" if cuda else "llama.cpp-sycl")
+        identity_checks = {
+            "status": isinstance(row, dict) and row.get("status") == "loaded",
+            "served_alias": isinstance(row, dict) and row.get("served_model") == alias,
+            "endpoint": isinstance(row, dict) and row.get("endpoint_url") == endpoint,
+            # The generic inventory backend comes from router mode reporting;
+            # OPENVINO2 can be mislabeled there. The owner-bound NPU receipt
+            # below is the authoritative backend proof for this route.
+            "backend": npu or (isinstance(row, dict) and row.get("backend") == expected_backend),
+            "name": isinstance(row, dict) and row.get("name") in (alias, model),
+            "model_name": isinstance(row, dict) and row.get("model") == row.get("name"),
+        }
+        if not all(identity_checks.values()):
+            if npu:
+                mismatch = ",".join(key for key, passed in identity_checks.items() if not passed)
+                self._npu_inventory_diagnostic = f"loaded_row_identity_mismatch:{mismatch}"
+            return []
+        if npu:
+            self._npu_inventory_diagnostic = "loaded_1_unloaded_only"
         return [{**row, "name": model, "model": model}]
 
     def _native_file_card_context(self, model: str, runtime: Any, config: dict[str, Any]) -> tuple[bool, int | None]:
@@ -1188,6 +1457,8 @@ class IdleGPUWorker:
         try:
             device = runtime.qualified_preprocessing_device()
             if not isinstance(device, str) or not (
+                    (config.get("_preprocessing_npu") and device == "OPENVINO2")
+                    or
                     (config.get("_preprocessing_cuda") and device == "CUDA0")
                     or (config.get("_preprocessing_igpu") and device.startswith("SYCL"))):
                 return False, None
@@ -1202,6 +1473,8 @@ class IdleGPUWorker:
             # Require the runner's measured allocation on that exact device.
             if not self._measured_sycl_placement(row, device):
                 return False, None
+        if config.get("_preprocessing_npu") and not self._npu_placement_verified(rows, model):
+            return False, None
         context = row.get("context_length")
         memory = row.get("runner_memory_effective")
         if (row.get("runner_memory_effective_state") == "observed"
@@ -1221,13 +1494,15 @@ class IdleGPUWorker:
         """A live process and an existing reservation do not prove model residency."""
         config = getattr(self, "_bg_config", {}) or {}
         igpu = bool(config.get("_preprocessing_igpu"))
+        npu = bool(config.get("_preprocessing_npu"))
         try:
-            if igpu or config.get("_preprocessing_cuda"):
+            if igpu or npu or config.get("_preprocessing_cuda"):
                 rows = self._verified_background_model_details(model)
             else:
                 rows = self.runtime.loaded_model_details(force_refresh=True)
             matches = [row for row in rows if isinstance(row, dict) and row.get("name") == model]
             verified = (len(matches) == 1 and self._igpu_placement_verified(rows, model)
+                        and self._npu_placement_verified(rows, model)
                         and self._verify_shared_fit_placement(matches[0]))
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
             verified = False
@@ -1239,6 +1514,7 @@ class IdleGPUWorker:
         model = requested_model or self.model
         if not self.supports_preprocessing_model(model):
             return False
+        npu_route = getattr(self, "_bg_config", {}).get("_preprocessing_npu") is not None
         if model == "qwen3.5:4b-q4_K_M":
             entry = getattr(self, "_bg_config", {}).get("llama_cpp", {}).get("models", {}).get(model, {})
             # The CUDA config builder registers the exact paired DFlash route,
@@ -1283,6 +1559,8 @@ class IdleGPUWorker:
                 existing = False
             if existing and shared_lease:
                 return not self._foreground_requested() and self._resident_session_verified(model)
+            if existing and npu_route:
+                return self._resident_session_verified(model)
             if not self._igpu_preprocessing_fit(model, resident=existing and getattr(self, "_resident_model", None) == model):
                 with self._lock:
                     release = self._lease and not self._active
@@ -1290,7 +1568,7 @@ class IdleGPUWorker:
                     self._stop_and_release_gpu()
                 return False
             if existing:
-                if not self.scheduler.acquire_background_gpu(0.0) or self._foreground_requested():
+                if not npu_route and (not self.scheduler.acquire_background_gpu(0.0) or self._foreground_requested()):
                     return False
                 if getattr(self, "_resident_model", self.model) == model:
                     return self._resident_session_verified(model)
@@ -1346,7 +1624,7 @@ class IdleGPUWorker:
                     except (AttributeError, KeyError, TypeError, ValueError):
                         self._release_gpu_reservation()
                         return False
-            elif not self.scheduler.acquire_background_gpu(self._idle_grace()):
+            elif not npu_route and not self.scheduler.acquire_background_gpu(self._idle_grace()):
                 with self._lock:
                     self._stats["idle_rejections"] += 1
                 return False
@@ -1370,20 +1648,23 @@ class IdleGPUWorker:
                         self._release_gpu_reservation()
                     return False
 
-                # An unrelated service cannot be safely adopted or stopped.
-                if self.runtime.is_online() and not self.runtime.managed_profile_status().get("managed"):
+                # The NPU route owns a separate llama.cpp endpoint; the generic
+                # Ollama endpoint is not its pre-load ownership signal.
+                if (not npu_route and self.runtime.is_online()
+                        and not self.runtime.managed_profile_status().get("managed")):
                     return reject_unmanaged()
                 if not self.runtime.ensure_running():
                     self._native_start_failed()
                     return False
-                # ensure_running can borrow a listener that appeared after the
-                # first probe. Do not load or unload any model without ownership.
-                if not self.runtime.managed_profile_status().get("managed"):
+                # NPU ownership is established by its dedicated ensure_running()
+                # path and is verified against the loaded model below. Other routes
+                # still require the generic managed Ollama profile before loading.
+                if not npu_route and not self.runtime.managed_profile_status().get("managed"):
                     return reject_unmanaged()
-                if self._foreground_requested():
+                if not npu_route and self._foreground_requested():
                     self.preempt_foreground()
                     return False
-                if not shared_mode and not self._cuda_preprocessing_fit(model):
+                if not shared_mode and not npu_route and not self._cuda_preprocessing_fit(model):
                     with self._lock:
                         self._last_error = "native preprocessing GPU capacity unavailable"
                         self._retry_after = time.monotonic() + self.profile_retry_cooldown
@@ -1400,8 +1681,10 @@ class IdleGPUWorker:
                 with self._lock:
                     self._model_details = [dict(item) for item in details]
                 row = next((x for x in details if str(x.get("name", "")) == model), None)
-                if not self._igpu_placement_verified(details, model):
-                    self._reject_igpu_placement()
+                placement_verified = (self._npu_placement_verified(details, model) if npu_route
+                                      else self._igpu_placement_verified(details, model))
+                if not placement_verified:
+                    self._reject_npu_placement() if npu_route else self._reject_igpu_placement()
                     return False
                 if row is None or not self._verify_shared_fit_placement(row):
                     with self._lock:
@@ -1540,6 +1823,9 @@ class IdleGPUWorker:
         self._refresh_registered_cpu_route()
         return self._ready_on_current_routes(server_online=server_online)
 
+    def npu_background_ready(self) -> bool:
+        return self._dedicated_npu_route_selected() and self.ready()
+
     def _ready_on_current_routes(self, *, server_online: bool | None) -> bool:
         if getattr(self, "_primary_structured_model_unsupported", False):
             return False
@@ -1561,13 +1847,24 @@ class IdleGPUWorker:
                          (exclusive_ready or (mode.mode == "active" and
                           (not self.scheduler.foreground_busy() or self._cpu_during_foreground_allowed()))))
         gpu_startup_blocked = self.enabled and not self._gpu_startup_candidate_ready()
+        candidate_configs = [getattr(self, "_bg_config", None)]
+        gemma_routes = getattr(self, "_gemma_route_configs", None)
+        if isinstance(gemma_routes, dict):
+            candidate_configs.extend(gemma_routes.values())
+        preprocessing_igpu_route = (
+            mode.mode == "preprocessing" and exclusive_ready
+            and any(isinstance(config, dict) and isinstance(config.get("_preprocessing_igpu"), dict)
+                    for config in candidate_configs)
+        )
+        npu_background_route = mode.mode == "active" and self._dedicated_npu_route_selected()
         if not self.model or self._stop_unconfirmed:
             return False
         if self.shared_gpu_ready():
             return True
         if not cpu_available and (not self.enabled or gpu_startup_blocked):
             return False
-        if self.scheduler.foreground_busy():
+        if (self.scheduler.foreground_busy() and not preprocessing_igpu_route
+                and not npu_background_route):
             return (mode.mode == "active" and self._cpu_during_foreground_allowed()
                     and time.monotonic() >= getattr(self, "_cpu_retry_after", 0.0))
         if cpu_available and (not self.enabled or gpu_startup_blocked):
@@ -1588,6 +1885,8 @@ class IdleGPUWorker:
                     return not self._cancel.is_set()
             elif admission != "available":
                 return cpu_available and time.monotonic() >= getattr(self, "_cpu_retry_after", 0.0)
+        if preprocessing_igpu_route or npu_background_route:
+            return not self._cancel.is_set()
         return bool(self.scheduler.foreground_idle_seconds() >= self._idle_grace())
 
     def _defer_cpu_session(self, reason: str, *, stop_unleased: bool = False) -> None:
@@ -1990,6 +2289,14 @@ class IdleGPUWorker:
             schedule(min(30.0, self._idle_release_seconds) if shared_igpu else self._idle_release_seconds)
 
     def _release_gpu_reservation(self) -> bool:
+        if getattr(self, "_bg_config", {}).get("_preprocessing_npu") is not None:
+            # The exclusive NPU server is owned by this worker, but it does not
+            # reserve or release the GPU scheduler's capacity lease.
+            self._shared_capacity_lease = None
+            with self._lock:
+                self._lease = False
+                self._shared_yield_requested = False
+            return True
         shared = getattr(self, "_shared_capacity_lease", None)
         if shared:
             if self.scheduler.release_preprocessing_gpu_capacity(shared) is not True:
@@ -2065,6 +2372,10 @@ class IdleGPUWorker:
         # started. Do not leave a stale cancellation flag behind: that would keep
         # the worker disabled forever after the foreground request completes.
         with self._setup_lock:
+            if getattr(self, "_bg_config", {}).get("_preprocessing_npu") is not None:
+                # The NPU is a separate accelerator and the accepted low-end
+                # background route may continue while foreground work uses CPU/GPU.
+                return True
             if self._qualified_cuda_selected() and getattr(self.cpu_runtime, "owner", None) is not None:
                 self._cancel.set()
                 if not self._cpu_slot.acquire(blocking=False):
@@ -2173,8 +2484,11 @@ class IdleGPUWorker:
         if schema is not None:
             fixed_input_tokens += estimate_tokens(json.dumps(schema, ensure_ascii=False, separators=(",", ":")))
         max_tokens = max(32, int(task.get("max_tokens", 320)))
-        native_file_card = bool(preprocessing and preemptible and task.get("source") == "preprocess:file-card"
-                                and (config.get("_preprocessing_cuda") or config.get("_preprocessing_igpu")))
+        npu_route = bool(config.get("_preprocessing_npu"))
+        native_file_card = bool(preprocessing and (preemptible or npu_route)
+                                and task.get("source") == "preprocess:file-card"
+                                and (config.get("_preprocessing_cuda") or config.get("_preprocessing_igpu")
+                                     or npu_route))
         resident_context = None
         if native_file_card:
             identity_verified, resident_context = self._native_file_card_context(model, runtime, config)
@@ -2185,7 +2499,7 @@ class IdleGPUWorker:
         if native_file_card:
             resident_options["fixed_resident_context_tokens"] = resident_context
         role = "file-card" if native_file_card else "background"
-        resource_device = ("gpu" if native_file_card or config.get("_preprocessing_cuda") else
+        resource_device = ("npu" if npu_route else "gpu" if native_file_card or config.get("_preprocessing_cuda") else
                            "cpu" if not preemptible else resource_device_for_model(runtime, model))
         balancer = getattr(runtime, "vram_balancer", None)
         context_budget_factor = 1.0
@@ -2352,7 +2666,7 @@ class IdleGPUWorker:
                         "error_code": "context_budget_exceeded", "terminal": True, "retryable": False,
                         "error": "Verified native context cannot fit the prepared input."}
             return {"success": False, "error": "selected context cannot fit the prepared prompt and system input"}
-        if not preemptible:
+        if not preemptible and not npu_route:
             layers = (runtime.recipe["gpu_layers"] if config.get("_preprocessing_cuda")
                       and isinstance(getattr(runtime, "recipe", None), dict) else 0)
             payload.setdefault("options", {}).update(num_gpu=layers, num_thread=getattr(self, "_cpu_threads", 1))
@@ -2368,7 +2682,7 @@ class IdleGPUWorker:
         from .execution_admission import generation_boundary, measured_usage, model_input_tokens
         generation_source = str(task.get("source", "preprocess:file-card"))
         generation_route = {**preprocessing_generation_route(generation_source),
-                            "device_kind": "gpu" if preemptible else "cpu",
+                            "device_kind": "npu" if npu_route else "gpu" if preemptible else "cpu",
                             "model": model, "model_override": True, "local_only": True}
         from .monotonic_deadline import current_deadline
         deadline = current_deadline()
@@ -2386,7 +2700,7 @@ class IdleGPUWorker:
 
         def stop() -> bool:
             return bool(
-                (self._foreground_requested() if preemptible else
+                (False if npu_route else self._foreground_requested() if preemptible else
                  not cpu_during_foreground and self._cpu_foreground_requested())
                 or (caller_cancel is not None and caller_cancel.is_set())
                 or (job_cancel is not None and job_cancel())
@@ -2585,15 +2899,41 @@ class IdleGPUWorker:
                                         "retryable": False, "error_code": "background_model_not_configured"})
                     batch_start += 1
                     continue
+                if model == "gemma4:e2b-it-qat-q4_0":
+                    from .preprocessing_low_end_route import MODEL_SHA256, route_profile_admission
+                    accepted, reason, _route = route_profile_admission(
+                        "background" if mode.mode == "active" else "preprocessing",
+                        model=model,
+                        model_sha256=MODEL_SHA256,
+                        runtime_config=self._bg_config,
+                        runtime=self.runtime,
+                    )
+                    if not accepted:
+                        all_results.append({
+                            "success": False, "preempted": True, "idle_wait": True,
+                            "operation_not_started": True, "request_not_sent": True,
+                            "retryable": True, "error_code": reason,
+                            "error": "Gemma route is not admitted for the current operational mode.",
+                        })
+                        batch_start += 1
+                        continue
                 foreground = self._foreground_requested()
-                gpu_fits = (not foreground or self.shared_gpu_ready()) and self._igpu_task_fits(tasks[batch_start], model)
+                active_config = getattr(self, "_bg_config", None) or {}
+                npu_route = active_config.get("_preprocessing_npu") is not None
+                preprocessing_igpu_route = (
+                    preprocessing is True and mode.mode == "preprocessing"
+                    and active_config.get("_preprocessing_igpu") is not None
+                )
+                gpu_fits = (npu_route or preprocessing_igpu_route or not foreground or self.shared_gpu_ready()) and self._igpu_task_fits(tasks[batch_start], model)
                 using_gpu = ((self._acquire_session(model) if model != getattr(self, "model", "") else self._acquire_session())
                              if gpu_fits and not self._qualified_cuda_selected() else False)
                 cpu_slot_acquired = False
                 using_cpu = False
                 cpu_attempted = False
-                cpu_allowed = (not self._cpu_foreground_requested()
+                cpu_allowed = (model != "gemma4:e2b-it-qat-q4_0"
+                               and (not self._cpu_foreground_requested()
                                or (not self._qualified_cuda_selected() and self._cpu_during_foreground_allowed()))
+                               )
                 if not using_gpu and cpu_allowed and self._cpu_slot.acquire(blocking=False):
                     cpu_slot_acquired = True
                     cpu_attempted = True
@@ -2634,7 +2974,7 @@ class IdleGPUWorker:
                                       error=f"background GPU and CPU fallback unavailable: {reason}")
                     all_results.extend(dict(result) for _ in work)
                     continue
-                if using_gpu and self._foreground_requested():
+                if using_gpu and not npu_route and not preprocessing_igpu_route and self._foreground_requested():
                     self.preempt_foreground()
                     all_results.extend([{"success": False, "preempted": True, "error": "foreground work pending"} for _ in work])
                     continue
@@ -2654,7 +2994,7 @@ class IdleGPUWorker:
                             runtime=self.runtime if using_gpu else self.cpu_runtime,
                             policy=self.policy if using_gpu else self.cpu_policy,
                             config=self._bg_config if using_gpu else self._cpu_config,
-                            preemptible=using_gpu,
+                            preemptible=using_gpu and not npu_route and not preprocessing_igpu_route,
                             preprocessing=preprocessing,
                         )
                     except Exception:
@@ -2706,7 +3046,7 @@ class IdleGPUWorker:
                     if cpu_slot_acquired:
                         self._cpu_slot.release()
                     self._schedule_idle_release()
-            if using_gpu and self._foreground_requested():
+            if using_gpu and not preprocessing_igpu_route and self._foreground_requested():
                 self.preempt_foreground()
             all_results.extend([r or {"success": False, "error": "background worker returned no result"} for r in results])
             if any(r and _background_outcome_uncertain(r) for r in results):

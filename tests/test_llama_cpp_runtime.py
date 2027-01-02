@@ -479,6 +479,18 @@ class LlamaCppRuntimeTests(unittest.TestCase):
         self.assertEqual(snapshot["models"][0]["name"], "candidate")
         self.assertEqual(snapshot["models"][0]["backend"], "llama.cpp-cuda")
         self.assertEqual(snapshot["models"][0]["served_model"], "fp4-alias")
+
+    def test_auto_without_configured_models_reports_complete_empty_inventory(self):
+        from local_ai_hub.llama_cpp import LlamaCppRouter
+
+        router = LlamaCppRouter({"llama_cpp": {"mode": "auto", "models": {}}})
+        snapshot = router.loaded_model_inventory()
+
+        self.assertTrue(snapshot["complete"])
+        self.assertIs(snapshot["backend_available"], False)
+        self.assertEqual(snapshot["backends"], {})
+        self.assertEqual(snapshot["models"], [])
+        self.assertEqual(snapshot["errors"], {})
         self.assertNotIn("other", snapshot["endpoint_status"])
 
     def test_runner_effective_memory_projects_observed_weight_placement(self):
@@ -2307,6 +2319,31 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             self.assertNotIn("--models-memory-margin", unsupported)
             self.assertNotIn("--models-memory-margin", runtime._router_start_args(
                 Path("llama-server.exe"), 12438, "none", frozenset({"--models-memory-margin"}),
+            ))
+
+    def test_isolated_igpu_preprocessing_enables_runner_memory_reporting_when_supported(self):
+        from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+
+        with tempfile.TemporaryDirectory() as temp:
+            config = {"server": {"state_dir": temp}, "llama_cpp": {
+                "mode": "on", "backend": "auto",
+                "models": {"gemma": {"context_length": 8192}},
+            }}
+            isolated = LlamaCppManagedRuntime({
+                **config, "_preprocessing_igpu": {"model_dir": temp},
+            })
+            ordinary = LlamaCppManagedRuntime(config)
+            supported = frozenset({"--models-memory-margin"})
+            args = isolated._router_start_args(Path("llama-server.exe"), 12439, "SYCL0", supported)
+            self.assertEqual(args[-2:], ["--models-memory-margin", "1"])
+            self.assertNotIn("--models-memory-margin", isolated._router_start_args(
+                Path("llama-server.exe"), 12439, "SYCL0", frozenset(),
+            ))
+            self.assertNotIn("--models-memory-margin", isolated._router_start_args(
+                Path("llama-server.exe"), 12439, "none", supported,
+            ))
+            self.assertNotIn("--models-memory-margin", ordinary._router_start_args(
+                Path("llama-server.exe"), 12439, "SYCL0", supported,
             ))
 
     def test_isolated_cuda_preprocessing_enables_existing_runner_memory_reporting(self):

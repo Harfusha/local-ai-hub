@@ -505,6 +505,32 @@ def test_background_gpu_acquisition_empty_verified_inventory(tmp_path):
         scheduler.close()
 
 
+def test_background_gpu_acquisition_allows_auto_with_no_configured_models(tmp_path):
+    """Auto mode with no model map is an empty route graph, not an outage."""
+    import time
+
+    inventory = lambda **_kwargs: {
+        "complete": True, "backend_available": False, "backends": {},
+        "errors": {}, "models": [],
+    }
+    config = {
+        "server": {"state_dir": str(tmp_path)},
+        "ollama": {"enabled": False},
+        "llama_cpp": {"mode": "auto", "models": {}},
+        "basalt": {"enabled": False},
+        "smart_ollama": {"enabled": False},
+    }
+    scheduler = AffinityScheduler(SimpleNamespace(loaded_model_inventory=inventory), config)
+    try:
+        with scheduler._cond:
+            scheduler._last_foreground_activity = time.monotonic() - 100
+        assert scheduler.acquire_background_gpu(min_idle_seconds=0) is True
+        assert scheduler._background_gpu_lease is True
+        assert scheduler.release_background_gpu() is True
+    finally:
+        scheduler.close()
+
+
 def test_background_gpu_keeps_intentional_cpu_moe_offload():
     worker = IdleGPUWorker.__new__(IdleGPUWorker)
     worker._closed = False

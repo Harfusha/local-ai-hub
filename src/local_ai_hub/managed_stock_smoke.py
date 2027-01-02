@@ -208,6 +208,7 @@ _SUPPORTED_LLAMA_SERVER_PROFILES = frozenset({
     "gemma-cpu-short-4k",
     "gemma-notebook-arc-ov-4096",
     "gemma-notebook-arc-ov-16384",
+    "gemma-notebook-npu-ov-4096",
     "qwen-cuda-short-q4-dflash2-n7",
 })
 
@@ -276,6 +277,23 @@ def _openvino_integrated_device_matches(output: str, selected: str) -> bool:
                 and not re.search(r"\b(?:cpu|npu|neural|ai boost)\b", key)):
             integrated.append(device)
     return integrated == [selected.upper()]
+
+
+def _openvino_npu_selector_matches(output: str, selected: str) -> bool:
+    """Require one unambiguous listed Intel NPU at the exact OpenVINO selector."""
+    if (type(output) is not str or len(output) > 1_000_000 or selected != "OPENVINO2"):
+        return False
+    rows = []
+    for line in output.splitlines():
+        match = re.fullmatch(r"\s*(OPENVINO[0-9]+):\s*(.*)", line, re.I)
+        if match:
+            rows.append((match[1].upper(), match[2].strip()))
+    if (not rows or any(not name for _, name in rows)
+            or len({device for device, _ in rows}) != len(rows)):
+        return False
+    npus = [device for device, name in rows
+            if "intel" in name.casefold() and re.search(r"\b(?:npu|neural|ai boost)\b", name, re.I)]
+    return npus == ["OPENVINO2"]
 
 
 def _append_flag(argv: list[str], supported: frozenset[str], flag: str, value: Any) -> None:
@@ -413,6 +431,24 @@ class SelectedStockLlamaServerCommandFactory:
             if not _openvino_integrated_device_matches(self.device_probe(executable, expected_env), "OPENVINO1"):
                 raise ManagedStockSmokeError("managed_stock_smoke_openvino_device_unverified")
             _append_flag(argv, supported, "--device", "OPENVINO1")
+            _append_flag(argv, supported, "--reasoning", "off")
+            environment = tuple(sorted(expected_env.items()))
+        if profile_id == "gemma-notebook-npu-ov-4096":
+            expected_env = {"GGML_OPENVINO_DEVICE": "NPU"}
+            if (runtime.get("accelerator") != "openvino-npu"
+                    or runtime.get("revision") != "10bca5f4060f04e1841e6d40a8161a193834b123"
+                    or execution.get("native_device") != "OPENVINO2"
+                    or execution.get("process_local_env") != expected_env
+                    or route.get("context_length") != 4096
+                    or route.get("cache_type_k") != "f16" or route.get("cache_type_v") != "f16"
+                    or route.get("context_shift") is not False
+                    or execution.get("max_output_tokens") is not None
+                    or execution.get("truncate") is not False
+                    or execution.get("quality_status") != "accepted_unqualified"):
+                raise ManagedStockSmokeError("managed_stock_smoke_openvino_npu_profile_invalid")
+            if not _openvino_npu_selector_matches(self.device_probe(executable, expected_env), "OPENVINO2"):
+                raise ManagedStockSmokeError("managed_stock_smoke_openvino_npu_device_unverified")
+            _append_flag(argv, supported, "--device", "OPENVINO2")
             _append_flag(argv, supported, "--reasoning", "off")
             environment = tuple(sorted(expected_env.items()))
 

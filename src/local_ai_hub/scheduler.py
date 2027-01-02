@@ -3645,9 +3645,16 @@ class AffinityScheduler:
                     # zero configured backends is different from an outage.
                     # Do not waive strict inventory for a configured, offline
                     # or borrowed foreground endpoint.
+                    llama_config = self.config.get("llama_cpp", {})
+                    llama_mode = llama_config.get("mode")
+                    llama_models = llama_config.get("models")
+                    no_configured_foreground_llama = (
+                        llama_mode == "off"
+                        or (llama_mode == "auto" and isinstance(llama_models, dict) and not llama_models)
+                    )
                     no_foreground_backend = (
                         self.config.get("ollama", {}).get("enabled") is False
-                        and self.config.get("llama_cpp", {}).get("mode") == "off"
+                        and no_configured_foreground_llama
                         and self.config.get("basalt", {}).get("enabled", False) is False
                         and self.config.get("smart_ollama", {}).get("enabled", False) is False
                     )
