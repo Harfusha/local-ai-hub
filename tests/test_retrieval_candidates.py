@@ -10,6 +10,7 @@ import pytest
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.laya_training_collector import LayaTrainingCollector
 from local_ai_hub.model_pipeline import ModelPipelineStore
+from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
 from local_ai_hub.retrieval_candidates import (
     RetrievalCandidateStore,
     observation_identity,
@@ -489,3 +490,81 @@ def test_reviewed_python_indentation_pair_exports_without_false_conflict(tmp_pat
         assert exported[0]["label_source"] == "human_reviewed"
     finally:
         policy.close()
+
+
+def test_registered_clone_family_counts_once_for_split_and_keeps_shared_partition(tmp_path):
+    family = str(uuid.uuid4())
+    roots = [
+        _enrolled_clone(tmp_path / "clone-a", family, "src/alpha.py", "def alpha(): return 101"),
+        _enrolled_clone(tmp_path / "clone-b", family, "src/beta.py", "def beta(): return 202"),
+    ]
+    other_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+    roots.extend([
+        _enrolled_clone(tmp_path / "clone-c", other_ids[0], "src/gamma.py", "def gamma(): return 303"),
+        _enrolled_clone(tmp_path / "clone-d", other_ids[1], "src/delta.py", "def delta(): return 404"),
+    ])
+    groups = [retrieval_project_group_id(root) for root in roots]
+    assert groups[0] == groups[1]
+    assert len(set(groups[:3])) == 2
+
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    queries = [
+        "Which orchard uses rain gauges?",
+        "How does compiler handle UTF-16 escapes?",
+        "What caused cobalt pigment to fade?",
+        "Where is the lighthouse above tidal turbines?",
+    ]
+    positives = [
+        "The hillside orchard measures spring rainfall before pruning apple branches.",
+        "A compiler decodes UTF-16 escape sequences before tokenizing identifiers.",
+        "Cobalt pigment fades when antique murals receive direct ultraviolet light.",
+        "A lighthouse overlooks tidal turbines beside the northern coast.",
+    ]
+    negatives = [
+        "A wooden sailboat drifted past a snowy harbor at sunrise.",
+        "Granite lighthouse windows face powerful tidal turbines.",
+        "The accounting ledger records unpaid invoices from winter deliveries.",
+        "A violin maker selected maple for the instrument's carved body.",
+    ]
+
+    def add_example(index):
+        group = groups[index]
+        sample = {
+            "task_types": ["embedding"],
+            "group_id": group,
+            "contract_version": "synthetic-v1",
+            "model_version": "synthetic-fixture",
+            "provenance": {
+                "source": "synthetic-fixture",
+                "source_id": f"clone-{index}",
+                "group_id_scheme": "project-id-sha256-v1",
+                "repository_sha256": group,
+            },
+            "input": {
+                "query": queries[index],
+                "candidate_ids": [f"positive-{index}", f"negative-{index}"],
+                "candidate_texts": [positives[index], negatives[index]],
+            },
+        }
+        record = store.record(sample, capture_authorized=True)
+        store.transition(record["record_id"], "normalized", {"normalizer": "fixture"})
+        store.transition(record["record_id"], "candidate", {"selection": "fixture"})
+        store.transition(record["record_id"], "approved", {
+            "reviewer": "fixture",
+            "reason": "synthetic split test",
+            "label": "positive",
+        })
+
+    for index in range(3):
+        add_example(index)
+    with pytest.raises(ValueError, match="at least three independent groups"):
+        store.build_manifest(task_type="embedding")
+
+    add_example(3)
+    data = store.build_manifest(task_type="embedding")
+    validate_pipeline_manifest(data, task_type="embedding")
+    by_id = {row["sample"]["provenance"]["source_id"]: row for row in data["examples"]}
+    assert len(by_id) == 4
+    assert by_id["clone-0"]["group_id"] == by_id["clone-1"]["group_id"] == groups[0]
+    assert by_id["clone-0"]["split"] == by_id["clone-1"]["split"]
+    assert {row["split"] for row in by_id.values()} == {"train", "dev", "test"}
