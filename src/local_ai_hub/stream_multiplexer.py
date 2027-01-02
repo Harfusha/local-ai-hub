@@ -62,12 +62,11 @@ class _StreamItem:
     iterator: Iterator[Any]
     token: CancellationToken
     created_at: float = field(default_factory=time.time)
+    current_weight: int = 0
 
-    # For max-heap ordering in heapq (negate priority)
-    def __lt__(self, other: _StreamItem) -> bool:
-        if self.priority != other.priority:
-            return self.priority > other.priority  # Higher priority comes first
-        return self.created_at < other.created_at
+    @property
+    def weight(self) -> int:
+        return max(1, self.priority + 1)
 
 
 class StreamMultiplexer:
@@ -76,6 +75,7 @@ class StreamMultiplexer:
     def __init__(self, preempt_background_on_interactive: bool = True):
         self.preempt_background_on_interactive = preempt_background_on_interactive
         self._lock = threading.Lock()
+        self._next_lock = threading.Lock()
         self._streams: Dict[str, _StreamItem] = {}
         self._active_tokens: Dict[str, CancellationToken] = {}
 
@@ -122,38 +122,35 @@ class StreamMultiplexer:
             return len(self._streams)
 
     def next_token(self) -> Optional[Tuple[str, Any]]:
-        """Yield next token/chunk from the highest priority active stream.
-        
-        Returns:
-            Tuple of (task_id, chunk) or None if all streams exhausted.
-        """
-        with self._lock:
-            if not self._streams:
-                return None
+        """Yield one chunk using smooth priority-weighted fair scheduling."""
+        # Iterators are not generally safe for simultaneous next() calls.
+        with self._next_lock:
+            with self._lock:
+                for task_id, stream in tuple(self._streams.items()):
+                    if stream.token.is_cancelled():
+                        self._streams.pop(task_id, None)
+                        self._active_tokens.pop(task_id, None)
+                if not self._streams:
+                    return None
 
-            # Sort active streams by priority (highest first)
-            sorted_streams = sorted(self._streams.values())
-
-        for stream in sorted_streams:
-            if stream.token.is_cancelled():
-                # Cleanup cancelled stream
-                with self._lock:
-                    self._streams.pop(stream.task_id, None)
-                    self._active_tokens.pop(stream.task_id, None)
-                continue
+                total_weight = sum(stream.weight for stream in self._streams.values())
+                for stream in self._streams.values():
+                    stream.current_weight += stream.weight
+                stream = max(self._streams.values(), key=lambda item: item.current_weight)
+                stream.current_weight -= total_weight
 
             try:
                 chunk = next(stream.iterator)
                 return stream.task_id, chunk
             except StopIteration:
-                # Stream finished
                 with self._lock:
-                    self._streams.pop(stream.task_id, None)
-                    self._active_tokens.pop(stream.task_id, None)
+                    if self._streams.get(stream.task_id) is stream:
+                        self._streams.pop(stream.task_id, None)
+                        self._active_tokens.pop(stream.task_id, None)
             except Exception as e:
                 logger.warning("Stream %s raised error: %s", stream.task_id, e)
                 with self._lock:
-                    self._streams.pop(stream.task_id, None)
-                    self._active_tokens.pop(stream.task_id, None)
-
-        return None
+                    if self._streams.get(stream.task_id) is stream:
+                        self._streams.pop(stream.task_id, None)
+                        self._active_tokens.pop(stream.task_id, None)
+            return None

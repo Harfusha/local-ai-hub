@@ -1,5 +1,6 @@
 """Unit tests for Pre-emptive Stream Multiplexing and Fast Cancellation."""
 
+import threading
 import time
 from local_ai_hub.stream_multiplexer import (
     PRIORITY_BACKGROUND,
@@ -36,11 +37,11 @@ def test_stream_priority_ordering() -> None:
         if res:
             chunks.append(res)
 
-    # Interactive tokens must be yielded before batch tokens finish
+    # Interactive priority gets more turns, while batch work cannot starve.
     interactive_chunks = [c for tid, c in chunks if tid == "user_prompt"]
     assert len(interactive_chunks) == 3
-    # The first 3 emitted items should be from interactive stream
-    assert [tid for tid, _ in chunks[:3]] == ["user_prompt", "user_prompt", "user_prompt"]
+    assert chunks[0][0] == "user_prompt"
+    assert any(tid == "batch_1" for tid, _ in chunks[:3])
 
 
 def test_preemption_of_background_stream() -> None:
@@ -83,3 +84,58 @@ def test_explicit_cancellation() -> None:
     assert token.reason == "User pressed Stop"
     assert multiplexer.active_stream_count() == 0
     assert multiplexer.next_token() is None
+
+
+def test_priority_weighted_schedule_prevents_starvation() -> None:
+    multiplexer = StreamMultiplexer(preempt_background_on_interactive=False)
+    multiplexer.register_stream("background", _infinite_stream("bg"), priority=PRIORITY_BACKGROUND)
+    multiplexer.register_stream("batch", _infinite_stream("batch"), priority=PRIORITY_BATCH)
+    multiplexer.register_stream("interactive", _infinite_stream("interactive"), priority=PRIORITY_INTERACTIVE)
+
+    counts = {"background": 0, "batch": 0, "interactive": 0}
+    for _ in range(60):
+        task_id, _ = multiplexer.next_token()
+        counts[task_id] += 1
+
+    assert counts == {"background": 10, "batch": 20, "interactive": 30}
+
+
+def test_concurrent_next_calls_serialize_iterator_advancement() -> None:
+    multiplexer = StreamMultiplexer(preempt_background_on_interactive=False)
+
+    def slow_stream():
+        time.sleep(0.02)
+        yield 1
+        yield 2
+
+    multiplexer.register_stream("slow", slow_stream(), priority=PRIORITY_INTERACTIVE)
+    barrier = threading.Barrier(3)
+    results = []
+
+    def read_next() -> None:
+        barrier.wait()
+        results.append(multiplexer.next_token())
+
+    threads = [threading.Thread(target=read_next) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    barrier.wait()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(results) == [("slow", 1), ("slow", 2)]
+
+
+def test_stream_error_removes_only_failed_stream() -> None:
+    multiplexer = StreamMultiplexer(preempt_background_on_interactive=False)
+
+    def broken_stream():
+        raise RuntimeError("stream failed")
+        yield None
+
+    multiplexer.register_stream("broken", broken_stream(), priority=PRIORITY_INTERACTIVE)
+    multiplexer.register_stream("batch", _finite_stream("batch", 1), priority=PRIORITY_BATCH)
+
+    assert multiplexer.next_token() is None
+    assert multiplexer.active_stream_count() == 1
+    assert multiplexer.next_token() == ("batch", "batch_0")
