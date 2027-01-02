@@ -75,7 +75,9 @@ The same job can be queued with `enqueue-decision` and run with
 `run-decision-cpu --allow-cpu-training` through the shared CLI. Both commands
 require the same absolute manifest, limits, output root and output directory,
 role, seed and optional `--include-tfidf`, `--include-stumps`, `--include-mlp` and `--include-hybrid` settings. The output root must be
-inside `C:/AI/models`. The queued policy and output identity are checked again
+inside `C:/AI/models`. For operator-reviewed local data, pass the same absolute
+`--teacher-quality` evidence JSON file to both commands (the existing pinned
+teacher-quality contract applies). The queued policy and output identity are checked again
 at execution. A successful CPU job remains unqualified and inactive. Nomic defaults to CPU.
 
 Use the existing Decision and Nomic enqueue helpers for those roles. For

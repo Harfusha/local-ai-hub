@@ -375,7 +375,7 @@ class SharedTrainingService:
             for spec in decision_selection_specs:
                 spec = {**spec, "manifest": json.loads(json.dumps(spec["manifest"], allow_nan=False))}
                 register_selected_decision(self.orchestrator, **spec, teacher_quality=quality_by_role.get(spec["role"]))
-                digest, recipe, _, destination, _ = _contract(**spec)
+                digest, recipe, _, destination, _ = _contract(**spec, teacher_quality=quality_by_role.get(spec["role"]))
                 approved, role = spec["manifest"], spec["role"]
                 guard(recipe["trainer"], lambda job, a=approved, r=role:
                       _decision_teacher_preflight(job, a, r, quality_by_role.get(r)))

@@ -71,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
         for field in ("manifest", "limits", "role", "output-root", "output-dir"):
             decision.add_argument(f"--{field}", required=True)
         decision.add_argument("--seed", type=int, default=17)
+        decision.add_argument("--teacher-quality", help="Pinned teacher quality evidence JSON for reviewed data")
         decision.add_argument("--include-tfidf", action="store_true")
         decision.add_argument("--include-stumps", action="store_true")
         decision.add_argument("--include-mlp", action="store_true")
@@ -85,24 +86,30 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("pipeline database does not exist")
         # This CLI never grants GPU admission. A host-owned service must do so.
         spec = None
+        quality = None
         if args.command in ("enqueue-decision", "run-decision-cpu"):
             if args.command == "run-decision-cpu" and not args.allow_cpu_training:
                 raise ValueError("explicit CPU training permission required")
             spec = _decision_spec(args)
+            if args.teacher_quality:
+                quality = json.loads(_absolute(args.teacher_quality).read_bytes())
+                if not isinstance(quality, dict):
+                    raise ValueError("Decision teacher quality must be a JSON object")
         def admit(request):
             trainer = request.get("recipe", {}).get("trainer", "")
             return (request.get("phase") == "dispatch" and getattr(args, "allow_cpu_training", False)
                     and ((args.command == "run-nomic-cpu" and trainer == "embedding_nomic_contrastive")
                          or (args.command == "run-decision-cpu" and trainer.startswith("decision_selected:"))))
         service = SharedTrainingService(database, admit=admit,
-            decision_selection_specs=(spec,) if spec is not None and args.command == "run-decision-cpu" else ())
+            decision_selection_specs=(spec,) if spec is not None and args.command == "run-decision-cpu" else (),
+            decision_teacher_quality={spec["role"]: quality} if quality is not None else None)
         if args.command == "enqueue-nomic":
             result = enqueue_nomic_contrastive(service.orchestrator, args.job_id,
                 _absolute(args.manifest), dataset_path=_absolute(args.dataset),
                 approved_manifest_path=_absolute(args.approved))
         elif args.command == "enqueue-decision":
             from .selected_decision_adapter import enqueue_selected_decision
-            result = enqueue_selected_decision(service.orchestrator, args.job_id, **spec)
+            result = enqueue_selected_decision(service.orchestrator, args.job_id, **spec, teacher_quality=quality)
         elif args.command == "enqueue-preprocessing":
             result = enqueue_shared_preprocessing(service.orchestrator, args.job_id,
                 target=args.target, manifest=_absolute(args.manifest), approved=_absolute(args.approved),
