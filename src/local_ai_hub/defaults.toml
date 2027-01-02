@@ -153,11 +153,7 @@ spec = 8
 resident_budget_gib = 6
 ram_cap_bytes = 10000000000
 vram_cap_bytes = 13958643712
-# Physical RAM reserve protects the OS; model weights use the separate GPU VRAM budget.
-physical_ram_reserve_mib = 512
-# Commit reserve covers Windows commit and native host spill capacity.
-commit_reserve_mib = 6144
-ram_reserve_mib = 512
+ram_reserve_mib = 6144
 vram_reserve_mib = 2048
 allow_tools = false
 allow_images = false
