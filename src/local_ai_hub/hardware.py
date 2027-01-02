@@ -1218,11 +1218,6 @@ def native_only_cuda_text_plan(detected: dict[str, Any]) -> dict[str, Any]:
                 "ollama_subagents": _advisory_profiles(fast, fast, fast)}}
 
 
-# Compatibility import for older setup extensions. This is the same resource-only
-# planner; it does not read or select a hardware profile.
-native_only_text_profile = native_only_cuda_text_plan
-
-
 # Compatibility names for older setup extensions. Both delegate to the
 # resource-only planners and do not read or select a hardware profile.
 native_text_profile = native_cuda_text_routes
