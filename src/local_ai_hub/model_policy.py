@@ -828,52 +828,8 @@ class ModelExecutionPolicy:
                 return settings.get(name, default)
             return getattr(settings, name, default)
 
-        # An explicit choice can equal the host default. Keep the project
-        # prompt in that case, but do not select a different profile model.
-        profile_name = "" if preserve_model else str(setting("model_profile") or "").strip().lower()
-        if str(role or "").strip().lower() == "max":
-            return model, clean
-        role_key = {
-            "background": "background_code",
-            "background_code": "background_code",
-            "fast": "fast_code",
-            "fast_code": "fast_code",
-            "draft_code": "draft_code",
-            "opencode": "opencode",
-            "smart": "heavy_code",
-            "heavy": "heavy_code",
-            "heavy_code": "heavy_code",
-            "reasoning": "reasoning",
-            "general": "general",
-            "vision": "vision",
-        }.get(str(role or "").strip().lower())
-        if role_key is None:
-            matching_roles = [key for key, value in self.models.items() if str(value or "") == str(model or "")]
-            role_key = matching_roles[0] if len(matching_roles) == 1 else None
-
-        if profile_name in {"cpu", "integrated", "low", "balanced", "medium", "high", "max"} and role_key:
-            from .hardware import profile_overrides
-
-            hardware = self.config.get("_hardware", {})
-            current_profile = str(
-                (hardware.get("profile") if isinstance(hardware, dict) else "")
-                or self.config.get("hardware", {}).get("profile", "balanced")
-                or "balanced"
-            ).strip().lower()
-            if current_profile == "auto":
-                current_profile = "balanced"
-            current_models = profile_overrides(current_profile, hardware if isinstance(hardware, dict) else {}).get("models", {})
-            project_models = profile_overrides(profile_name, hardware if isinstance(hardware, dict) else {}).get("models", {})
-            configured_model = str(self.models.get(role_key, "") or "")
-            if (
-                profile_name != current_profile
-                and configured_model
-                and str(model or "") == configured_model
-                and configured_model == str(current_models.get(role_key, "") or "")
-                and project_models.get(role_key)
-            ):
-                model = str(project_models[role_key])
-                clean["model"] = model
+        # Legacy project model_profile values cannot select or replace a route.
+        # Explicit role/model selection is resolved by the caller before policy.
 
         prefix = setting("system_prompt_prefix")
         if isinstance(prefix, str) and prefix.strip():

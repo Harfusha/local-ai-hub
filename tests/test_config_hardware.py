@@ -148,17 +148,18 @@ def test_hardware_inventory_is_deferred_for_all_transport_configs(
         encoding="utf-8",
     )
     cfg = load_config(path, probe_hardware=probe_hardware)
-    assert calls == (["cpu"] if probe_hardware else [])
-    assert cfg["_hardware"]["profile"] == "cpu"
+    assert calls == (["auto"] if probe_hardware else [])
     if not probe_hardware:
         assert cfg["_hardware"]["inventory_deferred"] is True
+        assert "profile" not in cfg["_hardware"]
     else:
+        assert cfg["_hardware"]["profile"] == "cpu"
         assert cfg["_hardware"]["inventory_marker"] == "detected"
     assert (cfg["models"]["fast_code"] == "tuned:test") is (probe_hardware and auto_tune)
 
 
 @pytest.mark.parametrize("requested_profile", ["high", "HIGH"])
-def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: Path, monkeypatch, requested_profile):
+def test_transport_config_ignores_saved_profile_for_default_model_selection(tmp_path: Path, monkeypatch, requested_profile):
     from local_ai_hub import hardware
 
     calls = []
@@ -166,12 +167,8 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
     def detect(_profile):
         raise AssertionError("transport config must not probe hardware")
 
-    def overrides(profile, detected):
-        calls.append((profile, detected))
-        return {
-            "features": {"search_summaries": True},
-            "models": {"general": "must-not-apply"},
-        }
+    def overrides(*_args):
+        pytest.fail("deferred inventory cannot select a default model")
 
     monkeypatch.setattr(hardware, "detect_hardware", detect)
     monkeypatch.setattr(hardware, "profile_overrides", overrides)
@@ -188,14 +185,12 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
     cfg = load_mcp_config(path)
 
     assert "local_semantic_analysis" not in cfg["features"]
-    assert cfg["features"]["search_summaries"] is True
-    assert cfg["models"]["general"] != "must-not-apply"
-    assert calls == [("high", {"profile": "high", "inventory_deferred": True})]
+    assert cfg["models"]["general"] == "fixture"
+    assert calls == []
     from local_ai_hub.features import FeatureSet
 
     features = FeatureSet.from_config(cfg)
-    # A configured profile permits manual model selection, but does not qualify
-    # the automatic semantic route without execution evidence.
+    # An explicit route is available independent of the legacy saved profile.
     assert {"reason", "review", "second_opinion"} <= set(features.supported_task_actions())
     for capability, expected_available in (
         ("semantic_analysis", True),
@@ -216,7 +211,7 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
 
 @pytest.mark.parametrize("profile", ("cpu", "integrated"))
 @pytest.mark.parametrize("explicit_model", (False, True))
-def test_auxiliary_only_profiles_publish_same_deferred_and_full_task_surface(tmp_path, monkeypatch, profile, explicit_model):
+def test_auxiliary_inventory_preserves_routes_and_inspection_access(tmp_path, monkeypatch, profile, explicit_model):
     from local_ai_hub import hardware
     from local_ai_hub.features import FeatureSet
 
@@ -241,7 +236,7 @@ def test_auxiliary_only_profiles_publish_same_deferred_and_full_task_surface(tmp
     deferred = load_mcp_config(path)
     assert calls == []
     full = load_config(path, include_capability_evidence=False)
-    assert calls == [profile]
+    assert calls == ["auto"]
     roles = tuple(PROFILE_OVERRIDES[profile]["models"])
     for key in roles:
         assert deferred["models"][key] == full["models"][key] == ("explicit:test" if key == "general" and explicit_model else "")
@@ -253,12 +248,13 @@ def test_auxiliary_only_profiles_publish_same_deferred_and_full_task_surface(tmp
         assert features.operation_enabled("local_ai_task", "status")
         assert features.operation_enabled("local_ai_task", "cancel")
         assert features.preprocessing and features.laya_enabled
-        assert cfg["models"]["embedding"] == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
+        assert cfg["models"]["embedding"] == "nomic-ai/nomic-embed-text-v2-moe"
         assert "reranker" not in cfg["models"]
         assert cfg["ollama_subagents"]["enabled"] is False
         assert not any(item["model"] for item in cfg["ollama_subagents"]["profiles"].values())
     if explicit_model:
-        assert FeatureSet(deferred).supported_task_actions() == FeatureSet(full).supported_task_actions()
+        assert FeatureSet(deferred).operation_enabled("local_ai_task", "assist")
+        assert FeatureSet(full).operation_enabled("local_ai_task", "assist")
 
 
 def test_transport_config_does_not_guess_profile_features_for_auto(tmp_path: Path, monkeypatch):
@@ -280,7 +276,8 @@ def test_transport_config_does_not_guess_profile_features_for_auto(tmp_path: Pat
 
     cfg = load_config(path, probe_hardware=False)
 
-    assert cfg["_hardware"]["profile"] == "auto"
+    assert cfg["_hardware"]["inventory_deferred"] is True
+    assert "profile" not in cfg["_hardware"]
     assert "local_semantic_analysis" not in cfg["features"]
 
 
@@ -360,9 +357,13 @@ def test_native_cuda_profile_is_selected_without_overwriting_explicit_models(tmp
     assert explicit["llama_cpp"].get("managed_with_ollama") is not True
 
 
-def test_cpu_profile_respects_supported_model_roles(tmp_path: Path):
+def test_legacy_cpu_profile_does_not_override_observed_model_roles(tmp_path: Path, monkeypatch):
+    from local_ai_hub import hardware
+    monkeypatch.setattr(hardware, "detect_hardware", lambda *_args, **_kwargs: {
+        "gpus": [], "ram": {"total_gb": 32}, "npus": [],
+    })
     cfg = _config(tmp_path)
-    assert cfg["_hardware"]["profile"] == "cpu"
+    assert "profile" not in cfg["_hardware"]
     expected = ""
     for role in ("background_code", "fast_code", "general"):
         assert cfg["models"][role] == expected
@@ -394,8 +395,9 @@ def test_small_hardware_profiles_select_single_sized_text_model(profile, vram, r
     assert effective["models"]["reasoning"] == effective["models"]["opencode"] == model
     assert effective["models"]["heavy_code"] == model
     assert effective["scheduler"]["max_loaded_models"] == 1
-    assert effective["models"]["vision"] == PROFILE_OVERRIDES[profile]["models"]["vision"]
-    assert effective["preprocessing"]["model"] == PROFILE_OVERRIDES[profile]["preprocessing"]["model"]
+    alternate_label = profile_overrides("max", detected)
+    assert alternate_label["models"] == effective["models"]
+    assert alternate_label["preprocessing"] == effective["preprocessing"]
 
 
 @pytest.mark.parametrize("gpus,ram,gpu_enabled", [
@@ -436,12 +438,12 @@ def test_hardware_profiles_do_not_use_preprocess_model_for_inference(profile: st
 
 
 @pytest.mark.parametrize("profile", ("cpu", "integrated", "low", "balanced", "medium", "high", "max"))
-def test_every_nvidia_profile_keeps_auto_retrieval_routes(profile: str) -> None:
+def test_legacy_nvidia_profile_labels_keep_low_vram_nomic_on_cpu(profile: str) -> None:
     overrides = profile_overrides(
         profile,
         {"gpus": [{"vendor": "nvidia", "vram_mb": 4 * 1024}], "ram": {"total_gb": 32}},
     )
-    assert overrides["models"].get("embedding_device", "auto") == "auto"
+    assert overrides["models"]["embedding_device"] == "cpu"
     assert "reranker_device" not in overrides["models"]
 
 
@@ -452,9 +454,10 @@ def test_auxiliary_auto_routing_preserves_shipped_trained_models(npus):
                 "npus": npus, "ram": {"total_gb": 32}}
     overlay = profile_overrides("high", detected)
     models = overlay["models"]
-    assert "embedding" not in models and "reranker" not in models
-    assert models["embedding_backend"] == "auto"
-    assert models["embedding_device"] == "auto"
+    assert models["embedding"] == "nomic-ai/nomic-embed-text-v2-moe"
+    assert models["embedding_backend"] == "llama_cpp"
+    assert models["embedding_device"] == "cpu"
+    assert "reranker" not in models
     assert overlay["openvino"]["enabled"] is True
 
 
@@ -481,7 +484,7 @@ def test_profile_selection_thresholds():
 
 
 @pytest.mark.parametrize("profile", ("high", "max"))
-def test_16gb_nvidia_profiles_bound_parallelism_and_keep_auto_retrieval(profile: str):
+def test_16gb_nvidia_legacy_profiles_preserve_nomic_route(profile: str):
     overrides = profile_overrides(
         profile,
         {"gpus": [{"vendor": "nvidia", "vram_mb": 16_303}], "ram": {"total_gb": 32}},
@@ -493,7 +496,7 @@ def test_16gb_nvidia_profiles_bound_parallelism_and_keep_auto_retrieval(profile:
     assert overrides["ollama"]["kv_cache_type"] == "q4_0"
     assert overrides["llama_cpp"]["cache_type_k"] == "q4_0"
     assert overrides["llama_cpp"]["cache_type_v"] == "q4_0"
-    assert overrides["models"].get("embedding_device", "auto") == "auto"
+    assert overrides["models"]["embedding_device"] == "cpu"
     assert "reranker_device" not in overrides["models"]
     assert overrides["model_execution"]["smart"]["context_tokens"] == 65_536
     assert overrides["model_execution"]["smart"]["parallel"] == 1
@@ -519,9 +522,9 @@ def test_config_rejects_flash_off_with_quantized_value_cache():
             "models": {"coder": {"url": "http://127.0.0.1:12438", "served_model": "coder", "flash_attention": "off"}},
         }})
 
-def test_high_profile_without_nvidia_does_not_force_cuda_retrieval():
+def test_saved_high_profile_without_nvidia_keeps_nomic_on_cpu():
     overrides = profile_overrides("high", {"gpus": [], "ram": {"total_gb": 32}})
-    assert "embedding_device" not in overrides["models"]
+    assert overrides["models"]["embedding_device"] == "cpu"
     assert "reranker_device" not in overrides["models"]
 
 
@@ -681,8 +684,8 @@ def test_trained_auxiliary_defaults_identical_on_all_profiles(tmp_path, monkeypa
     assert (prep["draft_model"], prep["refiner_model"], prep["model"]) == ("", "", expected_prep)
     assert prep["compact_semantic"]
     assert prep["enabled"] and not prep["cascade_enabled"] and not prep["disable_llm_card_synthesis"]
-    assert cfg["laya"]["enabled"] and cfg["laya"]["runtime"]["hf_repo_id"] == "Harfusha/local-ai-hub-laya-run-expanded"
-    assert cfg["models"]["embedding"] == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
+    assert cfg["laya"]["enabled"] and cfg["laya"]["runtime"]["hf_repo_id"] == ""
+    assert cfg["models"]["embedding"] == "nomic-ai/nomic-embed-text-v2-moe"
     assert "reranker" not in cfg["models"]
     assert cfg["features"]["preprocessing"] and cfg["features"]["rag"]
     assert FeatureSet.from_config(cfg).preprocessing
@@ -771,7 +774,7 @@ def test_explicit_preprocessing_override_remains_authoritative(tmp_path, monkeyp
     assert cfg["background_gpu"]["cpu_fallback_enabled"] is True
     assert cfg["laya"]["enabled"] and cfg["features"]["preprocessing"]
     assert cfg["features"]["rag"] and "reranker" not in cfg["features"]
-    assert cfg["models"]["embedding_device"] == "auto"
+    assert cfg["models"]["embedding_device"] == "cpu"
     # The explicit model remains configured even when its dedicated GPU is absent.
     # This model must not silently move to the integrated adapter.
     model = cfg["preprocessing"]["model"]

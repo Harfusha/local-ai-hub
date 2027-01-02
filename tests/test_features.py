@@ -45,6 +45,29 @@ def test_legacy_profile_metadata_does_not_gate_repo_or_task_actions(monkeypatch)
     assert not low.operation_enabled("local_ai_work", "submit")
 
 
+def test_project_model_profile_does_not_replace_configured_role_model(monkeypatch):
+    from local_ai_hub import hardware
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+
+    calls = []
+    def overrides(name, _detected):
+        calls.append(name)
+        return {"models": {"fast_code": "configured-fast" if name == "low" else "profile-selected"}}
+
+    monkeypatch.setattr(hardware, "profile_overrides", overrides)
+    policy = ModelExecutionPolicy({
+        "hardware": {"profile": "low"},
+        "_hardware": {"profile": "low"},
+        "models": {"fast_code": "configured-fast"},
+    })
+    model, payload = policy.apply_project_settings(
+        "configured-fast", {"model": "configured-fast"},
+        settings={"model_profile": "max"}, role="fast",
+    )
+    assert model == "configured-fast" and payload["model"] == "configured-fast"
+    assert calls == []
+
+
 class TestFeatureSetDefaults:
     def test_explicitly_disabled_model_backend_is_off(self):
         fs = FeatureSet({"ollama": {"enabled": False}})
@@ -1093,7 +1116,7 @@ def test_forced_workstation_profile_cannot_enable_text_defaults_on_aux_only_hard
 
 
 @pytest.mark.parametrize("profile", ["cpu", "integrated", "low", "balanced", "medium"])
-def test_embedding_profile_uses_exact_nomic_cpu_route_below_high(profile):
+def test_legacy_profile_labels_do_not_change_exact_nomic_device_route(profile):
     from local_ai_hub.hardware import profile_overrides
 
     hardware = {"platform": "win32", "arch": "AMD64", "ram": {"total_gb": 32},
@@ -1102,7 +1125,7 @@ def test_embedding_profile_uses_exact_nomic_cpu_route_below_high(profile):
     models = profile_overrides(profile, hardware)["models"]
     assert models["embedding"] == "nomic-ai/nomic-embed-text-v2-moe"
     assert models["embedding_backend"] == "llama_cpp"
-    assert models["embedding_device"] == "cpu"
+    assert models["embedding_device"] == "cuda:0"
     assert models["embedding_digest"] == "a6546bdf4e46288c93d79e6292bbdd8efa7ca87c242a8e60afa9cbacdc641471"
 
 
@@ -1152,5 +1175,5 @@ def test_forced_upper_profile_preserves_supported_discrete_or_apple_unified_defa
 def test_deferred_inventory_does_not_claim_known_aux_only_topology():
     from local_ai_hub.hardware import profile_overrides
 
-    # Missing inventory is not evidence that no physical GPU is available.
-    assert profile_overrides("high", {"ram": {"total_gb": 32}})["models"]["general"] == "qwen3.5:2b-q4_K_M"
+    # Missing inventory cannot qualify a hardware-specific default route.
+    assert profile_overrides("high", {"ram": {"total_gb": 32}})["models"]["general"] == ""

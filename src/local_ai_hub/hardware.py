@@ -870,13 +870,9 @@ def measured_meteor_lake_igpu(detected: dict[str, Any]) -> bool:
 
 
 def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Build defaults from observed resources; ignore saved profile labels."""
     import copy
-    profile_name = profile_name if profile_name in PROFILE_OVERRIDES else "balanced"
-    result = copy.deepcopy(PROFILE_OVERRIDES[profile_name])
-    result.setdefault("preprocessing", {})["warm_basalt_model"] = ""
-    result.setdefault("preprocessing", {})["exclusive"] = dict(
-        EXCLUSIVE_PREPROCESSING_LIMITS.get(profile_name, EXCLUSIVE_PREPROCESSING_LIMITS["balanced"])
-    )
+    del profile_name  # retained only for source compatibility with older callers
     detected = detected if isinstance(detected, dict) else {}
     ram_dict = detected.get("ram")
     ram_dict = ram_dict if isinstance(ram_dict, dict) else {}
@@ -889,6 +885,13 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
         ram_gb = 0.0
     gpus_list = detected.get("gpus")
     gpus = [g for g in gpus_list if isinstance(g, dict)] if isinstance(gpus_list, list) else []
+    observed = ram_gb > 0 and isinstance(gpus_list, list)
+    profile_name = choose_profile(gpus, ram_gb) if observed else "cpu"
+    result = copy.deepcopy(PROFILE_OVERRIDES[profile_name])
+    result.setdefault("preprocessing", {})["warm_basalt_model"] = ""
+    result.setdefault("preprocessing", {})["exclusive"] = dict(
+        EXCLUSIVE_PREPROCESSING_LIMITS.get(profile_name, EXCLUSIVE_PREPROCESSING_LIMITS["cpu"])
+    )
     # Hardware inventory and provider selection are separate. The portable
     # fallback uses real Ollama model tags; exact pinned MiniCPM/Qwen GGUF routes
     # are planned only by native_cuda_text_routes on a compatible CUDA host.
@@ -909,17 +912,14 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
         and type(nvidia[0].get("vram_mb")) is int
         and nvidia[0]["vram_mb"] >= _LOW_PREPROCESS_CUDA_MIN_MIB
     )
-    observed = ram_gb > 0
-    # A forced profile label or provider opt-in cannot create a capable text
-    # accelerator. Missing inventory is not proof of an auxiliary-only host;
-    # preserve actual discrete and supported Apple unified configurations.
+    # Missing inventory is not proof of an auxiliary-only host; preserve actual
+    # discrete and supported Apple unified configurations.
     auxiliary_only_topology = (
-        isinstance(gpus_list, list) and unified_mb == 0
+        isinstance(gpus_list, list) and bool(gpus_list) and unified_mb == 0
         and all(isinstance(gpu, dict) and gpu.get("integrated") is True for gpu in gpus_list)
     )
-    # A forced foreground tier must not inflate the default exclusive CPU
-    # workload on a proven shared-memory-only notebook. Leave explicit later
-    # configuration overrides and the independent model slot policy untouched.
+    # Constrain the default exclusive CPU workload on a proven shared-memory-only
+    # notebook. Leave explicit later overrides and independent slot policy untouched.
     if auxiliary_only_topology and gpus and ram_gb >= 16:
         exclusive = result["preprocessing"]["exclusive"]
         for key in ("max_projects", "cpu_workers"):

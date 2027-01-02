@@ -1260,43 +1260,23 @@ def load_config(
     # Hardware tuning is an overlay on defaults, then user/runtime overrides.
     # This makes the stock install portable while keeping every knob overridable.
     hardware_cfg = deep_merge(deep_merge(defaults.get("hardware", {}), user.get("hardware", {})), runtime.get("hardware", {}))
-    requested_profile = str(hardware_cfg.get("profile", "auto")).lower()
     try:
         if not probe_hardware:
             # Transport clients read explicit policy/settings without per-client
             # device subprocesses. The shared server owns automatic tuning and
             # model selection; its default full probe/overlay is unchanged.
-            detected = {"profile": requested_profile, "inventory_deferred": True}
-            if bool(hardware_cfg.get("auto_tune", True)):
-                from .hardware import PROFILE_OVERRIDES, profile_overrides
-
-                if requested_profile in PROFILE_OVERRIDES:
-                    profile = profile_overrides(requested_profile, detected)
-                    features = profile.get("features", {})
-                    if isinstance(features, dict):
-                        hardware_overlay["features"] = features
-                    if requested_profile in {"cpu", "integrated"}:
-                        # Auxiliary-only profiles have no default text generation
-                        # role, independent of physical discovery. Leaving the
-                        # shipped workstation role names here advertised assist
-                        # and other semantic actions that the full probe disables.
-                        # Do not pick a provider/model from deferred inventory;
-                        # apply only these static role defaults. User/runtime
-                        # selections still override them below, just as on probe.
-                        hardware_overlay["models"] = PROFILE_OVERRIDES[requested_profile]["models"]
-                        advisory = profile.get("ollama_subagents")
-                        if isinstance(advisory, dict):
-                            hardware_overlay["ollama_subagents"] = advisory
-                    defaults = deep_merge(defaults, hardware_overlay)
+            # Deferred inventory cannot select default models. Saved hardware.profile
+            # remains in merged config for migration, but explicit routes stay intact.
+            detected = {"inventory_deferred": True}
         else:
             from .hardware import detect_hardware, profile_overrides
-            detected = detect_hardware(requested_profile)
+            detected = detect_hardware("auto")
             effective = deep_merge(deep_merge(defaults, user), runtime)
             from .fp4_capabilities import configured_model_provider, static_fp4_routes
             provider = configured_model_provider(effective)
             detected["fp4_model_routes"] = static_fp4_routes(detected, provider)
             if bool(hardware_cfg.get("auto_tune", True)):
-                hardware_overlay = profile_overrides(str(detected.get("profile", "balanced")), detected)
+                hardware_overlay = profile_overrides("auto", detected)
                 # Explicit user/provider and per-role model settings always win.
                 # Mixed native defaults are selected only on a compatible host
                 # whose operator selected Ollama, without overriding its roles.
@@ -1346,7 +1326,7 @@ def load_config(
                             hardware_overlay = deep_merge(hardware_overlay, {"models": selected})
                 defaults = deep_merge(defaults, hardware_overlay)
     except Exception as exc:
-        detected = {"profile": requested_profile, "detection_error": type(exc).__name__}
+        detected = {"detection_error": type(exc).__name__}
 
     data: dict[str, Any] = expand_active(deep_merge(deep_merge(defaults, user), runtime))
     # Checkpoint manifests describe one selected snapshot. Merging their keys
@@ -1449,19 +1429,12 @@ def load_config(
 
 
 def load_mcp_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
-    """Resolve MCP policy and one host snapshot without starting the Hub daemon.
+    """Resolve MCP policy without a per-client device probe or evidence load.
 
-    MCP capability evidence is host-bound. Explicit profile selection skips the
-    normal full config probe, so capture the physical host once at MCP startup
-    while retaining the operator-selected profile and its feature gates.
+    Saved hardware profile labels are migration data only. Deferred clients use
+    profile-independent shipped defaults and explicit user/runtime routes.
     """
-    config = load_config(path, probe_hardware=False, include_capability_evidence=False)
-    if config["_hardware"]["profile"] == "auto":
-        return load_config(path, include_capability_evidence=False)
-    # Host identity is only needed for explicit evidence inspection. Ordinary
-    # MCP startup must not probe hardware because old evaluations exist.
-    config["_mcp_host_snapshot_attempted"] = False
-    return config
+    return load_config(path, probe_hardware=False, include_capability_evidence=False)
 
 
 def refresh_mcp_host_snapshot(config: dict[str, Any]) -> bool:
