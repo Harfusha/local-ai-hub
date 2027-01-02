@@ -1,62 +1,81 @@
 # Model distribution
 
-The repository configures the inference artifacts below. Treat repository names
-as configured sources, not proof that downloads are reachable or weights are
-already installed. Current revisions, filenames and integrity checks live in
-[defaults.toml](../src/local_ai_hub/defaults.toml) and the
-[distribution registry](../src/local_ai_hub/model_distribution.py); avoid copying
-hashes into another configuration or relying on an old documentation table.
+Use the current source catalog and effective host configuration, not an old
+default table. A repository, pinned digest or configured model ID identifies a
+candidate; none proves that its bytes are installed, the requested device can
+run it, or a workload has passed qualification. Current artifact identity and
+recipe declarations live in [selected stock packs](../src/local_ai_hub/selected_stock_packs.py)
+and [defaults.toml](../src/local_ai_hub/defaults.toml).
+The optional [GGUF distribution registry](../src/local_ai_hub/model_distribution.py)
+is currently empty; it is not the native managed stock catalog.
 
-## Configured artifacts
+## Current role and artifact policy
 
-| Role | Configured repository | Artifact and loading path |
+| Role | Selected identity or policy | Distribution and qualification |
 |---|---|---|
-| Laya decisions | `Harfusha/local-ai-hub-laya-run-expanded` | Pinned local checkpoint, loaded lazily for an eligible typed decision; read-only runtime status does not load it. |
-| Embedding | `nomic-ai/nomic-embed-text-v2-moe` | Exact local Nomic Embed Text v2 MoE Q5_K_M GGUF, 256 dimensions; the only supported embedding identity. |
-| Reranker | `BAAI/bge-reranker-v2-m3` | Official stock BGE v2 M3 CrossEncoder, resolved when the reranker loads. |
-| Preprocessing, dGPU | `ggml-org/Qwen3.5-4B-GGUF` plus the paired DFlash2 draft | Exact Q4_K_M target and Q4_K_M draft; n7, Q4_0 K/V, short 4k or long 64k profile. |
-| Preprocessing, weak hardware | `ggml-org/gemma-4-E2B-it-qat-GGUF` | Gemma E2B QAT Q4_0; CPU fallback candidate. Arc iGPU promotion remains gated on exact b13840/OpenVINO and 16k acceptance. |
+| Typed Decision | Deterministic baseline, then an eligible classical CPU Decision artifact. | Neural Laya Decision checkpoints are retired. Legacy Laya field/API names are compatibility surfaces, not a reason to provision a checkpoint. Real training requires reviewed local data; qualification and activation are separate. |
+| Embedding | Nomic Embed Text v2 MoE Q5_K_M GGUF, 256 dimensions; one selected model identity. | Logical model `nomic-ai/nomic-embed-text-v2-moe`; artifact source `nomic-ai/nomic-embed-text-v2-moe-GGUF`. Managed llama.cpp CPU is the shipped fallback/default; a CUDA route is a separate exact hardware-bound candidate. |
+| Retrieval ranking | Deterministic hybrid fusion; lexical fallback is degraded and used only when the retrieval contract permits it. | Neural reranker retired; do not install BGE or another cross-encoder for this role. |
+| Preprocessing, discrete GPU | `ggml-org/Qwen3.5-4B-GGUF` Q4_K_M plus the exact paired DFlash2 Q4_K_M draft. | Managed CUDA short 4k and long 64k recipe candidates, n7 and Q4_0 K/V; select by actual workload and fit, not a named hardware tier. |
+| Preprocessing, constrained hardware | `google/gemma-4-E2B-it-qat-q4_0-gguf` E2B QAT Q4_0. | CPU fallback and exact Arc/OpenVINO stock candidates. NPU/iGPU support on any vendor is a qualification question, not blanket support or a blanket ban from one failed Intel trial. |
+| Foreground Fast / primary / Max | Selected MiniCPM5 NVFP4+DSpark (Basalt), Qwen4 35B STQ3 (Basalt), and Mistral95 IQ2_XXS (Magnitude) identities. | Pinned references in [model tiers](../src/local_ai_hub/model_tiers.py), not stock install recipes or active defaults. Max is a model role, not a hardware tier; its exact configured Magnitude route and current admission are required. |
+| Vision | Qwen3.5 9B NVFP4 and matching projector. | Stock candidate with a partial quality gap; actual model, projector, runtime, KV and reserve fit plus workload qualification are required before advertising execution. |
 
-The preprocessing models remain separate from foreground roles. Nomic is the
-only embedding space; failed or unavailable Nomic must not fall through to a
-different model or index namespace. Older sections below record historical
-evaluations and installations; they do not override these selected model
-identities or prove current activation. Laya and reranker descriptions remain
-separate roles and are outside this three-model runtime selection.
-See [model capabilities](MODEL_CAPABILITIES.md) for hardware-profile defaults,
-provider gates and quality floors. Ollama is disabled by default; a configured
-tag does not enable or start it.
+The operating order is deterministic preparation and validation, classical ML
+when qualified, then AI where the remaining work warrants it. Preprocessing,
+retrieval, foreground and vision are distinct roles. Preserve the Nomic model
+identity and configured 256-dimensional space: a backend or vector-space
+change needs its own qualification and index migration, never silent BGE
+fallback, mixed-vector reuse or truncation. For the notebook, retain the
+qualified CPU path when available; other vendor-supported iGPU/NPU candidates
+require exact device, runtime, operator/precision, placement, resource and
+quality proof. Failed or unavailable acceleration can fall back to an
+independently qualified CPU route. OpenVINO/ROCm/Metal/SYCL and vendor-specific
+support declarations do not establish GGUF interoperability.
+
+Prefer official Basalt where its exact platform, artifact, resources and
+quality qualify; consider Magnitude for materially oversized candidates only
+where its actual placement/offload plan and measured quality qualify. Neither
+provider is a prerequisite for general hardware support. Use an independently
+qualified native fallback when specialized providers do not fit. Vulkan and
+PAI-Basalt are not selected distribution routes. See
+[hardware defaults](HARDWARE_MODEL_DEFAULTS.md) and the current [feature](../src/local_ai_hub/features.py) and
+[operation contracts](../src/local_ai_hub/operation_contracts.py) for execution boundaries.
 
 ## Downloads, cache and integrity
 
-The selected local model manifests and runtime receipts are documented in the
-[selected pack runbook](SELECTED_MODEL_PACK_RUNBOOK.md). Prepared local
-manifests are host-bound candidates, not portable release packages. No
-cross-host installer or public distribution is claimed until a versioned
-capability manifest, verified artifact provenance, safe staging, rollback and
-owner qualification exist.
+Use [selected pack runbook](SELECTED_MODEL_PACK_RUNBOOK.md) for managed native
+manifests, staging, receipts, qualification and activation. For an unmatched
+host or missing role recipe, run the existing advisory discovery command with
+an input containing the role and `"candidate_catalog":"selected_stock_models"`:
 
-`models.allow_hf_downloads` defaults to `false`; missing Hugging Face weights
-stay cache-only until an operator explicitly enables provisioning. Enabling the
-setting permits network access for missing configured artifacts. An existing
-cache can satisfy first use without a download.
+```text
+python -m tools.recipe_discovery --input request.json
+```
 
-Setup no longer provisions the neural Laya Decision checkpoint. Decision can use
-qualified classical CPU artifacts on demand. Legacy Laya checkpoint settings
-may remain in older configurations; do not use them to provision Decision weights.
+With no supplied hardware snapshot it detects the local inventory. The plan
+separates signed compatible recipes, unqualified candidate declarations,
+missing capability/backend evidence and theoretical vendor alternatives.
+Fast, primary and Max currently report their exact selected role/backend gap
+even when the stock candidate list is empty; this is not an executable
+recipe or a download request. Confirm exact artifact and runtime closure,
+physical fit and measured workload before staging or selecting a route.
 
-Hugging Face checkpoint resolution uses the configured pinned revision and
-expected file hashes. Downloaded preprocessing GGUF files are verified against
-the registry before registration and cached under the configured model/state
-location. A checksum mismatch rejects the artifact. An already registered
-Ollama tag can be reused without re-downloading the GGUF when Ollama can read
-its model metadata. This check does not attest all the installed model bytes.
+`models.allow_hf_downloads` and `features.pull_models_during_setup` default to
+`false`. A configured tag or repository does not authorize network
+acquisition, start Ollama, or register a model. Missing artifacts remain
+unavailable until separately approved provisioning. Reuse an existing cache
+only within its verified identity and integrity contract. The installer and
+managed runtime own exact artifact verification, safe staging, rollback and
+actual runtime readiness. Do not copy model weights, compiled device caches
+or state databases between hosts as if those proved compatibility.
 
-The relevant runtime must also be installed, such as `local-nlp` for the
-configured embedding/reranker path. The trained GGUF registration path requires
-a configured, available Ollama provider. Follow
-[installation](INSTALLATION.md) and inspect actual runtime status before treating
-a model as usable. The runtime and download settings are separate controls.
+Setup does not provision the retired neural Decision checkpoint or a neural
+reranker. Qualified classical CPU Decision artifacts and managed Nomic or
+preprocessing candidates use their own existing training, installation and
+runtime paths. Local NLP/OpenVINO dependencies do not themselves install or
+qualify a model. Follow [installation](INSTALLATION.md) and the proper role
+runbook rather than the optional Ollama GGUF registration path by default.
 
 ## Evaluation and provenance
 
@@ -66,7 +85,7 @@ outputs against a fixed held-out dataset and record the exact artifact,
 provider, hardware, revision and evaluation command. See
 [model training](MODEL_TRAINING.md) for the workflow.
 
-### Reranker decision, 2026-12-24
+### Historical reranker comparison (2026-12-24; retired role)
 
 Matched CUDA FP32 evaluation compared stock BGE with the retired fine-tuned
 checkpoint on 104 fixed queries (1,376 candidate pairs). Stock achieved 84.6%
@@ -77,19 +96,17 @@ Pair throughput was 172.4 versus 170.9 pairs/s, with the same 2.44 GiB of
 framework-reserved GPU memory. The code fixture is exploratory, not a
 verified independent training split; public source qrels are separate.
 
-AdamPC now serves stock BGE v2 M3 through its existing Hub install: the
-restart completed, the live reranking endpoint selected the correct source
-candidate and reported Torch/CUDA, and the retired exact local cache was
-removed only after that proof. Embedding and Laya were unchanged. The notebook
-requires separate runtime and NPU verification before removing its old cache.
+At that checkpoint, AdamPC served stock BGE v2 M3 through its existing Hub
+install: the restart completed, the live reranking endpoint selected the correct
+source candidate and reported Torch/CUDA, and the retired exact local cache was
+removed only after that proof. Embedding and Laya were unchanged at the time.
+This observation is not a current deployment instruction.
 
-Next: compare GTE multilingual (306M), mMiniLM multilingual (118M, including
-vendor OpenVINO INT8) and Jina multilingual (278M, official ONNX) with stock
-using the frozen source-anchored validation and hold-out candidate lists and
-public qrels. Record separate Czech/code and hard semantic relevance results,
-latency, RAM and actual backend; do not promote by parameter count or vendor
-scores. Keep the independently judged training pipeline available, but never
-train on automatic scores captured from the model being evaluated.
+The historical follow-up proposed GTE multilingual (306M), mMiniLM multilingual
+(118M, including vendor OpenVINO INT8) and Jina multilingual (278M, official
+ONNX). That exploration was superseded by retirement of the neural reranker.
+Retain the independent relevance judgments for retrieval evaluation, not as an
+instruction to provision or benchmark another cross-encoder.
 
 Earlier reported model scores, the old hash table and publication notes remain
 in the [historical distribution snapshot](history/2026-12-01-model-distribution.md).
@@ -97,7 +114,7 @@ They describe earlier evaluations and do not choose today's default profile or
 validate a new installation. Check the distributed model's own license and model
 card when redistributing an artifact.
 
-### Basalt explicit native prompt chunk (AdamPC)
+### Historical Basalt explicit native prompt chunk (AdamPC)
 
 The exact Qwen4 35B-A3B STQ3 pack on AdamPC passed isolated 131,072- and
 262,144-token native context settings with NVFP4 KV, spec 8, resident budget

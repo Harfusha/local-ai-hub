@@ -1,38 +1,107 @@
-# Local model defaults by hardware
+# Local model defaults by hardware capability
 
-Updated 2026-12-27. This document states the desired hardware profile policy and current measured reference; the [development status](DEVELOPMENT_STATUS.md) tracks work in progress. Operator choices override automatic defaults. CPU-only / integrated defaults are auxiliary + deterministic, not autonomous coding. Underloaded devices may run additional explicitly configured models, but unavailable capabilities must not be advertised.
+Updated 2027-01-02. Current policy is capability-driven model selection,
+not fixed Low/Balanced/Medium/High/Max hardware profiles. Fast, primary and
+Max are model roles. [hardware.py](../src/local_ai_hub/hardware.py)
+`profile_overrides()` builds candidate defaults from observed resources and
+ignores the saved profile label; [config.py](../src/local_ai_hub/config.py)
+retains legacy CPU/integrated migration preferences and explicit operator
+overrides. Older labels may remain in config, UI or historical records; they
+are not execution or quality proof.
 
-## Selected three-model runtime profiles (current source direction)
+## Current selection and installer policy
 
-This section supersedes older default recommendations later in this file for
-these three roles. Source configuration and native benchmark evidence do not
-prove Hub activation.
+1. Detect actual OS/architecture, process ISA, individual accelerator and
+   driver/runtime capability, dedicated VRAM, shared/unified memory and
+   available physical/commit headroom. Unknown is not absent, zero or
+   supported. Do not sum unrelated device memory or treat an APU's shared
+   memory aperture as dedicated VRAM.
+2. Use the existing capability recipe planner to prefill a proposal for the
+   operator **before** downloads. The requested 4–32 GiB sizing bands are
+   planning guidance; current source uses observed inventory/resource
+   thresholds and vendor-specific topology, not a completed universal
+   per-band qualification matrix. Explicit settings remain authoritative.
+3. Prefer deterministic data preparation/validation, then qualified classical
+   ML, then AI. An ordinary local operation requires the applicable feature,
+   configured exact role/provider, actual task capability, token/context fit
+   and current resource/owner admission. Advertise only what is available;
+   cheap deterministic work remains independent of foreground model fit.
+4. Prefer official Basalt when its exact NVIDIA/platform/driver/runtime and
+   artifact qualify, then consider Magnitude for materially oversized
+   candidates with measured placement/offload fit. Neither is required on
+   other hardware; use a compatible qualified native CPU/CUDA/ROCm/Metal/SYCL
+   or vendor-supported runtime. Vulkan and PAI-Basalt are not selected
+   routes. Published STQ 6/8/12/16/24 GiB pack names are candidates, not a
+   performance or activation guarantee.
+5. The planner distinguishes a declared candidate, a compatible qualified
+   receipt, missing evidence and unsupported/unknown hardware. When the
+   stock catalog has no recipe, use [recipe discovery](MODEL_DISTRIBUTION.md#downloads-cache-and-integrity)
+   for the exact selected role/backend gap and next evidence step; never
+   invent a stock pack, install or launch from an advisory plan.
+   Vision independently requires the complete model, projector, runtime,
+   KV/cache and reserve fit plus actual quality/device qualification.
 
-| Role | Selected model | Runtime profile | Current qualification boundary |
-|---|---|---|---|
-| Embedding | Nomic Embed Text v2 MoE Q5_K_M, 256 dimensions | `llama.cpp` CPU on weak/integrated hardware; CUDA0 only on one named Windows AMD64 NVIDIA GPU. NPU and iGPU are not automatic candidates. | CPU measured 24.84 normalized documents/s on the notebook with 24/24 exact vector/rank checks and about 530 MB RSS. CUDA reference about 240 documents/s. Each backend requires its own paired query/document receipts and index namespace; no cross-device index reuse is assumed. |
-| dGPU preprocessing | Qwen3.5 4B Q4_K_M + DFlash2 Q4_K_M | Exact pair, n7, Q4_0 K/V; 4k short profile for balanced/medium and 64k long profile for high/max. | Existing quality and long-context receipts remain valid. Two-slot native smoke passed HTTP and basic outputs, but did not qualify Hub concurrency or production activation. Managed admission remains owner-receipt gated. |
-| Weak-HW preprocessing | Gemma E2B QAT Q4_0 | CPU fallback candidate; Arc iGPU only after exact b13840/OpenVINO 2026.5.1 and 16k acceptance. | Older Arc 4k receipt and warm cache are evidence only. NPU remains disabled after semantic failures. No 16k production qualification is recorded here. |
+The existing portable default selector is still a configuration heuristic:
+dedicated-memory thresholds of 4/6/9/12 GiB (with the corresponding host RAM
+checks), and Apple unified-memory thresholds of 16/24 GiB, nominate bounded
+text candidates from existing role maps. Observed shared-memory-only hosts
+without a qualified dedicated/unified route default to auxiliary work.
+Native CUDA text planning, Basalt pack selection and actual current admission
+are separate capability checks. These thresholds do not force a model,
+download or feature based on a legacy label.
 
-The requested Gemma policy is NPU during foreground work and qualified iGPU
-when idle or in preprocessing mode. Current source has no Gemma NPU generation
-provider, and neither its NPU quality nor the b13840 16k iGPU gate has passed;
-the policy therefore remains unactivated. Existing active-owner, Gaming,
-memory-admission and fallback checks remain required.
+## Current selected role policy
 
-## Current AdamPC rollout checkpoint (27 December 2026)
+| Role | Selected identity / device policy | Qualification boundary |
+|---|---|---|
+| Embedding | Nomic Embed Text v2 MoE Q5_K_M, 256 dimensions. Shipped llama.cpp CPU default; the notebook CPU route is preferred. A compatible CUDA candidate is a separate route on a proven device. | Historical notebook CPU 24.84 normalized docs/s, 24/24 vector/rank checks and about 530 MB RSS; AdamPC CUDA about 240 docs/s in its distinct historical run. These are isolated reference results, not current activation. No cross-device/index reuse without independent qualification and migration. |
+| Retrieval | Deterministic hybrid retrieval/ranking; degraded lexical fallback where permitted. | Neural reranker retired. Do not select BGE or a second embedding family as silent fallback. |
+| Decision | Deterministic server baseline plus qualified classical CPU artifact for typed decisions. | Setup no longer provisions retired neural Laya weights; compatibility names remain. Unqualified or missing Decision artifacts preserve the deterministic baseline, not a neural/NPU fallback. |
+| Preprocessing | Qwen3.5 4B Q4_K_M + exact DFlash2 Q4_K_M pair (n7, Q4_0 K/V) on qualified discrete GPU; Gemma E2B QAT Q4_0 constrained-hardware candidate. Stock Qwen 4k/64k and Arc 4k/16k recipes are separate candidates. | Select actual workload/context, exact accelerator and memory fit. NPU/iGPU for background work where vendor/runtime/model operator/precision and workload qualify; CPU fallback when unavailable or failed and independently eligible. A failed Intel NPU or iGPU run is not a universal rejection of that device class. |
+| Foreground Fast / primary / Max | Pinned selected MiniCPM5 NVFP4+DSpark, Qwen4 35B STQ3 (Basalt), Mistral95 IQ2_XXS (Magnitude) references. | [model tiers](../src/local_ai_hub/model_tiers.py) defines these references without a hardware profile. Current stock recipe catalog has no Fast/primary/Max entries; capability discovery reports their missing backend evidence. Do not assume compatible or installed. |
+| Vision | Separate Qwen3.5 9B NVFP4 with exact projector candidate. | The stock route remains a partial-quality candidate. Require complete resource fit, actual model/runtime qualification and enabled vision before exposing execution. |
 
-This checkpoint supersedes older routing/residency statements below where they differ. It records configured intent and evidence, not an installed release or completed hardware qualification.
+The current source matrix covers Windows/Linux/macOS and vendor/topology
+candidates independently. In particular, AMD APU shared memory without NPU
+is not automatically a dedicated GPU, AMD discrete ROCm/HIP and Apple Metal
+require their own native proof, and Intel/other documented iGPU/NPU candidates
+must be tested for the exact graph/model/precision. No GGUF portability or
+qualification is implied merely by vendor support. More memory can enable
+more capable candidates and larger contexts, but a capability threshold
+cannot replace an actual route or current admission.
+
+Automatic training capture remains off by default. Explicit personal,
+registered project enrollment can capture typed Decision features without
+authorizing code/text retrieval. Teacher proposals are unapproved; reviewed
+grouped data, actual qualification and separate activation are needed.
+See [model training](MODEL_TRAINING.md).
+
+## Historical evidence and superseded recommendations
+
+Everything below records dated experiments, prior settings, and proposals as
+they existed in December 2026. A prior Qwen4B two-slot native smoke passed HTTP
+and basic outputs but did not qualify Hub concurrency or production activation.
+The earlier Arc 4k receipt and warm cache were evidence only; the then-required
+b13840/OpenVINO 2026.5.1 16k acceptance was not recorded. Preserve the
+measurements, identities and failures, but **do not use the historical profile tables, Laya/reranker/BGE
+references, Vulkan observations, rollout instructions or "default" labels as
+current installer/model-selection policy.** The current sections above and
+the effective source/runtime take precedence. No device status, install or
+qualification is inferred from this archive.
+
+### AdamPC rollout checkpoint (27 December 2026)
+
+This historical checkpoint recorded then-configured intent and evidence, not an installed release or current hardware qualification.
 
 - Qwen4 35B-A3B STQ3: configured eligible Basalt general/Smart/Max/OpenCode at 262,144 tokens with NVFP4 KV. The earlier real 128k NVFP4 run completed 26 of 27 tasks (20 correct; one incomplete loop). A 256k native placement plan is not inference proof: the last managed cold attempt admitted the plan but the owned server exited before generation. Diagnose startup after the next managed update; retain exact native fallback and no claim of 256k success.
 - MiniCPM5 15B-A2.5B DSpark: a dedicated fast plain-text Basalt route was saved in the runtime override on 27 December, with 65,536 tokens, FP16 KV, spec8, and explicit native Q4 fallback. This override has **not** been activated or witnessed through the ordinary delegated route. The historical plain-text quality and speed evidence does not qualify tool/schema/vision work or experimental lower KV. Existing structured/background routes remain unchanged.
 - GPU preprocessing: the existing canonical Qwen3.5 4B Q4_K_M GGUF and dedicated CUDA route target 65,536 tokens with Q4_0 K/V. The prior shorter-context result is not proof of this new managed path; verify the ordinary worker and durable card. Do not fetch a duplicate model just to register this role.
 - Mistral95 IQ2_XXS: historical Magnitude run produced 14 exact of 16 completed cases, 17 attempted overall (including failed or incomplete cases); the remaining 11 frozen cases require a safe exclusive model window. It is not a production/default model recommendation. Basalt MXFP4 uses a different artifact and protocol, so throughput is not directly interchangeable.
-- AdamPC and notebook are intentionally offline. No new native inference or driver/accelerator qualification since disconnection. The next steps are the managed Hub update with exact runtime readback, followed by one bounded ordinary-route witness per Mini/Qwen/4B and the remaining Mistral cases only with measured headroom. Keep the existing notebook NPU/iGPU auxiliary policy, no main LLM by default. Lower precision is promoted only with matched quality and reliability evidence.
+- AdamPC and notebook were offline at that checkpoint. No new native inference or driver/accelerator qualification had occurred since disconnection. The next steps are the managed Hub update with exact runtime readback, followed by one bounded ordinary-route witness per Mini/Qwen/4B and the remaining Mistral cases only with measured headroom. Keep the existing notebook NPU/iGPU auxiliary policy, no main LLM by default. Lower precision is promoted only with matched quality and reliability evidence.
 
-## Notebook hardware diagnostic (30 December 2026; no profile activation)
+### Notebook hardware diagnostic (30 December 2026; no profile activation)
 
-This dated result supersedes only earlier notebook device/backend observations and recommendations, not the configured runtime defaults or the historical AdamPC measurements. Reference host: Core Ultra 7 155H (Meteor Lake), Intel Arc integrated GPU, Intel AI Boost NPU 3720, 33,785,430,016 B system RAM. The operator prioritizes NPU exclusively for embedding and Laya, iGPU for preprocessing where qualified, CPU only as a fallback, and **no Vulkan on this notebook**. No foreground LLM by default. Previous Vulkan observations are historical, not eligible alternatives. Existing role/configuration, index identity and admission rules were not changed.
+This dated result recorded the then-current notebook diagnostic; the device policy and configuration references below are historical. Reference host: Core Ultra 7 155H (Meteor Lake), Intel Arc integrated GPU, Intel AI Boost NPU 3720, 33,785,430,016 B system RAM. At the time, the operator prioritized NPU for embedding and Laya, iGPU for preprocessing where qualified, CPU as fallback, and no Vulkan. This allocation predates the current CPU Nomic and classical Decision policy. No foreground LLM by default. Previous Vulkan observations are historical, not eligible alternatives. Existing role/configuration, index identity and admission rules were not changed.
 
 The isolated Windows llama.cpp b13584 OpenVINO 2026.5.1 build (commit `30b3543c9438d7a05f3e085a2e232e2b071ad974`, archive SHA-256 `5d952b023b9f03030643062541679775d8dcc770d2e147106dc75f9590489ccb`) explicitly enumerated Arc GPU and NPU 3720. The bounded later trials used AC, monitored both owned process RSS and start-minus-current whole-system available memory against 12,000,000,000 B, and retained a 3 GB available-memory floor. A sampled cap crossing is failure, not successful placement. No disk spill, driver/global configuration, pagefile changes, replacement weights or production dispatch were used.
 
@@ -49,9 +118,9 @@ For the Qwen candidate, the factory-default asymmetric Q4_K integer zero-point a
 
 Artifact SHA-256 identities: Nomic GGUF `a6546bdf4e46288c93d79e6292bbdd8efa7ca87c242a8e60afa9cbacdc641471`; Gemma GGUF `fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634`; Qwen GGUF `217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14`. Local retained diagnostic receipt SHA-256 values: initial matched precision/compile round `223a2f802965affc48ae6b88011125f40ffff547e5dffe366709dcc35ceb9884`; wider eight-case round `b74774bf239ee2c7fe58436b264702ead4fe107b33368108736a898bacbb7154`. No model weights, raw records or private machine paths belong in this documentation. Before any profile change, require a qualified native provider, strict field-local quality and actual configured context/resource admission with usable device receipt. Existing default behavior stays unchanged.
 
-## Foreground model selection
+### Former fixed-tier foreground matrix (historical)
 
-Use compatible Basalt first when a pack, local engine, owned process and scheduler placement are actually qualified. Basalt's native GPU requirements are NVIDIA Blackwell (x64 SM 12.0 with R580+ and compatible CUDA 13 runtime; ARM SM 12.1 requires its own platform proof). Never select it for RTX 40, AMD, Intel, Apple, CPU, or an unknown device. Use the best applicable native CUDA/ROCm/Metal/SYCL/CPU route otherwise; do not silently substitute Vulkan on a known unreliable route. The table is a **target matrix**, not a claim that the listed model has already been measured or enabled on every device.
+At that checkpoint the recommendation was to use compatible Basalt first when a pack, local engine, owned process and scheduler placement are actually qualified. Basalt's native GPU requirements are NVIDIA Blackwell (x64 SM 12.0 with R580+ and compatible CUDA 13 runtime; ARM SM 12.1 requires its own platform proof). Never select it for RTX 40, AMD, Intel, Apple, CPU, or an unknown device. Use the best applicable native CUDA/ROCm/Metal/SYCL/CPU route otherwise; do not silently substitute Vulkan on a known unreliable route. The table is a **target matrix**, not a claim that the listed model has already been measured or enabled on every device.
 
 | Profile | GPU / memory class | Foreground target (native alternative) | Basalt compatible candidate |
 | --- | --- | --- | --- |
@@ -67,7 +136,7 @@ Apple unified memory uses its own Metal profile capacity mapping (16/24/32/64 Gi
 
 Quality selection targets on the reference High machine: maximize task success at ≥50 tok/s for Max; maximize quality/latency at ≥100 tok/s for Fast/Smart. Include total preparation→execution latency, measured reasoning tokens, cold load, and physical memory. Short easy operations may omit preparation; no blind critic. Avoid switching when the resident model satisfies the role and speed. A size/quantization label is not a quality result.
 
-Generated instructions, skills and MCP descriptions follow the same allowed action list for bounded work. New or continued bounded implementation requires an enabled configured local text route and an effective Balanced or higher profile. The effective text profile is limited by the physical inventory when available, so forcing High on a 4 GiB dedicated GPU does not authorize complex bounded mutation. CPU, Integrated and Low (and higher tiers with new work disabled or no configured text route) retain existing work-order status, wait, get and cancellation, but do not instruct an agent to start or continue a work order. Cheap deterministic operations and configured advisory model routes retain their existing admission rules. A known portable profile is a configuration projection, not a physical execution or model quality receipt. Disabled preprocessing also stays absent from positive skill/MCP guidance and file-card instructions; dedicated GPU-worker guidance follows the resolved configuration rather than assuming every non-CPU tier enables it. Auxiliary-only profiles report foreground text inference as disabled without incorrectly claiming all preprocessing, retrieval, Laya and transcription inference is disabled; configured availability is not runtime qualification. Reranker runtime and startup prewarm honor the explicit `features.rag`, `features.local_models` and `features.reranker` switches before any load or GPU admission; the separately supported lexical-only route remains available. Foreground startup prewarm also skips model selection, backend wait, inventory and warm dispatch when `features.local_models=false`, even with a retained prewarm override; the independent auxiliary decision and the `tasks` tool switch are unchanged. Exclusive lazy managed CUDA vision is advertised only with the required pinned model and projector declarations; external provider capability and actual local asset/device readiness remain runtime decisions, and Basalt precedence is preserved. Async submit/retry are absent when no configured job kind is legal; local-only RAG/lint jobs and existing job status, wait, result and cancellation remain available according to their independent switches. The registered project preprocessor also honors explicit `features.preprocessing=false` before starting CPU/GPU/filesystem watcher workers or watchdog restarts; stored project state and unrelated background roles remain intact. Explicit `laya.enabled=false` suppresses optional NPU graph metadata lookup and startup cache warmup even with a retained qualified graph; enabled-device selection, cache identities and CPU/device exclusion policies are unchanged.
+Historical generated-integration behavior (including now-obsolete tier and neural feature gates): Generated instructions, skills and MCP descriptions followed the same allowed action list for bounded work. New or continued bounded implementation required an enabled configured local text route and an effective Balanced or higher profile. The effective text profile is limited by the physical inventory when available, so forcing High on a 4 GiB dedicated GPU does not authorize complex bounded mutation. CPU, Integrated and Low (and higher tiers with new work disabled or no configured text route) retain existing work-order status, wait, get and cancellation, but do not instruct an agent to start or continue a work order. Cheap deterministic operations and configured advisory model routes retain their existing admission rules. A known portable profile is a configuration projection, not a physical execution or model quality receipt. Disabled preprocessing also stays absent from positive skill/MCP guidance and file-card instructions; dedicated GPU-worker guidance follows the resolved configuration rather than assuming every non-CPU tier enables it. Auxiliary-only profiles report foreground text inference as disabled without incorrectly claiming all preprocessing, retrieval, Laya and transcription inference is disabled; configured availability is not runtime qualification. Reranker runtime and startup prewarm honor the explicit `features.rag`, `features.local_models` and `features.reranker` switches before any load or GPU admission; the separately supported lexical-only route remains available. Foreground startup prewarm also skips model selection, backend wait, inventory and warm dispatch when `features.local_models=false`, even with a retained prewarm override; the independent auxiliary decision and the `tasks` tool switch are unchanged. Exclusive lazy managed CUDA vision is advertised only with the required pinned model and projector declarations; external provider capability and actual local asset/device readiness remain runtime decisions, and Basalt precedence is preserved. Async submit/retry are absent when no configured job kind is legal; local-only RAG/lint jobs and existing job status, wait, result and cancellation remain available according to their independent switches. The registered project preprocessor also honors explicit `features.preprocessing=false` before starting CPU/GPU/filesystem watcher workers or watchdog restarts; stored project state and unrelated background roles remain intact. Explicit `laya.enabled=false` suppresses optional NPU graph metadata lookup and startup cache warmup even with a retained qualified graph; enabled-device selection, cache identities and CPU/device exclusion policies are unchanged.
 
 Public RAG execution POSTs honor explicit `features.rag=false` before dispatch; existing workspace GET inspection and RAG-enabled lexical fallback on auxiliary-only profiles are unchanged.
 
@@ -77,9 +146,9 @@ Disabled code intelligence skips Serena discovery, startup preflight and externa
 
 Setup uses one effective Serena selection for installation, repair and reporting. A healthy existing exact-pinned Serena tool environment with a supported executable is verified once and reused without pip; missing, stale or non-pinned selections retain ordinary installation behavior.
 
-## Auxiliary selection (all profiles)
+### Former auxiliary selection (historical)
 
-On ROCm hosts, a recognized Radeon APU (e.g. 780M) alone defaults to Integrated with at least 16 GiB system RAM, otherwise CPU. Its reported memory aperture is not dedicated VRAM. With an APU and an RX card, only the RX card's dedicated VRAM determines the automatic foreground tier. Detection does not qualify a model or backend by itself.
+At that checkpoint, on ROCm hosts, a recognized Radeon APU (e.g. 780M) alone defaults to Integrated with at least 16 GiB system RAM, otherwise CPU. Its reported memory aperture is not dedicated VRAM. With an APU and an RX card, only the RX card's dedicated VRAM determines the automatic foreground tier. Detection does not qualify a model or backend by itself.
 
 | Role | Desired default | Device preference |
 | --- | --- | --- |
@@ -117,7 +186,7 @@ Actual AdamPC b13584 no-allocation sizing used stock Qwen4B Q4, exact 65,536 tok
 
 2026-12-25 adaptive foreground review (read-only): AdamPC's current native MiniCPM5 Q4 fast/draft/background/context-relevance route is fixed at GPU layers 99, DIO/no host, fit off, Q4 K/V, 131,072 context and one slot. Its configured 11,264 MiB cold-load estimate versus 9,811 MiB observed physical free with active Qwen4B preprocessing is a 1,453 MiB deficit before safety headroom. The pinned native `moe_cache_fit` capability can remove that static estimate, but unknown adaptive foreground admission deliberately drains only owned preprocessing before a cold load; enabling the flag alone does not establish coexistence. The existing active shared lane already permits measured/partial preprocessing re-admission alongside a resident foreground model. Next: correct the preprocessing reservation estimate, then qualify a same-weight native adaptive MoE foreground plan at the actual requested context and unchanged KV/quality, with measured generation-bound GPU/host placement and joint foreground latency before preserving both runners. The dense preprocessing fit helper explicitly excludes MoE; do not reuse it as proof. Experimental Basalt Mini is limited to qualified plain-text fast/generic roles (no effort/tools/background); its earlier spec0 tri-tier load (2,700 GPU / 891 RAM / 729 SSD experts, 8,197 MiB GPU peak delta) had no successful generation and would leave only 1,614 MiB at the observed free VRAM, below the native 2,560 MiB reserve. Keep the existing defaults; neither co-resident adaptive quality nor throughput is qualified here.
 
-### Laya device priority and actual full-decision NPU qualification
+### Historical neural Laya device priority and full-decision NPU qualification (retired route)
 
 The checkpoint remains the exact expanded revision `e39264852ac9ba7c243ce33a0faa08eb647e54d4` (all five source hashes match between devices). NTB OpenVINO 2026.3.1, NPU3720, driver1005540/compiler524291, explicit NPU `EXECUTION_DEVICES` only, LATENCY/default precision. AdamPC RTX5070Ti Torch CUDA2.15 cu134 actual static64 same checkpoint. The graph exports differ bytewise by device (NTB graph `aae998f5…`, AdamPC graph `e8dcbbc8…`); each cache is bound to the exact local graph digest, provider/runtime/device architecture, driver/compiler, and static shape. No cache transfer across devices.
 
@@ -143,7 +212,7 @@ Scoped RAG capture retains complete document ranking inside the ordinary rerank 
 AdamPC live activation (2026-12-24 02:55 CET): Basalt STQ3 general, fast, heavy, and OpenCode default confirmed on actual Hub HTTP200 tool roundtrip; native Qwen27 remains explicit Max, MiMo9 vision, GPU Qwen4B preprocessing, specialized retrieval/Laya routes preserved. Model identity is stat-bound to a one-time verified local artifact; continuous process/GPU guard remains active. All other profiles continue native compatible routes, no indiscriminate provider switch.
 
 
-### 25 December - active AdamPC routing
+### Historical 25 December AdamPC routing
 
 - AdamPC's approved two-text-model routing was activated on 25 December (`a13581af`) and verified unchanged in the later managed update (`7e1ed1c7`): MiniCPM5 Q4 native for Fast/draft/background/context relevance and Qwen4 STQ3 Basalt for general/Smart/Max/OpenCode. Configured routing is not physical residency; the current read-only general-role check returned `resident_unavailable` while the configured Qwen4 identity remained selected. Retain the already installed Qwen27 native reference only for explicit comparison/fallback, not an ordinary default. Avoid automatically downgrading reasoning to a resident Fast model. Existing adaptive planner does not automatically invoke a critic; disabled named critic cannot fall back or appear as advertised. Existing Qwen9 NVFP4 remains the sole vision role: both exact STQ3 and experimental MiniCPM Basalt witnesses advertise text input only, health `images=false`; MiniCPM PR3129 additionally lacks effort/tool support and is admitted only to fast/generic plain-text, not background or tool workflows. Keep its tested native MiniCPM Q4 route instead. Per-role physical qualification still required on other hardware; no generic installer promotion of a 28.5GB Basalt pack.
 - Historical pre-NPU target: iGPU > discrete GPU > CPU, with NPU reserved for retrieval. The earlier AdamPC worker probe found RTX5070Ti CUDA and CPU, no supported iGPU; its then-current allow_cpu=false excluded CPU after denied GPU admission. This was superseded by the managed qualified NPU > discrete GPU > iGPU > CPU policy and the actual NTB NPU advisory. AdamPC deliberately uses the explicit CPU-only override to preserve VRAM (last verified 85b314a3 and subsequent managed updates). The earlier paired trained CPU warm median 109.65 ms (10/20 strict) remains historical advisory-quality evidence, not a binding decision guarantee.
