@@ -52,12 +52,14 @@ def test_timeout_must_be_finite_positive_number(value):
         budget(timeout_seconds=value)
 
 
-def test_configured_limits_bound_explicit_long_job_without_async_implicit_upgrade():
-    config = {"hardware": {"profile": "cpu"}, "server": {"request_timeout_seconds": 90},
+@pytest.mark.parametrize("profile", [None, "cpu", "integrated", "low", "balanced", "medium", "high", "max"])
+def test_automatic_budget_ignores_legacy_hardware_profile_and_obeys_operator_caps(profile):
+    hardware = {} if profile is None else {"profile": profile}
+    config = {"hardware": hardware, "server": {"request_timeout_seconds": 90},
               "execution_budget": {"limits": {"max_model_calls": 2}}}
     automatic = ExecutionBudget.from_request(config, {"delivery": "async", "latency_budget_ms": 600000})
-    assert automatic.limits["timeout_seconds"] == 15
-    assert automatic.limits["max_model_calls"] == 1
+    assert automatic.limits["timeout_seconds"] == 60
+    assert automatic.limits["max_model_calls"] == 2
     explicit = ExecutionBudget.from_request(config, {"execution_budget": {"timeout_seconds": 60, "max_model_calls": 2}})
     assert explicit.limits["timeout_seconds"] == 60
     assert explicit.limits["max_model_calls"] == 2
@@ -69,7 +71,7 @@ def test_configured_limits_bound_explicit_long_job_without_async_implicit_upgrad
 
 def test_requested_output_length_respects_operator_and_explicit_budget():
     config = {"hardware": {"profile": "cpu"}, "execution_budget": {"limits": {"max_output_tokens": 2048}}}
-    assert ExecutionBudget.from_request(config).limits["max_output_tokens"] == 256
+    assert ExecutionBudget.from_request(config).limits["max_output_tokens"] == 2048
     requested = ExecutionBudget.from_request(config, {"max_tokens": 1024})
     assert requested.limits["max_output_tokens"] == 1024
     requested.reserve("model", 100, 1024).complete()

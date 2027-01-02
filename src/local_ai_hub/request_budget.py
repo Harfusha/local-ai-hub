@@ -21,14 +21,9 @@ from .budget import estimate_tokens
 from .model_fallback_policy import configured_model_fallback_limit
 
 
-# Initial automatic interactive time, call and output ceilings. Input fit is
-# determined by the selected model context and the operator's hard limit.
-PROFILE_LIMITS = {
-    "cpu": (15, 1, 256), "integrated": (15, 1, 384),
-    "low": (20, 1, 512), "balanced": (30, 2, 1024),
-    "medium": (45, 2, 1536), "high": (60, 3, 2048),
-    "max": (60, 3, 3072),
-}
+# Default automatic request allowance. Actual model context, backend admission,
+# server timeout, and configured operator limits remain authoritative.
+DEFAULT_AUTO_LIMITS = (60, 3, 3072)
 DEFAULT_INPUT_PER_CALL_LIMIT = 65536
 DEFAULT_INPUT_TOTAL_LIMIT = 262144
 MANUAL_BENCHMARK_OUTPUT_TOKENS = 32
@@ -200,13 +195,7 @@ class ExecutionBudget:
         if not isinstance(request, Mapping):
             raise ValueError("execution_budget must be an object")
         requested = _validated_limits(request, complete=False)
-        hardware = config.get("hardware", {})
-        detected = config.get("_hardware", {})
-        hardware = hardware if isinstance(hardware, Mapping) else {}
-        detected = detected if isinstance(detected, Mapping) else {}
-        profile = detected.get("profile", hardware.get("profile", "cpu"))
-        profile_seconds, calls, output = PROFILE_LIMITS.get(str(profile), PROFILE_LIMITS["cpu"])
-        seconds: float = profile_seconds
+        seconds, calls, output = DEFAULT_AUTO_LIMITS
         server = config.get("server", {})
         server = server if isinstance(server, Mapping) else {}
         configured = config.get("execution_budget", {})
@@ -372,13 +361,16 @@ class ExecutionBudget:
             calls = min(hard["max_model_calls"], chunks)
             output = min(hard["max_output_tokens"], per_chunk * chunks)
             seconds = timeout_seconds
-        if action in text_workflows and not durable:
-            # Synchronous workflows may use configured fallbacks. Durable jobs
-            # keep their own attempt budget across dispatches and recovery.
-            fallbacks = configured_model_fallback_limit(config)
-            calls = min(hard["max_model_calls"], 1 + fallbacks)
-            if payload.get("max_tokens") in (None, 0) and type(requested_output) is int:
-                output = min(hard["max_output_tokens"], requested_output * calls)
+        if action in text_workflows:
+            # Durable jobs keep one model attempt per dispatch and recovery.
+            # Synchronous workflows may use configured fallbacks.
+            if durable:
+                calls = min(1, calls)
+            else:
+                fallbacks = configured_model_fallback_limit(config)
+                calls = min(hard["max_model_calls"], 1 + fallbacks)
+                if payload.get("max_tokens") in (None, 0) and type(requested_output) is int:
+                    output = min(hard["max_output_tokens"], requested_output * calls)
         if action == "tool_agent":
             # The bounded tool loop can make multiple model steps. Its actual
             # implementation caps local_tools.max_steps at three.
