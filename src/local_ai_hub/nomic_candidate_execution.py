@@ -512,9 +512,9 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
             owner_state_dir = config["server"]["state_dir"]
             logical = NOMIC_V2_MOE_MODEL
         if production:
-            from .nomic_managed_retrieval import configured_nomic_retrieval_route
+            from .nomic_managed_retrieval import active_nomic_retrieval_route
             from .nomic_retrieval_config import nomic_cuda_owner_config
-            if retrieval_route != configured_nomic_retrieval_route(
+            if retrieval_route != active_nomic_retrieval_route(
                     config, operation="query" if query else "document", language=language):
                 return _rejection("nomic_embedding_route_unavailable")
             config = nomic_cuda_owner_config(config)
@@ -574,10 +574,10 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
         if not production:
             return True
         try:
-            from .nomic_managed_retrieval import qualified_nomic_retrieval_route
+            from .nomic_managed_retrieval import active_nomic_retrieval_route
             from .nomic_retrieval_config import nomic_cuda_owner_config
             current_owner_config = nomic_cuda_owner_config(embedder.config)
-            return (retrieval_route == qualified_nomic_retrieval_route(
+            return (retrieval_route == active_nomic_retrieval_route(
                         embedder.config, operation=purpose, language=language)
                     and config == current_owner_config
                     and current_owner_config["server"]["state_dir"] == owner_state_dir)
@@ -703,8 +703,17 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                                         # can provide chunks. It does not publish vectors.
                                         result = {"success": True, "chunks": groups,
                                                   "embedding_space_id": retrieval_route["embedding_space_id"],
-                                                  "runtime_fingerprint": retrieval_route["runtime_fingerprint"],
-                                                  "qualification_id": retrieval_route["qualification_id"]}
+                                                  "runtime_fingerprint": retrieval_route["runtime_fingerprint"]}
+                                        qualification_id = retrieval_route.get("qualification_id")
+                                        paired_qualification_id = retrieval_route.get("paired_qualification_id")
+                                        if qualification_id is not None or paired_qualification_id is not None:
+                                            if (type(qualification_id) is not str or not qualification_id
+                                                    or type(paired_qualification_id) is not str
+                                                    or not paired_qualification_id
+                                                    or qualification_id == paired_qualification_id):
+                                                raise NomicOwnerError("Nomic route qualification pair changed")
+                                            result["qualification_id"] = qualification_id
+                                            result["paired_qualification_id"] = paired_qualification_id
                                     else:
                                         vectors = []
                                         for start in range(0, len(selected), NOMIC_HTTP_BATCH_SIZE):
@@ -833,7 +842,7 @@ def run_nomic_embedding_provider(
     can keep Nomic vectors separate from every prior embedding space.
     """
     from .nomic_managed_preset import NOMIC_Q5_SHA256, managed_nomic_preset
-    from .nomic_managed_retrieval import qualified_nomic_retrieval_route
+    from .nomic_managed_retrieval import active_nomic_retrieval_route
 
     try:
         config = embedder.config
@@ -842,13 +851,22 @@ def run_nomic_embedding_provider(
         preset = managed_nomic_preset(NOMIC_V2_MOE_MODEL, entry, settings)
         if preset is None:
             raise ValueError("Nomic managed preset unavailable")
-        retrieval_route = qualified_nomic_retrieval_route(
+        retrieval_route = active_nomic_retrieval_route(
             config, operation="query" if query else "document", language=language)
         if (not isinstance(retrieval_route, dict)
                 or any(not isinstance(retrieval_route.get(key), str) or not retrieval_route[key].strip()
-                       for key in ("qualification_id", "paired_qualification_id", "embedding_space_id",
-                                   "runtime_fingerprint", "host_fingerprint"))):
-            raise ValueError("Nomic query/document retrieval qualification unavailable")
+                       for key in ("model", "backend", "device", "model_digest", "embedding_space_id",
+                                   "runtime_fingerprint"))):
+            raise ValueError("Nomic query/document retrieval route unavailable")
+        qualification_id = retrieval_route.get("qualification_id")
+        paired_qualification_id = retrieval_route.get("paired_qualification_id")
+        if qualification_id is not None or paired_qualification_id is not None:
+            if (type(qualification_id) is not str or not qualification_id
+                    or type(paired_qualification_id) is not str or not paired_qualification_id
+                    or qualification_id == paired_qualification_id
+                    or type(retrieval_route.get("host_fingerprint")) is not str
+                    or not retrieval_route["host_fingerprint"]):
+                raise ValueError("Nomic retrieval qualification pair unavailable")
     except (AttributeError, KeyError, TypeError, ValueError):
         return {"success": False, "error_code": "nomic_provider_route_unavailable",
                 "operation_not_started": True, "request_not_sent": True,
@@ -881,16 +899,22 @@ def run_nomic_embedding_provider(
         return failure
 
     vectors = result.get("embeddings")
+    has_qualification = ("qualification_id" in retrieval_route
+                         or "paired_qualification_id" in retrieval_route)
     if (result.get("success") is not True
             or result.get("model_digest") != NOMIC_Q5_SHA256
             or result.get("backend") != "llama_cpp"
             or result.get("device") != retrieval_route["device"]
             or result.get("cleanup_confirmed") is not True
-            or result.get("qualification_id") != retrieval_route["qualification_id"]
-            or result.get("paired_qualification_id") != retrieval_route["paired_qualification_id"]
-            or result.get("host_fingerprint") != retrieval_route["host_fingerprint"]
+            or result.get("model") != retrieval_route["model"]
             or result.get("runtime_fingerprint") != retrieval_route["runtime_fingerprint"]
             or result.get("embedding_space_id") != retrieval_route["embedding_space_id"]
+            or (has_qualification and (
+                result.get("qualification_id") != retrieval_route.get("qualification_id")
+                or result.get("paired_qualification_id") != retrieval_route.get("paired_qualification_id")
+                or result.get("host_fingerprint") != retrieval_route.get("host_fingerprint")))
+            or (not has_qualification and any(key in result for key in (
+                "qualification_id", "paired_qualification_id", "host_fingerprint")))
             or type(vectors) is not list or len(vectors) != len(texts)
             or any(type(vector) is not list or len(vector) != 256
                    or any(type(value) not in (int, float) or not math.isfinite(value) for value in vector)

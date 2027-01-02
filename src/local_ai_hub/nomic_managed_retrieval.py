@@ -76,6 +76,9 @@ def configured_nomic_retrieval_route(config: dict[str, Any], *, operation: str,
             "backend": "llama_cpp",
             "device": "cuda:0",
             "model_digest": NOMIC_Q5_SHA256,
+            # This identifies the configured native runtime contract. It does
+            # not establish that the provider is installed, loaded or ready.
+            "runtime_fingerprint": nomic_cuda_runtime_fingerprint(),
             "embedding_space_id": nomic_cuda_retrieval_space_id(config),
         }
     except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
@@ -289,22 +292,36 @@ def production_embedding_result(route: dict[str, Any], receipt: dict[str, Any],
             or receipt.get("embedding_input_protocol") != nomic_input_protocol_id(256)
             or receipt.get("embedding_dimension") != 256
             or receipt.get("embedding_normalized") is not True
+            or route.get("model") != NOMIC_V2_MOE_MODEL
+            or route.get("backend") != "llama_cpp"
+            or route.get("device") != "cuda:0"
             or route.get("model_digest") != NOMIC_Q5_SHA256
             or route.get("runtime_fingerprint") != nomic_cuda_runtime_fingerprint()
+            or type(route.get("embedding_space_id")) is not str or not route["embedding_space_id"]
             or not vectors or any(type(row) is not list or len(row) != 256
                 or any(type(value) not in (int, float) or not math.isfinite(value) for value in row)
                 or abs(math.fsum(value * value for value in row) - 1.0) > 1e-5 for row in vectors)):
         raise ValueError("Nomic retrieval vector identity mismatch")
-    return {"success": True, "model": NOMIC_V2_MOE_MODEL, "backend": "llama_cpp",
-            "device": "cuda:0", "model_digest": NOMIC_Q5_SHA256,
-            "embedding_input_protocol": nomic_input_protocol_id(256),
-            "embedding_dimension": 256, "normalized": True, "degraded": False,
-            "runtime_fingerprint": route["runtime_fingerprint"],
-            "embedding_space_id": route["embedding_space_id"],
-            "qualification_id": route["qualification_id"],
-            "paired_qualification_id": route["paired_qualification_id"],
-            "host_fingerprint": route["host_fingerprint"],
-            "embeddings": vectors, "computed": len(vectors), "cache_hits": 0}
+    result = {"success": True, "model": NOMIC_V2_MOE_MODEL, "backend": "llama_cpp",
+              "device": "cuda:0", "model_digest": NOMIC_Q5_SHA256,
+              "embedding_input_protocol": nomic_input_protocol_id(256),
+              "embedding_dimension": 256, "normalized": True, "degraded": False,
+              "runtime_fingerprint": route["runtime_fingerprint"],
+              "embedding_space_id": route["embedding_space_id"],
+              "embeddings": vectors, "computed": len(vectors), "cache_hits": 0}
+    qualification_id = route.get("qualification_id")
+    paired_qualification_id = route.get("paired_qualification_id")
+    if qualification_id is not None or paired_qualification_id is not None:
+        if (type(qualification_id) is not str or not qualification_id
+                or type(paired_qualification_id) is not str or not paired_qualification_id
+                or qualification_id == paired_qualification_id):
+            raise ValueError("Nomic retrieval qualification pair is incomplete")
+        result["qualification_id"] = qualification_id
+        result["paired_qualification_id"] = paired_qualification_id
+        host_fingerprint = route.get("host_fingerprint")
+        if type(host_fingerprint) is str and host_fingerprint:
+            result["host_fingerprint"] = host_fingerprint
+    return result
 
 
 def run_nomic_managed_retrieval(embedder: Any, texts: list[str], *, query: bool,
