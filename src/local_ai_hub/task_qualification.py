@@ -127,6 +127,23 @@ def _validated_suite(suite: Any, max_calls: int) -> tuple[dict[str, Any], list[d
     return dict(scope), cases
 
 
+def _observed_model_unloaded(inventory: Any, digest: str) -> bool:
+    """Require a complete native inventory with no matching resident artifact."""
+    if not isinstance(inventory, Mapping) or inventory.get("complete") is not True or inventory.get("error"):
+        return False
+    rows = inventory.get("models")
+    if not isinstance(rows, list) or len(digest) != 64:
+        return False
+    for row in rows:
+        value = row.get("digest") if isinstance(row, Mapping) else None
+        if not isinstance(value, str):
+            return False
+        value = value.removeprefix("sha256:").lower()
+        if len(value) != 64 or any(char not in "0123456789abcdef" for char in value) or value == digest:
+            return False
+    return True
+
+
 class BackendMemorySampler:
     """Add verified backend RSS to the benchmark owner's existing sampler loop.
 
@@ -638,6 +655,7 @@ def run_task_cases(
     runner: HardwareBenchmarkRunner, suite: dict[str, Any], *, model: str,
     timeout_seconds: float, max_calls: int, calibrate_cold: bool = True,
     provider: str = "ollama", cpu_threads: int | None = None,
+    recipe_experiment_id: str | None = None,
 ) -> dict[str, Any]:
     """Run an explicit bounded held-out case set; never download or auto-promote."""
     from .service_bounded_assist import BOUNDED_ASSIST_PROMPT_CONTRACT, build_assist_prompt, _validate_answer
@@ -652,6 +670,10 @@ def run_task_cases(
         raise ValueError("qualification provider must be ollama, llama_cpp or magnitude")
     if cpu_threads is not None and (type(cpu_threads) is not int or not 1 <= cpu_threads <= 256):
         raise ValueError("cpu_threads must be an explicit integer between 1 and 256")
+    if recipe_experiment_id is not None and (
+            type(recipe_experiment_id) is not str or len(recipe_experiment_id) != 64
+            or any(char not in "0123456789abcdef" for char in recipe_experiment_id)):
+        raise ValueError("recipe_experiment_id must be a lowercase SHA-256 digest")
     scope, cases = _validated_suite(suite, max_calls)
     if type(model) is not str or not model.strip():
         raise ValueError("an explicit installed model is required")
@@ -890,9 +912,18 @@ def run_task_cases(
                            hardware_fingerprint=hardware_fingerprint, gpu_names=gpu_names)
         if execution and identity_recheck == "matched" else []
     )
+    cleanup_observation = "unknown"
+    if recipe_experiment_id is not None and provider == "ollama" and calibrate_cold and deadline.remaining_seconds > 0:
+        try:
+            if _observed_model_unloaded(ollama_metadata("/api/ps"), digest):
+                cleanup_observation = "model_not_resident"
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            pass
     return {
         "schema": "task_qualification_run.v1", "run_id": run_id,
+        **({"cleanup_observation": cleanup_observation} if recipe_experiment_id is not None else {}),
         **({"candidate_provenance": candidate_provenance} if candidate_provenance is not None else {}),
+        **({"recipe_experiment_id": recipe_experiment_id} if recipe_experiment_id is not None else {}),
         "suite_version": str(suite.get("suite_version", "1")), "scope": scope,
         "inventory": execution or {}, "cases": rows,
         "requested_case_count": len(cases), "complete": len(rows) == len(cases) and identity_recheck == "matched",

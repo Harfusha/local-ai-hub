@@ -21,6 +21,17 @@ from local_ai_hub.task_qualification import (
 )
 
 
+def test_cleanup_observation_requires_complete_unambiguous_inventory():
+    from local_ai_hub.task_qualification import _observed_model_unloaded
+
+    digest = "a" * 64
+    assert _observed_model_unloaded({"complete": True, "models": []}, digest)
+    assert _observed_model_unloaded({"complete": True, "models": [{"digest": "b" * 64}]}, digest)
+    assert not _observed_model_unloaded({"complete": True, "models": [{"digest": "sha256:" + digest}]}, digest)
+    assert not _observed_model_unloaded({"complete": False, "models": []}, digest)
+    assert not _observed_model_unloaded({"complete": True, "models": [{}]}, digest)
+
+
 @pytest.mark.parametrize(("rows", "complete", "expected"), [
     ([{"backend": "ollama", "name": "alias", "digest": "a" * 64, "context_length": 4096}], True, "warm"),
     ([{"backend": "ollama", "name": "requested", "digest": "b" * 64, "context_length": 4096}], True, "cold"),
@@ -1202,7 +1213,10 @@ def test_missing_residency_inventory_cannot_claim_cold_or_warm(tmp_path, monkeyp
     monkeypatch.setattr(engine.runtime, "native_ollama_metadata", lambda model, endpoint, **kwargs:
                         {"complete": False, "models": []} if endpoint == "/api/ps"
                         else native_metadata(model, endpoint, **kwargs))
-    report = run_task_cases(engine, suite(20), model="small:1.5b", timeout_seconds=30, max_calls=20)
+    experiment_id = "c" * 64
+    report = run_task_cases(engine, suite(20), model="small:1.5b", timeout_seconds=30, max_calls=20,
+                            recipe_experiment_id=experiment_id)
+    assert report["recipe_experiment_id"] == experiment_id
     assert report["host_measurements"] == []
     assert all(not row["measurement"]["model_load_event"] and not row["measurement"]["model_reuse_event"]
                for row in report["cases"])

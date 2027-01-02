@@ -96,7 +96,7 @@ def _long_context_checks(cases, arms, limits):
 def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipeline_sha256,
                                     contract_version, schema_sha256, target, limits,
                                     export_manifest, export_manifest_sha256,
-                                    draft_receipt=None, draft_receipt_sha256=None, draft_report=None, holdout=None):
+                                    draft_receipt=None, draft_receipt_sha256=None, draft_report=None, draft_identity=None, holdout=None):
     """Recompute paired metrics from pinned local evidence. Never activates.
 
     Pins and identities must come from the operator's reviewed runtime records.
@@ -304,6 +304,17 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
 
         if not isinstance(draft_report, dict):
             raise ValueError("native speculation report required")
+        identity_keys = {"target_sha256", "draft_sha256", "runtime_sha256", "hardware_sha256", "generation_sha256"}
+        if (not isinstance(draft_identity, dict) or set(draft_identity) != identity_keys
+                or any(not isinstance(value, str) or not _SHA.fullmatch(value) for value in draft_identity.values())
+                or draft_identity["target_sha256"] != identities["candidate"]["artifact_sha256"]
+                or any(draft_identity[key] != identities["candidate"][key]
+                       for key in ("runtime_sha256", "hardware_sha256", "generation_sha256"))
+                or draft_report.get("identity") != draft_identity
+                or draft_receipt.get("draft_sha256") != draft_identity["draft_sha256"]):
+            raise ValueError("draft identity differs from pinned target, runtime or draft")
+        if any(report["evidence_class"] != draft_report.get("evidence_class") for report in reports):
+            raise ValueError("draft evidence class differs from paired reports")
         validate_phase_evidence(draft_report)
         derived = derive_dflash_receipt(draft_report, candidate_identity=identities["candidate"],
             metadata={"pipeline_manifest_sha256": pipeline_sha256, "holdout_identity_sha256": holdout_identity,
@@ -314,6 +325,15 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
         if any(row["language"] != arms["candidate"][(row["case_id"], "cold")]["language"]
                for row in draft_report["rows"]):
             raise ValueError("draft language coverage mismatch")
+        for row in draft_report["rows"]:
+            for mode in ("target_only", "with_draft"):
+                values = row[mode]
+                _number(values.get("elapsed_ms"), "draft elapsed_ms", positive=True)
+                for phase in ("cold", "warm"):
+                    paired = arms["candidate"][(row["case_id"], phase)]
+                    if values["score"]["required_fact_total"] != paired["required_fact_count"]:
+                        raise ValueError("draft fact workload differs from paired reports")
+
         for group, quality in [("all", derived["quality"]), *derived["quality_by_language"].items()]:
             plain, speculative = quality["target_only"], quality["with_draft"]
             checks[f"draft/{group}/quality"] = (
@@ -328,8 +348,8 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
         if type(proposed) is not int or type(accepted) is not int or accepted > proposed:
             raise ValueError("invalid draft token counts")
         acceptance = accepted / proposed
-        speedup = (_number(draft_receipt.get("draft_tokens_per_second"), "draft speed", positive=True) /
-                   _number(draft_receipt.get("no_draft_tokens_per_second"), "no-draft speed", positive=True))
+        speedup = (sum(row["target_only"]["elapsed_ms"] for row in draft_report["rows"])
+                   / sum(row["with_draft"]["elapsed_ms"] for row in draft_report["rows"]))
         minimum = _number(limits.get("min_draft_acceptance"), "min_draft_acceptance", positive=True)
         speed_min = _number(limits.get("min_draft_speedup"), "min_draft_speedup", positive=True)
         if minimum > 1 or speed_min < 1:
@@ -339,7 +359,7 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
         checks["draft_vram"] = _number(draft_receipt.get("peak_vram_bytes"), "draft VRAM") <= limits["max_vram_bytes"]
         draft = {"acceptance": acceptance, "speedup": speedup, "receipt_sha256": draft_receipt_sha256}
     else:
-        if draft_receipt is not None or draft_receipt_sha256 is not None or draft_report is not None:
+        if any(value is not None for value in (draft_receipt, draft_receipt_sha256, draft_report, draft_identity)):
             raise ValueError("Gemma does not use a DFlash2 draft")
         draft = None
     holdout_verified = False

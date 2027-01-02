@@ -42,6 +42,9 @@ mode = "metadata" # Aggregate counts only; no prompt, document, receipt or candi
 personal_roots = [] # Exact explicitly authorized repository roots; mode="personal" only.
 personal_code_roots = [] # Explicit code subdirectories, never whole repositories; retrieval only.
 
+[training_capture.teacher]
+enabled = false # Teacher inference requires a separate explicit opt-in.
+
 [laya]
 enabled = true # Enables optional Laya advisory use; typed Decision uses the classical CPU path.
 # Laya unloads 600 seconds after the latest completed request; 0 disables idle unload.

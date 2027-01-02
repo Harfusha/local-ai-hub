@@ -2,6 +2,59 @@ from copy import deepcopy
 
 import pytest
 
+
+def test_draft_requires_independent_identity():
+    args = fixture()
+    args["draft_identity"]["draft_sha256"] = "9" * 64
+    with pytest.raises(ValueError, match="draft identity"):
+        qualify_preprocessing_candidate(**args)
+    args = fixture()
+    args.pop("draft_identity")
+    with pytest.raises(ValueError, match="draft identity"):
+        qualify_preprocessing_candidate(**args)
+
+
+def test_draft_rejects_different_fact_workload_and_evidence_class():
+    args = fixture()
+    report = args["draft_report"]
+    report["rows"][0]["with_draft"]["score"]["required_fact_total"] = 2
+    from tools.model_training.reviewed_qwen_speculation import _phase_measurements, derive_dflash_receipt
+
+    report["by_phase"] = _phase_measurements(report["rows"])
+    args["draft_receipt"] = derive_dflash_receipt(
+        report, candidate_identity=args["identities"]["candidate"],
+        metadata={"pipeline_manifest_sha256": args["pipeline_sha256"], "holdout_identity_sha256": "f" * 64,
+                  "speculation_dataset_sha256": "1" * 64, "output_schema_sha256": args["schema_sha256"]},
+        case_ids=[row["case_id"] for row in report["rows"]])
+    args["draft_receipt_sha256"] = _digest(args["draft_receipt"])
+    with pytest.raises(ValueError, match="fact workload"):
+        qualify_preprocessing_candidate(**args)
+
+    args = fixture()
+    args["draft_report"]["evidence_class"] = "operator-reviewed-local"
+    with pytest.raises(ValueError, match="evidence class"):
+        qualify_preprocessing_candidate(**args)
+
+
+def test_draft_speed_uses_end_to_end_latency():
+    args = fixture()
+    report = args["draft_report"]
+    for row in report["rows"]:
+        row["with_draft"]["elapsed_ms"] = 100
+    from tools.model_training.reviewed_qwen_speculation import _phase_measurements, derive_dflash_receipt
+
+    report["by_phase"] = _phase_measurements(report["rows"])
+    args["draft_receipt"] = derive_dflash_receipt(
+        report, candidate_identity=args["identities"]["candidate"],
+        metadata={"pipeline_manifest_sha256": args["pipeline_sha256"], "holdout_identity_sha256": "f" * 64,
+                  "speculation_dataset_sha256": "1" * 64, "output_schema_sha256": args["schema_sha256"]},
+        case_ids=[row["case_id"] for row in report["rows"]])
+    args["draft_receipt_sha256"] = _digest(args["draft_receipt"])
+    result = qualify_preprocessing_candidate(**args)
+    assert result["checks"]["draft_speedup"] is False
+    assert result["draft"]["speedup"] == pytest.approx(.1)
+
+
 from local_ai_hub.preprocessing_paired_benchmark import _digest, run_paired_preprocessing
 from tools.model_training.qualify_preprocessing_candidate import qualify_preprocessing_candidate
 
@@ -67,7 +120,7 @@ def fixture(target="qwen35_4b_q4_dflash2", evidence_class="synthetic-fixture"):
                                   for language in ("cs", "en") for phase in ("cold", "warm")]}
         for row in native_report["rows"]:
             for mode in ("target_only", "with_draft"):
-                row[mode].update(elapsed_ms=10, ttft_ms=None, peak_ram_bytes=100)
+                row[mode].update(elapsed_ms=8 if mode == "with_draft" else 10, ttft_ms=None, peak_ram_bytes=100)
                 row[mode]["finish_reason"] = "stop"
                 row[mode]["score"] = {"schema_pass": True, "exact_match": True,
                                       "required_fact_total": 1, "required_fact_hits": 1}
@@ -79,7 +132,8 @@ def fixture(target="qwen35_4b_q4_dflash2", evidence_class="synthetic-fixture"):
             metadata={"pipeline_manifest_sha256": "c" * 64, "holdout_identity_sha256": "f" * 64,
                       "speculation_dataset_sha256": "1" * 64, "output_schema_sha256": _digest({"type": "object"})},
             case_ids=["cs-cold", "cs-warm", "en-cold", "en-warm"])
-        args.update(draft_receipt=draft, draft_receipt_sha256=_digest(draft), draft_report=native_report)
+        args.update(draft_receipt=draft, draft_receipt_sha256=_digest(draft), draft_report=native_report,
+                    draft_identity=native_identity)
     return args
 
 
@@ -229,6 +283,7 @@ def test_draft_speed_and_memory_regression_blocks_shadow():
     from tools.model_training.reviewed_qwen_speculation import _phase_measurements
     for row in args["draft_report"]["rows"]:
         row["with_draft"]["predicted_n"] = 5
+        row["with_draft"]["elapsed_ms"] = 100
         row["with_draft"]["peak_vram_bytes"] = 101
     args["draft_report"]["by_phase"] = _phase_measurements(args["draft_report"]["rows"])
     args["draft_receipt"] = derive_dflash_receipt(args["draft_report"],

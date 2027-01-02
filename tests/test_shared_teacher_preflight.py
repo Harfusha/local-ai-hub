@@ -28,6 +28,13 @@ def fixture(tmp_path):
     quality = {"database_path": str(database), "gold_path": str(gold), "gold_sha256": sha(gold.read_bytes()),
                "policy_path": str(policy), "policy_sha256": sha(policy.read_bytes()),
                "teacher_model": "fixture", "teacher_revision": "r1", "evaluation_sha256": sha(canonical(evaluation))}
+    review = tmp_path / "review.json"
+    review.write_bytes(canonical({"schema": "teacher-training-review-v1", "decision": "approved",
+        "task": "preprocessing", "manifest_sha256": "fixture-approved", "gold_sha256": quality["gold_sha256"],
+        "policy_sha256": quality["policy_sha256"], "evaluation_sha256": quality["evaluation_sha256"],
+        "teacher": {"model": "fixture", "revision": "r1"}, "reviewer": "fixture-reviewer",
+        "reviewed_at": "2026-01-01T00:00:00Z"}))
+    quality.update(review_path=str(review), review_sha256=sha(review.read_bytes()))
     return {"training": {"data_class": "operator-reviewed-local", "teacher_quality": quality}}, evaluation
 
 
@@ -37,7 +44,7 @@ def test_synthetic_path_needs_no_teacher_inputs():
 
 def test_reviewed_requires_exact_recomputed_evidence(tmp_path, monkeypatch):
     manifest, evaluation = fixture(tmp_path)
-    approved = {"fixture": "approved-manifest"}
+    approved = {"sha256": "fixture-approved"}
     calls = []
 
     def assess(database, actual, gold, **kwargs):

@@ -99,7 +99,7 @@ def test_synthetic_export_to_paired_qualification(tmp_path, monkeypatch):
         assert "expected" not in prompt
         with_draft = mode == "with_draft"
         return {"identity": {**draft_identity, "draft_sha256": draft_identity["draft_sha256"] if with_draft else None},
-                "input_sha256": _digest(prompt["messages"]), "elapsed_ms": 30, "peak_vram_bytes": 50,
+                "input_sha256": _digest(prompt["messages"]), "elapsed_ms": 24 if with_draft else 30, "peak_vram_bytes": 50,
                 "response": {"choices": [{"message": {"content": file_card_prompt_text(prompt)}, "finish_reason": "stop"}],
                              "timings": {"draft_n": 50 if with_draft else 0,
                                          "draft_n_accepted": 30 if with_draft else 0,
@@ -121,7 +121,8 @@ def test_synthetic_export_to_paired_qualification(tmp_path, monkeypatch):
         schema_sha256=_digest(schema), target="qwen35_4b_q4_dflash2", limits=limits,
         export_manifest=exported, export_manifest_sha256=_digest(exported),
         holdout={"manifest": manifest, "annotations": annotations, "output_schema": schema},
-        draft_receipt=draft, draft_receipt_sha256=measured["receipt_sha256"], draft_report=measured["report"])
+        draft_receipt=draft, draft_receipt_sha256=measured["receipt_sha256"], draft_report=measured["report"],
+        draft_identity=measured["report"]["identity"])
     assert all(result["checks"].values())
     assert result["recommendation"] == "retain_baseline"
     assert result["activation_eligible"] is False

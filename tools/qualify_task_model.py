@@ -94,6 +94,7 @@ def main() -> None:
     parser.add_argument("--config", type=Path)
     parser.add_argument("--cases", type=Path)
     parser.add_argument("--model")
+    parser.add_argument("--recipe-experiment-id", help="Canonical lowercase SHA-256 identity from recipe discovery")
     parser.add_argument("--provider", choices=("auto", "ollama", "llama_cpp", "magnitude"), default="auto",
                         help="Preserve the configured backend unless explicitly selected")
     parser.add_argument("--ollama-url", help="Explicit local Ollama endpoint for this evaluation only")
@@ -109,6 +110,8 @@ def main() -> None:
     args = parser.parse_args()
     if not args.state_dir.is_absolute() or not args.state_dir.is_dir():
         parser.error("--state-dir must be an absolute existing Hub state directory")
+    if args.recipe_experiment_id is not None and not args.run:
+        parser.error("--recipe-experiment-id requires --run")
     if args.run and (args.reviewed or args.activate or args.host_evidence):
         parser.error("review and activation require a subsequent --report command")
     if args.run and any(value is None for value in (args.cases, args.model, args.timeout_seconds, args.max_calls, args.output)):
@@ -139,7 +142,9 @@ def main() -> None:
                 run_options["cpu_threads"] = args.cpu_threads
             report = run_task_cases(runner, _read_json(args.cases), model=args.model,
                                     timeout_seconds=args.timeout_seconds, max_calls=args.max_calls,
-                                    calibrate_cold=not args.warm, **run_options)
+                                    calibrate_cold=not args.warm,
+                                    **({"recipe_experiment_id": args.recipe_experiment_id}
+                                       if args.recipe_experiment_id is not None else {}), **run_options)
             with args.output.open("x", encoding="utf-8") as handle:
                 json.dump(report, handle, ensure_ascii=False, indent=2, allow_nan=False)
         else:
