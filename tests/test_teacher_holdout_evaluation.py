@@ -6,6 +6,8 @@ import pytest
 from local_ai_hub.model_pipeline import ModelPipelineStore
 from file_card_fixture import CONTRACT, file_card_response
 from local_ai_hub.training_teacher_worker import TeacherQueueWorker
+from local_ai_hub.teacher_review_queue import prepare_review, review_status, run_review
+from local_ai_hub.teacher_adjudication import adjudicate_review
 from tools.model_training.evaluate_teacher_holdout import evaluate_teacher_holdout
 
 
@@ -29,8 +31,20 @@ def setup(tmp_path, grouped=False):
         rid = record["record_id"]
         queued = store.enqueue_teacher(rid, "decision", capture_authorized=True)
         assert worker.run_one(queued["queue_id"])["status"] == "verified"
-        store.transition(rid, "approved", {"reviewer": "fixture", "reason": "synthetic review",
-                                          "label": "a"})
+        review = prepare_review(store, queued["queue_id"], "fixture-reviewer", "r2")
+        receipt = run_review(store, review, lambda _task, _prompt: {
+            "ideal_output": {"selected": "a", "abstain": False},
+            "label": {"selected": "a", "abstain": False}, "reason": "Independent synthetic review",
+            "confidence": .8, "evidence": [],
+        })
+        assert receipt["status"] == "agreement"
+        current_review = review_status(store, queued["queue_id"])[0]
+        adjudicate_review(
+            store, queued["queue_id"], "fixture-reviewer", "r2", review["primary_sha256"],
+            expected_revision=current_review["revision"], decision="primary",
+            reviewer="synthetic-reviewer", reason="Bound independent synthetic adjudication",
+            human_confirmed=True,
+        )
     manifest = store.build_manifest(task_type="decision")
     gold = [{"record_id": row["record_id"], "group_id": row["group_id"],
              "input_sha256": digest(row["sample"]["input"]), "independent_of_teacher": True,
@@ -142,7 +156,16 @@ def test_other_roles_use_bound_inputs_and_independent_labels(tmp_path, task):
         rid = record["record_id"]
         queue = store.enqueue_teacher(rid, task, capture_authorized=True)
         assert worker.run_one(queue["queue_id"])["status"] == "verified"
-        store.transition(rid, "approved", {"reviewer": "fixture", "reason": "synthetic", "label": "fixture"})
+        review = prepare_review(store, queue["queue_id"], "fixture-reviewer", "r2")
+        receipt = run_review(store, review, generate)
+        assert receipt["status"] == "agreement"
+        current_review = review_status(store, queue["queue_id"])[0]
+        adjudicate_review(
+            store, queue["queue_id"], "fixture-reviewer", "r2", review["primary_sha256"],
+            expected_revision=current_review["revision"], decision="primary",
+            reviewer="synthetic-reviewer", reason="Bound independent synthetic adjudication",
+            human_confirmed=True,
+        )
         labels[rid] = ({"positive_ids": ["p"], "negative_ids": ["n"]} if task == "embedding"
                        else file_card_response(inputs["source"])["label"])
     manifest = store.build_manifest(task_type=task)
